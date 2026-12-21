@@ -11,19 +11,30 @@ from genome_verification import run_genome_verification
 client = TestClient(app)
 
 
-def test_auth_login_redirect_and_json():
-    # Test json format response
-    res_json = client.get("/auth/login?format=json")
-    assert res_json.status_code == 200
-    data = res_json.json()
-    assert "url" in data
-    assert "state" in data
-    assert "accounts.spotify.com/authorize" in data["url"]
+def test_auth_login_redirect_and_json(monkeypatch):
+    import main
+    from spotify_oauth_service import SpotifyOAuthService
 
-    # Test standard redirect response
-    res_redirect = client.get("/auth/login", follow_redirects=False)
-    assert res_redirect.status_code in (302, 307)
-    assert "accounts.spotify.com/authorize" in res_redirect.headers.get("location", "")
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test-spotify-client-id")
+    monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "test-spotify-client-secret")
+    monkeypatch.setenv("SPOTIFY_REDIRECT_URI", "http://localhost:8000/auth/callback")
+    monkeypatch.setattr(main, "spotify_oauth", SpotifyOAuthService(state_secret=main.spotify_oauth.state_secret))
+
+    with TestClient(app) as local_client:
+        # Test json format response
+        res_json = local_client.get("/auth/login?format=json")
+        assert res_json.status_code == 200
+        data = res_json.json()
+        assert "url" in data
+        assert "state" in data
+        assert "accounts.spotify.com/authorize" in data["url"]
+        assert "code_challenge=" in data["url"]
+        assert "code_challenge_method=S256" in data["url"]
+
+        # Test standard redirect response
+        res_redirect = local_client.get("/auth/login", follow_redirects=False)
+        assert res_redirect.status_code in (302, 307)
+        assert "accounts.spotify.com/authorize" in res_redirect.headers.get("location", "")
 
 
 def test_auth_callback_validation():
