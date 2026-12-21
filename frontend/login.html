@@ -3,16 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Login | SonicDNA</title>
-  
+  <title>Sign In | SonicDNA</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234F46E5'/%3E%3Cstop offset='0.5' stop-color='%238B5CF6'/%3E%3Cstop offset='1' stop-color='%23EC4899'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Cpath d='M32 14v36M42 20H27a6 6 0 0 0 0 12h10a6 6 0 0 1 0 12H22' stroke='white' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-  
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,300..500&family=Geist:wght@300;400;500&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
-  
+
   <script>
     tailwind.config = {
       theme: {
@@ -24,23 +25,25 @@
             pink: '#EC4899',
           },
           fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            display: ['Instrument Serif', 'serif'],
-            mono: ['JetBrains Mono', 'monospace'],
+            sans: ['Geist', 'Inter', 'sans-serif'],
+            display: ['Fraunces', 'Instrument Serif', 'serif'],
+            serif: ['Instrument Serif', 'Fraunces', 'serif'],
+            mono: ['Geist Mono', 'JetBrains Mono', 'monospace'],
           }
         }
       }
     }
   </script>
-  
+
   <style>
     body {
       background-color: #050505;
       color: #ffffff;
       margin: 0;
-      overflow: hidden;
+      overflow-x: hidden;
+      overflow-y: auto;
     }
-    
+
     .glass-panel {
       background: rgba(255, 255, 255, 0.03);
       backdrop-filter: blur(20px);
@@ -48,106 +51,516 @@
       border: 1px solid rgba(255, 255, 255, 0.1);
       box-shadow: 0 30px 60px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255,255,255,0.1);
     }
-    
+
     .aurora {
       background: radial-gradient(circle at 50% 50%, rgba(79, 70, 229, 0.2), rgba(236, 72, 153, 0.15), transparent 60%);
       animation: pulse 10s ease-in-out infinite alternate;
     }
-    
+
     @keyframes pulse {
       0% { transform: scale(1) translate(0, 0); opacity: 0.5; }
       100% { transform: scale(1.1) translate(2%, 2%); opacity: 0.8; }
     }
-    
-    .magnetic:hover {
-      transform: scale(1.02);
-      transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+
+    .magnetic:hover:not(:disabled) {
+      transform: scale(1.015);
+      transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
     }
   </style>
 </head>
-<body class="min-h-screen flex items-center justify-center relative font-sans">
+<body class="min-h-screen flex items-center justify-center relative font-sans py-10 px-4">
   <!-- Background Animation -->
-  <div class="aurora absolute inset-0 pointer-events-none"></div>
-  <div class="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0IiBoZWlnaHQ9IjQiPjxyZWN0IHdpZHRoPSI0IiBoZWlnaHQ9IjQiIGZpbGw9IiNmZmYiIGZpbGwtb3BhY2l0eT0iMC4wNSIvPjwvc3ZnPg==')] opacity-30 pointer-events-none mix-blend-overlay"></div>
-  
+  <div class="aurora fixed inset-0 pointer-events-none"></div>
+  <div class="fixed inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0IiBoZWlnaHQ9IjQiPjxyZWN0IHdpZHRoPSI0IiBoZWlnaHQ9IjQiIGZpbGw9IiNmZmYiIGZpbGwtb3BhY2l0eT0iMC4wNSIvPjwvc3ZnPg==')] opacity-30 pointer-events-none mix-blend-overlay"></div>
+
   <!-- Login Container -->
-  <div class="glass-panel relative z-10 w-full max-w-md mx-4 p-10 md:p-12 rounded-[32px] flex flex-col items-center text-center">
-    
-    <div class="mb-8">
-      <div class="w-16 h-16 rounded-full bg-gradient-to-br from-indigo to-pink flex items-center justify-center mx-auto shadow-[0_0_40px_rgba(236,72,153,0.3)]">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" class="opacity-90">
+  <div class="glass-panel relative z-10 w-full max-w-md p-8 md:p-10 rounded-[32px] flex flex-col items-center">
+
+    <a href="index.html" class="mb-5 flex flex-col items-center group">
+      <div class="w-14 h-14 rounded-full bg-gradient-to-br from-indigo to-pink flex items-center justify-center shadow-[0_0_40px_rgba(236,72,153,0.3)] group-hover:scale-105 transition">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" class="opacity-90">
           <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
         </svg>
       </div>
-    </div>
-    
-    <h1 class="font-display text-4xl md:text-5xl mb-3 tracking-tight">SonicDNA</h1>
-    <p class="text-white/60 text-sm md:text-base leading-relaxed mb-10 max-w-xs">
+    </a>
+
+    <h1 class="font-display text-4xl md:text-5xl mb-2 tracking-tight text-center">SonicDNA</h1>
+    <p class="text-white/60 text-xs md:text-sm leading-relaxed mb-6 max-w-xs text-center">
       Discover the hidden identity encoded inside every song you've ever loved.
     </p>
-    
-    <button id="auth-btn" class="magnetic group w-full relative flex items-center justify-center gap-3 rounded-full bg-white text-ink px-6 py-4 font-medium transition-all hover:bg-white/90">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+
+    <!-- Status / Error Banner -->
+    <div id="auth-alert" class="hidden w-full mb-5 rounded-2xl border px-4 py-3 text-xs leading-relaxed text-left"></div>
+
+    <!-- Auth Tabs -->
+    <div id="auth-tabs" class="w-full grid grid-cols-3 gap-1 p-1 rounded-full border border-white/10 bg-white/[0.03] mb-6">
+      <button type="button" id="tab-signin" data-tab="signin" class="auth-tab rounded-full py-2 text-xs font-medium bg-white text-ink transition">Sign In</button>
+      <button type="button" id="tab-register" data-tab="register" class="auth-tab rounded-full py-2 text-xs font-medium text-white/65 hover:text-white transition">Create Account</button>
+      <button type="button" id="tab-reset" data-tab="reset" class="auth-tab rounded-full py-2 text-xs font-medium text-white/65 hover:text-white transition">Reset</button>
+    </div>
+
+    <!-- PANEL 1: Sign In -->
+    <form id="panel-signin" class="w-full space-y-3.5 text-left" novalidate>
+      <div>
+        <label for="signin-email" class="block font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase mb-1.5">Email</label>
+        <input id="signin-email" type="email" autocomplete="email" required placeholder="you@domain.com"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-1.5">
+          <label for="signin-password" class="font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase">Password</label>
+          <button type="button" id="link-forgot-password" class="font-mono text-[10px] tracking-[0.12em] text-violet-300 hover:text-white transition">Forgot password?</button>
+        </div>
+        <input id="signin-password" type="password" autocomplete="current-password" required placeholder="••••••••"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+      </div>
+      <button type="submit" id="btn-signin-submit" class="magnetic w-full rounded-full bg-white text-ink py-3.5 text-sm font-medium hover:bg-white/90 transition mt-2">
+        Sign In
+      </button>
+    </form>
+
+    <!-- PANEL 2: Create Account -->
+    <form id="panel-register" class="hidden w-full space-y-3.5 text-left" novalidate>
+      <div id="guest-elevate-note" class="hidden rounded-xl border border-violet/30 bg-violet/10 px-3.5 py-2.5 text-[11px] text-violet-200 leading-snug">
+        Active guest calibration detected — creating an account will preserve your Sonic DNA &amp; playlists.
+      </div>
+      <div>
+        <label for="reg-name" class="block font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase mb-1.5">Display Name</label>
+        <input id="reg-name" type="text" autocomplete="name" required maxlength="40" placeholder="Your listener name"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+      </div>
+      <div>
+        <label for="reg-email" class="block font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase mb-1.5">Email</label>
+        <input id="reg-email" type="email" autocomplete="email" required placeholder="you@domain.com"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+      </div>
+      <div>
+        <label for="reg-password" class="block font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase mb-1.5">Password (8+ chars)</label>
+        <input id="reg-password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+      </div>
+      <button type="submit" id="btn-register-submit" class="magnetic w-full rounded-full bg-white text-ink py-3.5 text-sm font-medium hover:bg-white/90 transition mt-2">
+        Create Account
+      </button>
+    </form>
+
+    <!-- PANEL 3: Reset Password -->
+    <div id="panel-reset" class="hidden w-full space-y-5 text-left">
+      <form id="form-reset-request" class="space-y-3" novalidate>
+        <div class="font-mono text-[10px] tracking-[0.2em] text-white/45 uppercase">1. Request Reset Link</div>
+        <input id="reset-email" type="email" autocomplete="email" required placeholder="Account email address"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+        <button type="submit" id="btn-reset-request" class="magnetic w-full rounded-full border border-white/20 bg-white/[0.06] text-white py-2.5 text-xs font-medium hover:bg-white/[0.12] transition">
+          Send Reset Token
+        </button>
+      </form>
+
+      <div id="dev-reset-helper" class="hidden rounded-xl border border-amber-400/30 bg-amber-400/10 p-3.5 space-y-2 text-[11px] text-amber-100">
+        <div class="font-mono text-[9px] tracking-[0.2em] uppercase text-amber-300">Dev Mode Reset Helper</div>
+        <div class="break-all">Token: <code id="dev-reset-token-text" class="font-mono text-white"></code></div>
+        <div class="flex items-center gap-2 pt-1">
+          <button type="button" id="btn-use-dev-token" class="rounded-full bg-amber-300 text-ink px-3 py-1 font-mono text-[10px] font-medium hover:bg-amber-200 transition">Fill Token Below</button>
+          <a id="dev-reset-url-link" href="#" class="font-mono text-[10px] underline text-amber-200 hover:text-white truncate">Open Reset URL</a>
+        </div>
+      </div>
+
+      <form id="form-reset-confirm" class="space-y-3 pt-3 border-t border-white/10" novalidate>
+        <div class="font-mono text-[10px] tracking-[0.2em] text-white/45 uppercase">2. Set New Password</div>
+        <input id="reset-token" type="text" required placeholder="Paste reset token"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-xs font-mono text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+        <input id="reset-new-password" type="password" minlength="8" required placeholder="New password (8+ chars)"
+               class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
+        <button type="submit" id="btn-reset-confirm" class="magnetic w-full rounded-full bg-white text-ink py-3 text-sm font-medium hover:bg-white/90 transition">
+          Update Password &amp; Sign In
+        </button>
+      </form>
+    </div>
+
+    <!-- Divider -->
+    <div class="my-6 flex items-center justify-center gap-4 text-white/40 w-full">
+      <span class="block flex-1 h-px bg-white/15"></span>
+      <span class="font-mono text-[10px] tracking-[0.2em] uppercase">or</span>
+      <span class="block flex-1 h-px bg-white/15"></span>
+    </div>
+
+    <!-- Spotify OAuth -->
+    <button id="auth-btn" type="button" class="magnetic group w-full relative flex items-center justify-center gap-3 rounded-full bg-[#1DB954] text-ink px-6 py-3.5 font-medium transition-all hover:bg-[#1ed760]">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
         <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/>
       </svg>
       <span class="tracking-wide text-sm">Continue with Spotify</span>
     </button>
-    
-    <div class="mt-8 flex items-center justify-center gap-4 text-white/40">
-      <span class="block w-8 h-px bg-white/20"></span>
-      <span class="font-mono text-[10px] tracking-[0.2em] uppercase">or</span>
-      <span class="block w-8 h-px bg-white/20"></span>
+    <p id="spotify-cap-status" class="mt-2 text-[11px] text-white/45 text-center min-h-[16px]">Checking Spotify availability…</p>
+
+    <!-- Demo Profile & Guest Actions -->
+    <div class="mt-4 w-full grid grid-cols-2 gap-2.5">
+      <button id="demo-btn" type="button" class="magnetic rounded-full border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 font-mono text-[10px] tracking-[0.12em] uppercase text-violet-100 hover:bg-violet-500/25 transition">
+        Try Demo Profile
+      </button>
+      <button id="guest-btn" type="button" class="magnetic rounded-full border border-white/15 bg-white/[0.04] px-4 py-2.5 font-mono text-[10px] tracking-[0.12em] uppercase text-white/70 hover:text-white hover:bg-white/[0.08] transition">
+        Enter as Guest
+      </button>
     </div>
-    
-    <button id="guest-btn" class="mt-6 font-mono text-[11px] tracking-[0.1em] text-white/50 hover:text-white transition-colors">
-      ENTER AS GUEST
-    </button>
   </div>
-  
+
   <script>
-    const API_URL = window.SONIC_API_URL || (function() {
-      const host = window.location.hostname;
-      const proto = window.location.protocol;
-      const port = window.location.port;
-      if (port === '8000' || port === '8010') {
-        return window.location.origin;
+    (function () {
+      const API_URL = window.SONIC_API_URL || (function () {
+        const host = window.location.hostname;
+        const proto = window.location.protocol;
+        const port = window.location.port;
+        if (port === '8000' || port === '8010') {
+          return window.location.origin;
+        }
+        const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
+        return isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+      })();
+
+      const urlParams = new URLSearchParams(window.location.search);
+
+      if (urlParams.has('logout')) {
+        localStorage.removeItem('sonic_session');
+        urlParams.delete('logout');
+        const cleaned = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '');
+        window.history.replaceState({}, document.title, cleaned);
       }
-      const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
-      return isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+
+      // If arriving directly from OAuth callback with session_token in query params, store & redirect
+      const urlSession = urlParams.get('session_token');
+      if (urlSession) {
+        localStorage.setItem('sonic_session', urlSession);
+        window.location.href = `index.html?session_token=${encodeURIComponent(urlSession)}`;
+        return;
+      }
+
+      const alertBox = document.getElementById('auth-alert');
+      function showAlert(msg, type = 'error') {
+        if (!alertBox) return;
+        alertBox.textContent = msg;
+        alertBox.className = 'w-full mb-5 rounded-2xl border px-4 py-3 text-xs leading-relaxed text-left ' + (
+          type === 'success'
+            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+            : type === 'info'
+              ? 'border-violet-400/35 bg-violet-500/10 text-violet-200'
+              : 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+        );
+      }
+      function clearAlert() {
+        if (alertBox) alertBox.classList.add('hidden');
+      }
+
+      async function apiPost(path, body) {
+        const resp = await fetch(`${API_URL}${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.detail || data.error || resp.statusText || 'Request failed');
+        }
+        return data;
+      }
+
+      // Tab switching
+      const panels = {
+        signin: document.getElementById('panel-signin'),
+        register: document.getElementById('panel-register'),
+        reset: document.getElementById('panel-reset'),
+      };
+      const tabs = {
+        signin: document.getElementById('tab-signin'),
+        register: document.getElementById('tab-register'),
+        reset: document.getElementById('tab-reset'),
+      };
+
+      function switchTab(name) {
+        clearAlert();
+        const active = panels[name] ? name : 'signin';
+        Object.keys(panels).forEach((k) => {
+          panels[k].classList.toggle('hidden', k !== active);
+          const t = tabs[k];
+          if (k === active) {
+            t.classList.add('bg-white', 'text-ink');
+            t.classList.remove('text-white/65');
+          } else {
+            t.classList.remove('bg-white', 'text-ink');
+            t.classList.add('text-white/65');
+          }
+        });
+        if (active === 'register') {
+          const hasGuestSession = Boolean(localStorage.getItem('sonic_session'));
+          document.getElementById('guest-elevate-note').classList.toggle('hidden', !hasGuestSession);
+        }
+      }
+
+      Object.keys(tabs).forEach((k) => {
+        tabs[k].addEventListener('click', () => switchTab(k));
+      });
+      document.getElementById('link-forgot-password').addEventListener('click', () => switchTab('reset'));
+
+      // Handle deep-link modes (?mode=reset&token=..., ?mode=register)
+      const requestedMode = urlParams.get('mode');
+      const resetTokenParam = urlParams.get('token');
+      if (requestedMode === 'reset' || resetTokenParam) {
+        switchTab('reset');
+        if (resetTokenParam) {
+          document.getElementById('reset-token').value = resetTokenParam;
+          setTimeout(() => document.getElementById('reset-new-password').focus(), 50);
+        }
+      } else if (requestedMode === 'register') {
+        switchTab('register');
+      } else {
+        switchTab('signin');
+      }
+
+      // Check existing session: only auto-redirect if user already has a full registered/Spotify account
+      (async function checkExistingAccount() {
+        const stored = localStorage.getItem('sonic_session');
+        if (!stored || requestedMode) return;
+        try {
+          const resp = await fetch(`${API_URL}/auth/me?session_token=${encodeURIComponent(stored)}`);
+          if (!resp.ok) return;
+          const me = await resp.json();
+          if (me && (me.has_password || me.spotify_connected || me.is_anonymous === false)) {
+            window.location.href = `index.html?session_token=${encodeURIComponent(stored)}`;
+          }
+        } catch (e) {
+          // Stay on login page if offline
+        }
+      })();
+
+      // Check Spotify OAuth capabilities
+      let spotifyOAuthConfigured = false;
+      (async function checkSpotifyCapabilities() {
+        const authBtn = document.getElementById('auth-btn');
+        const statusEl = document.getElementById('spotify-cap-status');
+        try {
+          const resp = await fetch(`${API_URL}/spotify/capabilities`);
+          if (!resp.ok) throw new Error('Capabilities unavailable');
+          const caps = await resp.json();
+          spotifyOAuthConfigured = Boolean(caps.oauth_configured);
+        } catch (e) {
+          spotifyOAuthConfigured = false;
+        }
+
+        if (spotifyOAuthConfigured) {
+          authBtn.disabled = false;
+          authBtn.classList.remove('opacity-45', 'cursor-not-allowed');
+          statusEl.textContent = 'Live Spotify OAuth ready.';
+          statusEl.className = 'mt-2 text-[11px] text-emerald-300/80 text-center min-h-[16px]';
+        } else {
+          authBtn.disabled = true;
+          authBtn.setAttribute('aria-disabled', 'true');
+          authBtn.classList.remove('bg-[#1DB954]', 'hover:bg-[#1ed760]', 'text-ink');
+          authBtn.classList.add('bg-white/10', 'text-white/50', 'opacity-60', 'cursor-not-allowed', 'border', 'border-white/10');
+          statusEl.textContent = 'Spotify OAuth not configured on server — use Demo Mode or Account';
+          statusEl.className = 'mt-2 text-[11px] text-amber-200/80 text-center min-h-[16px]';
+        }
+      })();
+
+      // Sign In submit
+      document.getElementById('panel-signin').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearAlert();
+        const email = document.getElementById('signin-email').value.trim();
+        const password = document.getElementById('signin-password').value;
+        if (!email || !password) {
+          showAlert('Please enter your email and password.');
+          return;
+        }
+        const btn = document.getElementById('btn-signin-submit');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Signing in…';
+        try {
+          const data = await apiPost('/auth/login', { email, password });
+          if (data.session_token) {
+            localStorage.setItem('sonic_session', data.session_token);
+          }
+          window.location.href = 'index.html';
+        } catch (err) {
+          showAlert(err.message || 'Sign in failed.');
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+
+      // Create Account submit
+      document.getElementById('panel-register').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearAlert();
+        const display_name = document.getElementById('reg-name').value.trim();
+        const email = document.getElementById('reg-email').value.trim();
+        const password = document.getElementById('reg-password').value;
+        if (!display_name || display_name.length < 2) {
+          showAlert('Please enter a display name (at least 2 characters).');
+          return;
+        }
+        if (!email || !email.includes('@')) {
+          showAlert('Please enter a valid email address.');
+          return;
+        }
+        if (!password || password.length < 8) {
+          showAlert('Password must be at least 8 characters.');
+          return;
+        }
+        const btn = document.getElementById('btn-register-submit');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Creating account…';
+        try {
+          const payload = { display_name, email, password };
+          const existingToken = localStorage.getItem('sonic_session');
+          if (existingToken) payload.session_token = existingToken;
+          const data = await apiPost('/auth/register', payload);
+          if (data.session_token) {
+            localStorage.setItem('sonic_session', data.session_token);
+          }
+          window.location.href = 'index.html';
+        } catch (err) {
+          showAlert(err.message || 'Registration failed.');
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+
+      // Reset Request submit
+      document.getElementById('form-reset-request').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearAlert();
+        const email = document.getElementById('reset-email').value.trim();
+        if (!email || !email.includes('@')) {
+          showAlert('Please enter the email address for your account.');
+          return;
+        }
+        const btn = document.getElementById('btn-reset-request');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Sending…';
+        try {
+          const data = await apiPost('/auth/reset-request', { email });
+          showAlert(data.message || 'If that email exists, a reset link has been sent.', 'success');
+          const devBox = document.getElementById('dev-reset-helper');
+          if (data.dev_token || data.dev_reset_url) {
+            devBox.classList.remove('hidden');
+            const tokEl = document.getElementById('dev-reset-token-text');
+            tokEl.textContent = data.dev_token || '';
+            const urlLink = document.getElementById('dev-reset-url-link');
+            if (data.dev_reset_url) {
+              urlLink.href = `login.html?mode=reset&token=${encodeURIComponent(data.dev_token || '')}`;
+              urlLink.classList.remove('hidden');
+            } else {
+              urlLink.classList.add('hidden');
+            }
+          } else {
+            devBox.classList.add('hidden');
+          }
+        } catch (err) {
+          showAlert(err.message || 'Could not request password reset.');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+
+      document.getElementById('btn-use-dev-token').addEventListener('click', () => {
+        const tok = document.getElementById('dev-reset-token-text').textContent.trim();
+        if (tok) {
+          document.getElementById('reset-token').value = tok;
+          document.getElementById('reset-new-password').focus();
+        }
+      });
+
+      // Reset Confirm submit
+      document.getElementById('form-reset-confirm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        clearAlert();
+        const token = document.getElementById('reset-token').value.trim();
+        const new_password = document.getElementById('reset-new-password').value;
+        if (!token) {
+          showAlert('Please paste your password reset token.');
+          return;
+        }
+        if (!new_password || new_password.length < 8) {
+          showAlert('New password must be at least 8 characters.');
+          return;
+        }
+        const btn = document.getElementById('btn-reset-confirm');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Updating…';
+        try {
+          const data = await apiPost('/auth/reset', { token, new_password });
+          if (data.session_token) {
+            localStorage.setItem('sonic_session', data.session_token);
+          }
+          showAlert('Password updated! Redirecting to SonicDNA…', 'success');
+          setTimeout(() => {
+            window.location.href = 'index.html';
+          }, 500);
+        } catch (err) {
+          showAlert(err.message || 'Password reset failed.');
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+
+      // Spotify OAuth button
+      document.getElementById('auth-btn').addEventListener('click', () => {
+        if (!spotifyOAuthConfigured) {
+          showAlert('Spotify OAuth is not configured on this server. Try Demo Profile or Create an Account.', 'info');
+          return;
+        }
+        const returnTo = (window.location.origin && window.location.origin !== 'null')
+          ? window.location.origin + '/index.html'
+          : window.location.href.replace(/login\.html.*$/, 'index.html');
+        const token = localStorage.getItem('sonic_session') || '';
+        const tokenParam = token ? `session_token=${encodeURIComponent(token)}&` : '';
+
+        const btn = document.getElementById('auth-btn');
+        btn.innerHTML = `<span class="tracking-wide text-sm">Connecting…</span>`;
+        btn.disabled = true;
+        btn.style.opacity = '0.7';
+
+        window.location.href = `${API_URL}/auth/login?${tokenParam}return_to=${encodeURIComponent(returnTo)}`;
+      });
+
+      // Demo Profile button
+      document.getElementById('demo-btn').addEventListener('click', async () => {
+        const btn = document.getElementById('demo-btn');
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = 'Loading Demo…';
+        try {
+          let token = localStorage.getItem('sonic_session');
+          if (!token) {
+            const sess = await apiPost('/user/session', {});
+            if (sess.session_token) {
+              token = sess.session_token;
+              localStorage.setItem('sonic_session', token);
+            }
+          }
+          if (token) {
+            await apiPost('/spotify/demo/connect', {
+              session_token: token,
+              preset: 'nocturnal_ambient',
+            }).catch(() => null);
+          }
+        } catch (err) {
+          // Proceed to index.html?demo=true which also handles demo bootstrap
+        } finally {
+          window.location.href = 'index.html?demo=true';
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+
+      // Guest button
+      document.getElementById('guest-btn').addEventListener('click', () => {
+        window.location.href = 'index.html?guest=true';
+      });
     })();
-    
-    // Check if already authenticated
-    const urlParams = new URLSearchParams(window.location.search);
-    let sessionToken = urlParams.get('session_token') || localStorage.getItem('sonic_session');
-    
-    if (sessionToken && !urlParams.has('logout')) {
-      // Validate session via backend (or just redirect and let index.html handle it)
-      window.location.href = `index.html?session_token=${encodeURIComponent(sessionToken)}`;
-    }
-    
-    if (urlParams.has('logout')) {
-      localStorage.removeItem('sonic_session');
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-    
-    document.getElementById('auth-btn').addEventListener('click', () => {
-      const returnTo = (window.location.origin && window.location.origin !== 'null')
-        ? window.location.origin + '/index.html'
-        : window.location.href.replace(/login\.html.*$/, 'index.html');
-      const token = localStorage.getItem('sonic_session') || '';
-      const tokenParam = token ? `session_token=${encodeURIComponent(token)}&` : '';
-      
-      const btn = document.getElementById('auth-btn');
-      btn.innerHTML = `<span class="tracking-wide text-sm">Connecting...</span>`;
-      btn.disabled = true;
-      btn.style.opacity = '0.7';
-      
-      window.location.href = `${API_URL}/auth/login?${tokenParam}return_to=${encodeURIComponent(returnTo)}`;
-    });
-    
-    document.getElementById('guest-btn').addEventListener('click', () => {
-      window.location.href = 'index.html?guest=true';
-    });
   </script>
 </body>
 </html>
