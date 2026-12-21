@@ -14,7 +14,7 @@ import requests
 
 SPOTIFY_ACCOUNTS_URL = "https://accounts.spotify.com"
 SPOTIFY_API_URL = "https://api.spotify.com/v1"
-SPOTIFY_SCOPES = "user-top-read user-read-recently-played"
+SPOTIFY_SCOPES = "user-top-read user-read-recently-played user-library-modify playlist-modify-private"
 
 
 def _b64(data: bytes) -> str:
@@ -62,7 +62,11 @@ def _as_list(value) -> list:
 def _safe_return_to(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
+    if value.startswith("/") and not value.startswith("//") and not value.startswith("/\\"):
+        return value
     parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname is None:
+        return None
     allowed_hosts = {"localhost", "127.0.0.1"}
     for env_var in ("FRONTEND_URL", "SONICDNA_FRONTEND_URL", "CORS_ALLOW_ORIGINS"):
         env_val = os.getenv(env_var)
@@ -71,7 +75,7 @@ def _safe_return_to(value: Optional[str]) -> Optional[str]:
                 h = urlparse(item.strip()).hostname
                 if h:
                     allowed_hosts.add(h)
-    if parsed.scheme in {"http", "https"} and (parsed.hostname in allowed_hosts or parsed.hostname is None):
+    if parsed.hostname in allowed_hosts:
         return value
     return None
 
@@ -227,6 +231,22 @@ class SpotifyOAuthService:
         )
         if response.status_code != 200:
             raise RuntimeError(f"Spotify API error on {endpoint}: {response.status_code}")
+        return response.json()
+
+    def _post(self, access_token: str, endpoint: str, json_data: Optional[dict] = None) -> dict:
+        try:
+            response = requests.post(
+                f"{SPOTIFY_API_URL}/{endpoint.lstrip('/')}",
+                headers={"Authorization": f"Bearer {access_token}"},
+                json=json_data if json_data is not None else {},
+                timeout=12,
+            )
+        except requests.RequestException as exc:
+            raise RuntimeError(f"Spotify API request failed on {endpoint}") from exc
+        if response.status_code not in {200, 201, 202, 204}:
+            raise RuntimeError(f"Spotify API error on {endpoint}: {response.status_code}")
+        if response.status_code == 204 or not response.content:
+            return {}
         return response.json()
 
     def get_current_user(self, access_token: str) -> dict:

@@ -9,7 +9,18 @@ from cryptography.fernet import Fernet, InvalidToken
 TOKEN_PREFIX = "enc:v1:"
 
 
+def _is_production() -> bool:
+    return (os.getenv("SONICDNA_ENV") or "").strip().lower() in {"production", "prod"}
+
+
 def _configured_secret() -> str:
+    if _is_production():
+        key = os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY")
+        if not key:
+            raise RuntimeError(
+                "SPOTIFY_TOKEN_ENCRYPTION_KEY must be set in production."
+            )
+        return key
     return (
         os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY")
         or os.getenv("SESSION_TOKEN_SECRET")

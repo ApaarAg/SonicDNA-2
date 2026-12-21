@@ -13,7 +13,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional
 
@@ -32,7 +32,9 @@ from sqlalchemy import (
     create_engine,
     desc,
     func,
+    inspect,
     or_,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session, declarative_base, relationship, sessionmaker, validates
@@ -65,16 +67,41 @@ from persistence_sanitizer import (
 )
 from token_security import decrypt_token, encrypt_token
 
+def _utcnow() -> datetime:
+    """Return current UTC time as a naive datetime without deprecation warnings."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 # ── Environment & Connection String ──────────────────────────────────────────
-ENV_PATH = Path(__file__).parent / ".ENV"
-load_dotenv(dotenv_path=ENV_PATH, override=False)
+_BACKEND_DIR = Path(__file__).parent
+ENV_PATH = _BACKEND_DIR / ".env" if (_BACKEND_DIR / ".env").exists() else _BACKEND_DIR / ".ENV"
+for _env_name in (".env", ".ENV"):
+    _candidate = _BACKEND_DIR / _env_name
+    if _candidate.exists():
+        load_dotenv(dotenv_path=_candidate, override=False)
+
+
+def _is_production_sqlite_disallowed() -> bool:
+    is_prod = (os.getenv("SONICDNA_ENV") or "").strip().lower() in {"production", "prod"}
+    allow_sqlite = os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE", "").strip().lower() in {"1", "true", "yes"}
+    return is_prod and not allow_sqlite
 
 
 def resolve_database_url() -> str:
     raw = os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DATABASE_URL") or ""
     raw = raw.strip().strip('"').strip("'")
     if not raw:
-        raw = "postgresql+psycopg2://postgres.psfdwezsgypxxmfzmvfb:s7C%23%2F95C7qKjjU4@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres"
+        if _is_production_sqlite_disallowed():
+            raise RuntimeError(
+                "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+            )
+        dev_db = Path(__file__).parent / "sonic_dna_dev.db"
+        return f"sqlite:///{dev_db.as_posix()}"
+
+    if raw.startswith("sqlite") and _is_production_sqlite_disallowed():
+        raise RuntimeError(
+            "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+        )
 
     if raw.startswith("postgres://"):
         raw = raw.replace("postgres://", "postgresql+psycopg2://", 1)
@@ -134,12 +161,9 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
             DATABASE_IS_FALLBACK = True
             DATABASE_FALLBACK_REASON = str(exc)
             DATABASE_DIALECT = "sqlite"
-            is_prod = (os.getenv("SONICDNA_ENV") or "").lower() in {"production", "prod"}
-            allow_sqlite = os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE", "").lower() in {"1", "true", "yes"}
-            if is_prod and not allow_sqlite:
-                print(f"[database.error] Production database unreachable: {exc}. Ephemeral SQLite fallback is active in degraded mode.")
-            else:
-                print(f"[database.warn] Database connection failed: {exc}. Using SQLite ({fallback_url})")
+            if _is_production_sqlite_disallowed():
+                raise RuntimeError(f"Production database unreachable: {exc}") from exc
+            print(f"[database.warn] Database connection failed: {exc}. Using SQLite ({fallback_url})")
 
             return create_engine(
                 fallback_url,
@@ -147,6 +171,10 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
                 pool_pre_ping=True,
             ), fallback_url
     else:
+        if _is_production_sqlite_disallowed():
+            raise RuntimeError(
+                "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+            )
         DATABASE_CONNECTED = True
         DATABASE_DIALECT = "sqlite"
         DATABASE_IS_FALLBACK = False
@@ -207,10 +235,11 @@ class User(Base):  # type: ignore[misc]
     id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
     display_name = Column(String(255), nullable=True)
     email = Column(String(255), nullable=True, index=True)
+    password_hash = Column(String(255), nullable=True)
     archetype = Column(String(80), nullable=True)
     shadow_archetype = Column(String(80), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    last_seen = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    last_seen = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
     @validates('email')
     def validate_email(self, key, address):
@@ -266,8 +295,8 @@ class SpotifyConnection(Base):
     access_token = Column(Text, nullable=False)
     refresh_token = Column(Text, nullable=False)
     token_expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
 class SpotifyTrack(Base):
@@ -293,7 +322,7 @@ class SpotifyTrack(Base):
     popularity = Column(Integer, nullable=True)
     is_top_track = Column(Boolean, default=True)
     time_range = Column(String(50), default="medium_term")
-    imported_at = Column(DateTime, default=datetime.utcnow)
+    imported_at = Column(DateTime, default=_utcnow)
 
 
 class GeneratedPlaylist(Base):
@@ -308,7 +337,7 @@ class GeneratedPlaylist(Base):
     tracks = Column(Text, nullable=True)
     genome_snapshot_id = Column(GUID(), nullable=True)
     spotify_playlist_id = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
 
 class GenomeComparison(Base):
@@ -327,7 +356,7 @@ class GenomeComparison(Base):
     unique_to_a = Column(Text, nullable=True)
     unique_to_b = Column(Text, nullable=True)
     comparison_data = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
 
 class GenomeSnapshot(Base):
@@ -343,8 +372,8 @@ class GenomeSnapshot(Base):
     secondary_pct = Column(Float, nullable=True)
     genome = Column(Text, nullable=True)
     region = Column(String(100), default="global_english")
-    taken_at = Column(DateTime, default=datetime.utcnow)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    taken_at = Column(DateTime, default=_utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
     @property
     def timestamp(self):
@@ -462,7 +491,7 @@ class UserLocation(Base):
     country = Column(String(100), nullable=True, index=True)
     region = Column(String(100), nullable=True)
     ip_address = Column(String(50), nullable=True)
-    detected_at = Column(DateTime, default=datetime.utcnow)
+    detected_at = Column(DateTime, default=_utcnow)
 
 
 class ShareLink(Base):
@@ -477,7 +506,7 @@ class ShareLink(Base):
     invitee_snapshot_id = Column(GUID(), nullable=True)
     status = Column(String(20), default="pending")
     times_accessed = Column(Integer, default=0)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
     completed_at = Column(DateTime, nullable=True)
     expires_at = Column(DateTime, nullable=True)
 
@@ -498,7 +527,7 @@ class EmailQueue(Base):
     subject = Column(String(500), nullable=False)
     body_html = Column(Text, nullable=False)
     email_type = Column(String(100), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=_utcnow, index=True)
     sent_at = Column(DateTime, nullable=True)
     failed_at = Column(DateTime, nullable=True)
     error_message = Column(Text, nullable=True)
@@ -540,7 +569,7 @@ class TasteDriftSnapshot(Base):  # type: ignore[misc]
     )
     recorded_at = Column(
         DateTime,
-        default=datetime.utcnow,
+        default=_utcnow,
         nullable=False,
         index=True,
     )
@@ -559,11 +588,34 @@ class TasteDriftSnapshot(Base):  # type: ignore[misc]
     source = Column(String(50), nullable=True, default="background_spotify")
 
 
+class PasswordResetToken(Base):  # type: ignore[misc]
+    """Single-use password reset token linked to a User."""
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
+    token = Column(String(255), nullable=False, unique=True, index=True)
+    user_id = Column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+
+
 # ── Table Migration & Schema Creation ─────────────────────────────────────────
 
 def migrate_database() -> None:
     """Create and verify all database tables via SQLAlchemy metadata."""
     create_new_module_tables()
+    try:
+        inspector = inspect(engine)
+        if inspector.has_table("users"):
+            cols = {c["name"] for c in inspector.get_columns("users")}
+            if "password_hash" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
+                print("[startup.ok] Added password_hash column to users table.")
+    except Exception as exc:
+        print(f"[startup.warn] Users column migration check failed: {exc}")
 
 
 def create_new_module_tables() -> None:
@@ -616,7 +668,7 @@ def save_taste_drift_snapshot(
         snap = TasteDriftSnapshot(
             id=snap_id,
             user_id=user_id,
-            recorded_at=recorded_at or datetime.utcnow(),
+            recorded_at=recorded_at or _utcnow(),
             energy=energy,
             valence=valence,
             danceability=danceability,
@@ -668,20 +720,20 @@ def get_taste_drift_history(
             current_snap = (
                 db.query(GenomeSnapshot)
                 .filter(GenomeSnapshot.user_id == user_id)
-                .order_by(desc(GenomeSnapshot.timestamp))
+                .order_by(desc(GenomeSnapshot.taken_at))
                 .first()
             )
-            if current_snap and current_snap.genome_data:
-                g = current_snap.genome_data
+            if current_snap and current_snap.genome_json:
+                g = current_snap.genome_json
                 return [{
                     "id": str(current_snap.id),
                     "user_id": str(current_snap.user_id),
-                    "recorded_at": current_snap.timestamp.isoformat() if current_snap.timestamp else None,
+                    "recorded_at": current_snap.taken_at.isoformat() if current_snap.taken_at else None,
                     "energy": g.get("energy", 0.5),
                     "valence": g.get("valence", 0.5),
                     "danceability": g.get("danceability", 0.5),
                     "acousticness": g.get("acousticness", 0.5),
-                    "active_archetype": current_snap.archetype,
+                    "active_archetype": current_snap.archetype_name or current_snap.archetype,
                     "source": "quiz"
                 }]
         return [
@@ -718,7 +770,7 @@ def get_or_create_user(email: str, display_name: Optional[str] = None) -> dict:
     with SessionLocal() as db:
         user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
         if user:
-            user.last_seen = datetime.utcnow()
+            user.last_seen = _utcnow()
             db.commit()
             return {
                 "id": str(user.id),
@@ -734,8 +786,8 @@ def get_or_create_user(email: str, display_name: Optional[str] = None) -> dict:
             id=new_id,
             email=normalized_email,
             display_name=name,
-            created_at=datetime.utcnow(),
-            last_seen=datetime.utcnow(),
+            created_at=_utcnow(),
+            last_seen=_utcnow(),
         )
         db.add(user)
         db.commit()
@@ -757,8 +809,8 @@ def create_session_user(display_name: Optional[str] = None) -> dict:
             id=new_id,
             email=f"anonymous+{new_id}@sonicdna.local",
             display_name=name,
-            created_at=datetime.utcnow(),
-            last_seen=datetime.utcnow(),
+            created_at=_utcnow(),
+            last_seen=_utcnow(),
         )
         db.add(user)
         db.commit()
@@ -767,7 +819,7 @@ def create_session_user(display_name: Optional[str] = None) -> dict:
         "id": new_id,
         "email": None,
         "display_name": name,
-        "created_at": datetime.utcnow().isoformat(),
+        "created_at": _utcnow().isoformat(),
         "is_new": True,
         "is_anonymous": True,
     }
@@ -784,7 +836,7 @@ def get_or_create_session_user(user_id: Optional[str] = None, display_name: Opti
                     if display_name and display_name.strip() and user.display_name != display_name.strip():
                         user.display_name = display_name.strip()
                         existing["display_name"] = display_name.strip()
-                    user.last_seen = datetime.utcnow()
+                    user.last_seen = _utcnow()
                     db.commit()
             existing["is_new"] = False
             existing["is_anonymous"] = not existing.get("email") or str(existing.get("email")).endswith("@sonicdna.local")
@@ -820,7 +872,7 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
             db.query(ShareLink).filter(ShareLink.invitee_user_id == user_id).update({"invitee_user_id": target_id})
             db.query(UserLocation).filter(UserLocation.user_id == user_id).update({"user_id": target_id})
             db.delete(current_user)
-            existing_user.last_seen = datetime.utcnow()
+            existing_user.last_seen = _utcnow()
             db.commit()
             merged_info = get_user_by_id(str(target_id))
             if merged_info:
@@ -833,7 +885,7 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
         current_user.email = normalized_email
         if display_name and display_name.strip():
             current_user.display_name = display_name.strip()
-        current_user.last_seen = datetime.utcnow()
+        current_user.last_seen = _utcnow()
         db.commit()
 
         user_info = get_user_by_id(user_id)
@@ -921,7 +973,7 @@ def get_or_create_user_from_spotify(
                     user.display_name = display_name.strip()
                 if email and not user.email:
                     user.email = email.strip().lower()
-                user.last_seen = datetime.utcnow()
+                user.last_seen = _utcnow()
                 db.commit()
         existing_by_spotify["is_new"] = False
         return existing_by_spotify
@@ -931,7 +983,7 @@ def get_or_create_user_from_spotify(
         with SessionLocal() as db:
             existing_user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
             if existing_user:
-                existing_user.last_seen = datetime.utcnow()
+                existing_user.last_seen = _utcnow()
                 if display_name and not existing_user.display_name:
                     existing_user.display_name = display_name.strip()
                 db.commit()
@@ -952,8 +1004,8 @@ def get_or_create_user_from_spotify(
             id=new_id,
             email=normalized_email or f"spotify+{spotify_user_id}@sonicdna.local",
             display_name=name,
-            created_at=datetime.utcnow(),
-            last_seen=datetime.utcnow(),
+            created_at=_utcnow(),
+            last_seen=_utcnow(),
         )
         db.add(user)
         db.commit()
@@ -995,7 +1047,7 @@ def update_user_genome_profile(user_id: str, result: dict, region: str = "global
             raise ValueError(f"User {user_id} does not exist for profile update.")
         user.archetype = primary_name
         user.shadow_archetype = secondary_name
-        user.last_seen = datetime.utcnow()
+        user.last_seen = _utcnow()
         db.commit()
 
     snapshot_id = save_genome_snapshot(user_id, sanitized, region)
@@ -1028,7 +1080,7 @@ def save_spotify_connection(
     expires_in: int,
 ) -> str:
     """Save or update Spotify OAuth connection for a user."""
-    expires_datetime = datetime.utcnow() + timedelta(seconds=int(expires_in or 3600))
+    expires_datetime = _utcnow() + timedelta(seconds=int(expires_in or 3600))
     encrypted_access = encrypt_token(access_token)
 
     with SessionLocal() as db:
@@ -1040,7 +1092,7 @@ def save_spotify_connection(
             existing.access_token = encrypted_access
             existing.refresh_token = encrypt_token(resolved_refresh)
             existing.token_expires_at = expires_datetime
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = _utcnow()
             conn_id = str(existing.id)
         else:
             conn_id = str(uuid.uuid4())
@@ -1051,8 +1103,8 @@ def save_spotify_connection(
                 access_token=encrypted_access,
                 refresh_token=encrypt_token(refresh_token),
                 token_expires_at=expires_datetime,
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                created_at=_utcnow(),
+                updated_at=_utcnow(),
             )
             db.add(new_conn)
         db.commit()
@@ -1076,7 +1128,7 @@ def update_spotify_tokens(
     refresh_token: Optional[str] = None,
 ) -> None:
     """Refresh stored Spotify tokens."""
-    expires_datetime = datetime.utcnow() + timedelta(seconds=int(expires_in or 3600))
+    expires_datetime = _utcnow() + timedelta(seconds=int(expires_in or 3600))
     encrypted_access = encrypt_token(access_token)
 
     with SessionLocal() as db:
@@ -1084,7 +1136,7 @@ def update_spotify_tokens(
         if conn:
             conn.access_token = encrypted_access
             conn.token_expires_at = expires_datetime
-            conn.updated_at = datetime.utcnow()
+            conn.updated_at = _utcnow()
             if refresh_token:
                 conn.refresh_token = encrypt_token(refresh_token)
             db.commit()
@@ -1152,7 +1204,7 @@ def save_spotify_tracks(user_id: str, tracks: List[dict], time_range: str = "med
                 popularity=track.get("popularity"),
                 is_top_track=track.get("is_top_track", True),
                 time_range=time_range,
-                imported_at=datetime.utcnow(),
+                imported_at=_utcnow(),
             )
             db.add(st)
         db.commit()
@@ -1216,7 +1268,7 @@ def save_generated_playlist(
             description=description,
             tracks=json.dumps(persisted_tracks),
             genome_snapshot_id=genome_snapshot_id,
-            created_at=datetime.utcnow(),
+            created_at=_utcnow(),
         )
         db.add(pl)
         db.commit()
@@ -1269,7 +1321,7 @@ def save_genome_comparison(
             unique_to_a=json.dumps(comparison_result.get("unique_to_a", [])),
             unique_to_b=json.dumps(comparison_result.get("unique_to_b", [])),
             comparison_data=json.dumps(comparison_result.get("detailed_comparison", {})),
-            created_at=datetime.utcnow(),
+            created_at=_utcnow(),
         )
         db.add(gc)
         db.commit()
@@ -1363,8 +1415,8 @@ def save_genome_snapshot(user_id: str, result: dict, region: str = "global_engli
             secondary_pct=float(secondary_pct) if secondary_pct is not None else 0.0,
             genome=json.dumps(genome),
             region=region,
-            taken_at=datetime.utcnow(),
-            created_at=datetime.utcnow(),
+            taken_at=_utcnow(),
+            created_at=_utcnow(),
         )
         db.add(snap)
         user = db.query(User).filter(User.id == user_id).first()
@@ -1373,7 +1425,7 @@ def save_genome_snapshot(user_id: str, result: dict, region: str = "global_engli
                 user.archetype = archetype_name
             if secondary_name:
                 user.shadow_archetype = secondary_name
-            user.last_seen = datetime.utcnow()
+            user.last_seen = _utcnow()
         db.commit()
     return snapshot_id
 
@@ -1439,7 +1491,7 @@ def create_share_link(
     """Create a share link for genome comparison."""
     link_id = str(uuid.uuid4())
     share_code = uuid.uuid4().hex[:12].upper()
-    expires_at = datetime.utcnow() + timedelta(days=expiry_days)
+    expires_at = _utcnow() + timedelta(days=expiry_days)
 
     with SessionLocal() as db:
         link = ShareLink(
@@ -1448,7 +1500,7 @@ def create_share_link(
             inviter_user_id=inviter_user_id,
             inviter_snapshot_id=snapshot_id,
             expires_at=expires_at,
-            created_at=datetime.utcnow(),
+            created_at=_utcnow(),
         )
         db.add(link)
         db.commit()
@@ -1491,7 +1543,7 @@ def complete_share_link(
         link.invitee_user_id = invitee_user_id
         link.invitee_snapshot_id = invitee_snapshot_id
         link.status = "completed"
-        link.completed_at = datetime.utcnow()
+        link.completed_at = _utcnow()
         db.commit()
         return True
 
