@@ -1594,6 +1594,7 @@ You."></h2>
           const container = document.getElementById('regions-grid-container');
           if (!container) return;
           container.innerHTML = Object.entries(regions).map(([key, name]) => {
+            const esc = window.escapeHtml || (s => String(s ?? ''));
             const isSelected = key === window.journeyState.selectedRegion;
             const emoji = getRegionEmoji(key);
             const theme = REGION_THEMES[key] || {
@@ -1610,8 +1611,8 @@ You."></h2>
             const bgImage = `/images/${imgName}.png`;
 
             return `
-              <button class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${key}">
-                <div class="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-screen transition-transform duration-1000 group-hover:scale-110 pointer-events-none" style="background-image: url('${bgImage}');"></div>
+              <button class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${esc(key)}">
+                <div class="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-screen transition-transform duration-1000 group-hover:scale-110 pointer-events-none" style="background-image: url('${esc(bgImage)}');"></div>
                 <div class="absolute inset-0 transition-opacity duration-500 group-hover:opacity-40 pointer-events-none" style="background: ${theme.gradient}; opacity: 0.15;"></div>
                 <div class="absolute inset-0 z-0 pointer-events-none ${theme.visualClass || ''}"></div>
                 
@@ -1620,7 +1621,7 @@ You."></h2>
                     <span>${emoji}</span>
                     ${isSelected ? `<span class="text-[8px] mono text-white bg-white/10 px-1.5 py-0.5 rounded">SELECTED</span>` : ''}
                   </div>
-                  <div class="mt-2 text-[11px] font-medium tracking-wide text-white/80 group-hover:text-white transition-colors region-name-txt">${name}</div>
+                  <div class="mt-2 text-[11px] font-medium tracking-wide text-white/80 group-hover:text-white transition-colors region-name-txt">${esc(name)}</div>
                 </div>
               </button>
             `;
@@ -2034,6 +2035,7 @@ You."></h2>
             loadAudioClips();
           });
         } else if (state.step === 'clips') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           const clip = state.clips[state.currentClipIndex];
           const hasRating = state.clipRatings.find(r => r.clip_id === clip.clip_id);
 
@@ -2041,9 +2043,9 @@ You."></h2>
             <div class="flex flex-col justify-between h-full min-h-[400px]">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="clip-status-label">CLIP ${String(state.currentClipIndex + 1).padStart(2,'0')} / ${String(state.clips.length).padStart(2,'0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="clip-genre-label">${clip.category || clip.genre_hint || 'Acoustic Calibration'}</h3>
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="clip-genre-label">${esc(clip.category || clip.genre_hint || 'Acoustic Calibration')}</h3>
                 <p class="mt-3 text-white/55 max-w-lg leading-relaxed">
-                  ${clip.description || 'Listen to the clip below. Focus on your immediate gut response.'}
+                  ${esc(clip.description || 'Listen to the clip below. Focus on your immediate gut response.')}
                 </p>
 
                 <!-- Player Controls -->
@@ -2149,13 +2151,14 @@ You."></h2>
             }
           });
         } else if (state.step === 'quiz') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           stage.innerHTML = `
             <div class="flex flex-col justify-between h-full min-h-[400px]">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="adaptive-question-number">INTERVIEW · QUESTION ${String(state.quizAnswers.length + 1).padStart(2, '0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="adaptive-question-text">${state.activeQuestion?.question || 'Acoustic Interview'}</h3>
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="adaptive-question-text">${esc(state.activeQuestion?.question || 'Acoustic Interview')}</h3>
                 <p class="mt-3 text-white/55 max-w-lg leading-relaxed" id="adaptive-question-hint">
-                  ${state.activeQuestion?.hint || 'Elaborate your feelings about this question.'}
+                  ${esc(state.activeQuestion?.hint || 'Elaborate your feelings about this question.')}
                 </p>
 
                 <!-- Answer Box -->
@@ -2216,16 +2219,17 @@ You."></h2>
             </div>
           `;
         } else if (state.step === 'completed') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           const reading = window.__sonicReading;
           stage.innerHTML = `
             <div class="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
               <div class="md:col-span-7">
                 <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">YOUR READING · ÆON-7</div>
-                <h3 class="display text-4xl md:text-6xl font-light leading-[1.02]">${reading.primary}</h3>
-                <p class="text-white/55 mt-3">with a quiet shadow of <span class="text-white">${reading.shadow}</span></p>
+                <h3 class="display text-4xl md:text-6xl font-light leading-[1.02]">${esc(reading.primary)}</h3>
+                <p class="text-white/55 mt-3">with a quiet shadow of <span class="text-white">${esc(reading.shadow)}</span></p>
 
                 <p class="serif italic text-xl md:text-2xl text-white/85 mt-8 leading-snug">
-                  "${reading.quote}"
+                  "${esc(reading.quote)}"
                 </p>
 
                 <div class="mt-8 grid grid-cols-2 gap-3 max-w-md">
@@ -4543,25 +4547,26 @@ without a passport."></h2>
         };
         
         const desc = archetypesText[city.archetype] || 'Unique local sound frequencies';
+        const esc = window.escapeHtml || (s => String(s ?? ''));
         const color = archetypeColors[city.archetype] || '#8B5CF6';
         
         panel.innerHTML = `
           <div class="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
             <div>
-              <div class="mono text-[8px] tracking-widest text-white/40 uppercase">${city.country}</div>
-              <h3 class="serif text-xl font-light text-white mt-0.5">${city.name}</h3>
+              <div class="mono text-[8px] tracking-widest text-white/40 uppercase">${esc(city.country)}</div>
+              <h3 class="serif text-xl font-light text-white mt-0.5">${esc(city.name)}</h3>
             </div>
             <div class="text-right">
               <div class="mono text-[8px] tracking-widest text-white/40">CODE</div>
-              <div class="mono text-xs font-semibold text-emerald-300">${city.id}</div>
+              <div class="mono text-xs font-semibold text-emerald-300">${esc(city.id)}</div>
             </div>
           </div>
           
           <div class="space-y-4">
             <div>
               <div class="mono text-[8px] tracking-widest text-white/40 mb-1">MOST POPULAR TRACK</div>
-              <div class="text-sm font-medium text-white leading-tight">${city.song}</div>
-              <div class="text-[11px] text-white/60 mt-0.5">by ${city.artist}</div>
+              <div class="text-sm font-medium text-white leading-tight">${esc(city.song)}</div>
+              <div class="text-[11px] text-white/60 mt-0.5">by ${esc(city.artist)}</div>
             </div>
             
             <div>
@@ -4569,8 +4574,8 @@ without a passport."></h2>
               <div class="flex items-center gap-2.5 bg-white/[0.03] border border-white/5 rounded-lg px-2.5 py-2">
                 <span class="w-2 h-2 rounded-full flex-shrink-0" style="background-color: ${color}"></span>
                 <div>
-                  <div class="text-[11px] font-medium" style="color: ${color}">${city.archetype}</div>
-                  <div class="text-[9px] text-white/40 leading-snug mt-0.5">${desc}</div>
+                  <div class="text-[11px] font-medium" style="color: ${color}">${esc(city.archetype)}</div>
+                  <div class="text-[9px] text-white/40 leading-snug mt-0.5">${esc(desc)}</div>
                 </div>
               </div>
             </div>
@@ -4726,17 +4731,18 @@ without a passport."></h2>
           if (!city) return;
 
           node.addEventListener('mouseenter', () => {
+            const esc = window.escapeHtml || (s => String(s ?? ''));
             tooltip.innerHTML = `
-              <div class="mono text-[8px] tracking-wider text-white/40 uppercase">${city.country}</div>
-              <div class="font-bold text-[13px] text-white mt-0.5">${city.name}</div>
+              <div class="mono text-[8px] tracking-wider text-white/40 uppercase">${esc(city.country)}</div>
+              <div class="font-bold text-[13px] text-white mt-0.5">${esc(city.name)}</div>
               <div class="mt-2 text-white/80 leading-snug">
                 <span class="text-white/45">Most Popular Song:</span><br/>
-                <span class="text-white font-medium">${city.song}</span><br/>
-                <span class="text-[10px] text-white/50">by ${city.artist}</span>
+                <span class="text-white font-medium">${esc(city.song)}</span><br/>
+                <span class="text-[10px] text-white/50">by ${esc(city.artist)}</span>
               </div>
               <div class="mt-2 flex items-center gap-1.5 border-t border-white/5 pt-1.5">
                 <span class="w-1.5 h-1.5 rounded-full" style="background-color: ${archetypeColors[city.archetype]}"></span>
-                <span class="mono text-[9px] tracking-wide" style="color: ${archetypeColors[city.archetype]}">${city.archetype}</span>
+                <span class="mono text-[9px] tracking-wide" style="color: ${archetypeColors[city.archetype]}">${esc(city.archetype)}</span>
               </div>
             `;
             tooltip.style.opacity = '1';
@@ -4805,13 +4811,14 @@ without a passport."></h2>
               };
               
               ticketsContainer.innerHTML = trendingData.routes.slice(0, 3).map((route, i) => {
+                const esc = window.escapeHtml || (s => String(s ?? ''));
                 const desc = archetypesText[route.dominant_archetype] || 'Cross-cultural musical exchange';
                 const delay = i * 80;
                 return `
                   <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5 in" style="transition-delay:${delay}ms">
                     <div class="mono text-[10px] tracking-[0.3em] text-white/50">TRENDING · 00${i+1}</div>
-                    <div class="serif text-lg mt-2">${route.source_name} → ${route.destination_name}</div>
-                    <p class="text-sm text-white/55 mt-2">${desc}. ${route.flow_count} listener${route.flow_count > 1 ? 's' : ''} crossing recently.</p>
+                    <div class="serif text-lg mt-2">${esc(route.source_name)} → ${esc(route.destination_name)}</div>
+                    <p class="text-sm text-white/55 mt-2">${esc(desc)}. ${esc(route.flow_count)} listener${route.flow_count > 1 ? 's' : ''} crossing recently.</p>
                   </div>
                 `;
               }).join('');
@@ -5019,6 +5026,7 @@ listen with you."></h2>
       }
 
       function renderStage() {
+        const esc = window.escapeHtml || (s => String(s ?? ''));
         const r = reading();
         const th = themes[theme];
 
@@ -5033,7 +5041,7 @@ listen with you."></h2>
               </div>
               <div class="absolute top-16 left-5 right-5">
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65">PRIMARY</div>
-                <div class="serif text-[26px] leading-[1.02] text-white mt-1">${r.primary.replace('The ', 'The<br/>')}</div>
+                <div class="serif text-[26px] leading-[1.02] text-white mt-1">${esc(r.primary).replace('The ', 'The<br/>')}</div>
               </div>
               <div class="absolute inset-0 flex items-center justify-center mt-8">${genomeRadar(r.scores, 160)}</div>
               <div class="absolute bottom-24 left-5 right-5">
@@ -5042,7 +5050,7 @@ listen with you."></h2>
               <div class="absolute bottom-5 left-5 right-5 border-t border-white/15 pt-3 flex items-end justify-between text-white">
                 <div>
                   <div class="mono text-[8px] tracking-[0.3em] text-white/65">SHADOW</div>
-                  <div class="text-[11px]">${r.shadow.replace('The ','')}</div>
+                  <div class="text-[11px]">${esc(r.shadow.replace('The ',''))}</div>
                 </div>
                 <div class="text-right">
                   <div class="mono text-[8px] tracking-[0.3em] text-white/65">RESONANCE</div>
@@ -5063,9 +5071,9 @@ listen with you."></h2>
               <div class="absolute inset-0 grid grid-cols-2 mt-6">
                 <div class="p-5">
                   <div class="mono text-[10px] tracking-[0.3em] text-white/65 mt-6">PRIMARY ARCHETYPE</div>
-                  <div class="serif text-[28px] leading-[1.0] text-white mt-1">${r.primary.replace('The ','The<br/>')}</div>
+                  <div class="serif text-[28px] leading-[1.0] text-white mt-1">${esc(r.primary).replace('The ','The<br/>')}</div>
                   <div class="mono text-[10px] tracking-[0.3em] text-white/65 mt-6">SHADOW</div>
-                  <div class="text-[14px] text-white mt-1">${r.shadow}</div>
+                  <div class="text-[14px] text-white mt-1">${esc(r.shadow)}</div>
                 </div>
                 <div class="relative">
                   <div class="absolute inset-0 flex items-center justify-center">${genomeRadar(r.scores, 200)}</div>
@@ -5090,9 +5098,9 @@ listen with you."></h2>
               </div>
               <div class="absolute inset-x-5 top-28 text-center">
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65">I AM A</div>
-                <div class="serif italic text-[36px] leading-[0.95] text-white mt-1 bg-gradient-to-r from-indigo via-violet to-pink bg-clip-text" style="-webkit-background-clip:text;-webkit-text-fill-color:transparent">${r.primary.replace('The ','')}</div>
+                <div class="serif italic text-[36px] leading-[0.95] text-white mt-1 bg-gradient-to-r from-indigo via-violet to-pink bg-clip-text" style="-webkit-background-clip:text;-webkit-text-fill-color:transparent">${esc(r.primary.replace('The ',''))}</div>
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65 mt-3">AND A QUIET</div>
-                <div class="serif italic text-[24px] leading-[0.95] text-white">${r.shadow.replace('The ','')}</div>
+                <div class="serif italic text-[24px] leading-[0.95] text-white">${esc(r.shadow.replace('The ',''))}</div>
               </div>
               <div class="absolute bottom-24 left-5 right-5 text-center">
                 <p class="serif italic text-[14px] leading-snug text-white/95">"chase intensity because silence was never enough."</p>
@@ -5116,7 +5124,7 @@ listen with you."></h2>
                       <span class="font-semibold text-white">You</span>
                       <span class="text-white/40">@you · now</span>
                     </div>
-                    <p class="text-sm text-white/90 mt-1 leading-snug" id="tweet-body">${cap.value}</p>
+                    <p class="text-sm text-white/90 mt-1 leading-snug" id="tweet-body">${esc(cap.value)}</p>
                     <div class="mt-3 rounded-2xl border border-white/10 overflow-hidden">
                       <div class="aspect-[1.91/1] relative" style="background:radial-gradient(120% 80% at 20% 20%, ${th.b}, ${th.a} 60%, #06060A 100%);">
                         <div class="absolute inset-0 scanlines opacity-25 mix-blend-overlay"></div>
@@ -5124,8 +5132,8 @@ listen with you."></h2>
                           <div>${genomeRadar(r.scores, 130)}</div>
                           <div>
                             <div class="mono text-[10px] tracking-[0.3em] text-white/70">PRIMARY · SHADOW</div>
-                            <div class="serif text-2xl text-white leading-tight mt-1">${r.primary}</div>
-                            <div class="text-white/70 text-sm">${r.shadow}</div>
+                            <div class="serif text-2xl text-white leading-tight mt-1">${esc(r.primary)}</div>
+                            <div class="text-white/70 text-sm">${esc(r.shadow)}</div>
                             <div class="mt-3 mono text-[10px] tracking-[0.3em] text-white/70">RESONANCE 87 / 100</div>
                           </div>
                         </div>
@@ -5153,7 +5161,7 @@ listen with you."></h2>
                   <div>${genomeRadar(r.scores, 120)}</div>
                   <div class="text-white">
                     <div class="mono text-[10px] tracking-[0.3em] text-white/70">SONIC DNA · READING</div>
-                    <div class="serif text-2xl mt-1 leading-tight">${r.primary}</div>
+                    <div class="serif text-2xl mt-1 leading-tight">${esc(r.primary)}</div>
                     <div class="text-white/70 text-sm mt-1">"${'you collect songs the way astronomers collect stars.'}"</div>
                   </div>
                 </div>
