@@ -961,9 +961,29 @@ You."></h2>
   </section>
 
   <script>
+    window.SONIC_API_BASE = window.SONIC_API_URL || (function() {
+      const host = window.location.hostname;
+      const proto = window.location.protocol;
+      const port = window.location.port;
+      if (port === '8000' || port === '8010') {
+        return window.location.origin;
+      }
+      const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
+      return isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+    })();
+
+    window.escapeHtml = function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    };
+
     (function(){
-      const isLocal = !window.location.hostname || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.startsWith('192.168.') || window.location.hostname.startsWith('10.') || window.location.protocol === 'file:';
-      const API_URL = isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+      const API_URL = window.SONIC_API_BASE;
 
       const REGION_THEMES = {
         japan: {
@@ -1134,7 +1154,7 @@ You."></h2>
           const res = await fetch(API_URL + path, opts);
           if (!res.ok) {
             const err = await res.json().catch(() => ({ detail: res.statusText }));
-            throw new Error(err.detail || res.statusText);
+            throw new Error(err.detail || err.error || res.statusText);
           }
           return await res.json();
         } catch (e) {
@@ -1548,12 +1568,21 @@ You."></h2>
       function getRegionEmoji(key) {
         const map = {
           global_english: '🌍',
+          global_spanish: '💃',
+          global_arabic: '🌙',
           india: '🇮🇳',
-          latin_america: '💃',
+          india_hindi: '🇮🇳',
+          india_tamil: '🇮🇳',
+          india_punjabi: '🇮🇳',
+          latin_america: '🌎',
           korea: '🇰🇷',
+          south_korea: '🇰🇷',
           japan: '🇯🇵',
           arab_world: '🌙',
-          africa: '🌍'
+          africa: '🌍',
+          nigeria: '🇳🇬',
+          brazil: '🇧🇷',
+          france: '🇫🇷',
         };
         return map[key] || '🌐';
       }
@@ -1565,6 +1594,7 @@ You."></h2>
           const container = document.getElementById('regions-grid-container');
           if (!container) return;
           container.innerHTML = Object.entries(regions).map(([key, name]) => {
+            const esc = window.escapeHtml || (s => String(s ?? ''));
             const isSelected = key === window.journeyState.selectedRegion;
             const emoji = getRegionEmoji(key);
             const theme = REGION_THEMES[key] || {
@@ -1578,12 +1608,11 @@ You."></h2>
             else if (key.startsWith('india')) imgName = 'india';
             else if (key === 'brazil') imgName = 'brazil';
             else if (key === 'france') imgName = 'france';
-            // Use a local fallback for broken region images
-            const bgImage = `/assets/flags/default.svg`;
+            const bgImage = `/images/${imgName}.png`;
 
             return `
-              <button class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${key}">
-                <div class="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-screen transition-transform duration-1000 group-hover:scale-110 pointer-events-none" style="background-image: url('${bgImage}');"></div>
+              <button class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${esc(key)}">
+                <div class="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-screen transition-transform duration-1000 group-hover:scale-110 pointer-events-none" style="background-image: url('${esc(bgImage)}');"></div>
                 <div class="absolute inset-0 transition-opacity duration-500 group-hover:opacity-40 pointer-events-none" style="background: ${theme.gradient}; opacity: 0.15;"></div>
                 <div class="absolute inset-0 z-0 pointer-events-none ${theme.visualClass || ''}"></div>
                 
@@ -1592,7 +1621,7 @@ You."></h2>
                     <span>${emoji}</span>
                     ${isSelected ? `<span class="text-[8px] mono text-white bg-white/10 px-1.5 py-0.5 rounded">SELECTED</span>` : ''}
                   </div>
-                  <div class="mt-2 text-[11px] font-medium tracking-wide text-white/80 group-hover:text-white transition-colors region-name-txt">${name}</div>
+                  <div class="mt-2 text-[11px] font-medium tracking-wide text-white/80 group-hover:text-white transition-colors region-name-txt">${esc(name)}</div>
                 </div>
               </button>
             `;
@@ -1814,14 +1843,14 @@ You."></h2>
           state.step = 'completed';
           renderStep();
         } catch (e) {
-          if (e.message && e.message.includes('meaningful answer')) {
+          if (e.message && (e.message.includes('meaningful answer') || e.message.includes('gibberish') || e.message.includes('exceeds') || e.message.includes('required'))) {
             showToast(e.message);
             window.journeyState.step = 'quiz';
             renderStep();
             return;
           }
-          showToast('Analysis failed. Restarting calibration.');
-          window.journeyState.step = 'spotify';
+          showToast(e.message || 'Analysis failed. Please check your answers and try again.');
+          window.journeyState.step = 'quiz';
           renderStep();
         }
       }
@@ -2006,6 +2035,7 @@ You."></h2>
             loadAudioClips();
           });
         } else if (state.step === 'clips') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           const clip = state.clips[state.currentClipIndex];
           const hasRating = state.clipRatings.find(r => r.clip_id === clip.clip_id);
 
@@ -2013,9 +2043,9 @@ You."></h2>
             <div class="flex flex-col justify-between h-full min-h-[400px]">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="clip-status-label">CLIP ${String(state.currentClipIndex + 1).padStart(2,'0')} / ${String(state.clips.length).padStart(2,'0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="clip-genre-label">${clip.category || clip.genre_hint || 'Acoustic Calibration'}</h3>
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="clip-genre-label">${esc(clip.category || clip.genre_hint || 'Acoustic Calibration')}</h3>
                 <p class="mt-3 text-white/55 max-w-lg leading-relaxed">
-                  ${clip.description || 'Listen to the clip below. Focus on your immediate gut response.'}
+                  ${esc(clip.description || 'Listen to the clip below. Focus on your immediate gut response.')}
                 </p>
 
                 <!-- Player Controls -->
@@ -2121,13 +2151,14 @@ You."></h2>
             }
           });
         } else if (state.step === 'quiz') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           stage.innerHTML = `
             <div class="flex flex-col justify-between h-full min-h-[400px]">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="adaptive-question-number">INTERVIEW · QUESTION ${String(state.quizAnswers.length + 1).padStart(2, '0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="adaptive-question-text">${state.activeQuestion?.question || 'Acoustic Interview'}</h3>
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="adaptive-question-text">${esc(state.activeQuestion?.question || 'Acoustic Interview')}</h3>
                 <p class="mt-3 text-white/55 max-w-lg leading-relaxed" id="adaptive-question-hint">
-                  ${state.activeQuestion?.hint || 'Elaborate your feelings about this question.'}
+                  ${esc(state.activeQuestion?.hint || 'Elaborate your feelings about this question.')}
                 </p>
 
                 <!-- Answer Box -->
@@ -2188,16 +2219,17 @@ You."></h2>
             </div>
           `;
         } else if (state.step === 'completed') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           const reading = window.__sonicReading;
           stage.innerHTML = `
             <div class="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
               <div class="md:col-span-7">
                 <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">YOUR READING · ÆON-7</div>
-                <h3 class="display text-4xl md:text-6xl font-light leading-[1.02]">${reading.primary}</h3>
-                <p class="text-white/55 mt-3">with a quiet shadow of <span class="text-white">${reading.shadow}</span></p>
+                <h3 class="display text-4xl md:text-6xl font-light leading-[1.02]">${esc(reading.primary)}</h3>
+                <p class="text-white/55 mt-3">with a quiet shadow of <span class="text-white">${esc(reading.shadow)}</span></p>
 
                 <p class="serif italic text-xl md:text-2xl text-white/85 mt-8 leading-snug">
-                  "${reading.quote}"
+                  "${esc(reading.quote)}"
                 </p>
 
                 <div class="mt-8 grid grid-cols-2 gap-3 max-w-md">
@@ -3104,40 +3136,23 @@ as you."></h2>
       };
 
       function renderTrackList(items) {
-        list.innerHTML = items.map((t,i)=>`
+        const esc = window.escapeHtml || (s => String(s ?? ''));
+        list.innerHTML = items.map((t,i)=>{
+          const safePreview = (t.preview && /^https?:\/\//i.test(t.preview)) ? esc(t.preview) : '';
+          return `
           <li class="flex items-center gap-3 text-sm">
             <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-            ${t.preview ? `<button onclick="window.playPlaylistPreview('${t.preview}', this)" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition">▶</button>` : ''}
-            <span class="truncate flex-1">${t.t} <span class="text-white/45">— ${t.a}</span></span>
-            <span class="mono text-[10px] text-white/40 tabular-nums">${t.len}</span>
+            ${safePreview ? `<button data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition">▶</button>` : ''}
+            <span class="truncate flex-1">${esc(t.t)} <span class="text-white/45">— ${esc(t.a)}</span></span>
+            <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.len)}</span>
           </li>
-        `).join('');
-      }
-
-      btn && btn.addEventListener('click', async () => {
-        if (generating) return;
-        generating = true;
-        
-        status.textContent = 'GENERATING · CREATING SPOTIFY PLAYLIST';
-        bar.style.width = '30%';
-        
-        try {
-          const result = await api('POST', `/recommendations/playlist`, {
-            user_id: sonicState.user_id,
-            name: title.textContent,
+        `;}).join('');
+        list.querySelectorAll('.pl-play-btn').forEach(playEl => {
+          playEl.addEventListener('click', () => {
+            window.playPlaylistPreview(playEl.dataset.preview, playEl);
           });
-          bar.style.width = '100%';
-          if (result.success && result.playlist_url) {
-            status.innerHTML = `READY · <a href="${result.playlist_url}" target="_blank" class="underline text-emerald-300">OPEN ON SPOTIFY</a>`;
-          } else {
-            status.textContent = 'SAVED · OFFLINE PLAYLIST GENERATED';
-          }
-        } catch (e) {
-          status.textContent = 'FAILED · COULD NOT CREATE PLAYLIST';
-        } finally {
-          generating = false;
-        }
-      });
+        });
+      }
 
       // react to quiz reading
       window.addEventListener('sonic:reading', async (e) => {
@@ -3145,11 +3160,21 @@ as you."></h2>
         meta.textContent = `12 TRACKS · TUNED TO ${r.primary.replace('The ','').toUpperCase()}`;
         title.textContent = `${r.primary.replace('The ','').toUpperCase()} · Playlist`;
         
+        if (!window.sonicState || !window.sonicState.user_id) return;
         try {
-          const result = await api('GET', `/recommendations/${sonicState.user_id}`);
+          const tokenParam = window.sonicState.session_token ? `?session_token=${encodeURIComponent(window.sonicState.session_token)}` : '';
+          const result = await api('GET', `/recommendations/${encodeURIComponent(window.sonicState.user_id)}${tokenParam}`);
           if (result.tracks && result.tracks.length > 0) {
-             const items = result.tracks.map(t => ({ t: t.title, a: t.artist, len: '3:00', preview: t.preview_url }));
-             sonicState.playlistTracks = items;
+             const items = result.tracks.map(t => ({
+               t: t.title || t.name || t.track_name,
+               a: t.artist || t.artist_name,
+               len: t.duration_ms ? `${Math.floor(t.duration_ms/60000)}:${String(Math.floor((t.duration_ms%60000)/1000)).padStart(2,'0')}` : '3:00',
+               preview: t.preview_url,
+               id: t.id,
+               spotify_url: t.spotify_url,
+               spotify_uri: t.spotify_uri
+             }));
+             window.sonicState.playlistTracks = items;
              renderTrackList(items);
           }
         } catch (err) {
@@ -3703,8 +3728,8 @@ were last winter."></h2>
       const userId = window.sonicState && window.sonicState.user_id;
       if (!userId) return;
 
-      // Determine the API base (same origin as the page in prod; use env override if set).
-      const apiBase = window.SONIC_API_URL || (!window.location.hostname || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.protocol === 'file:' ? 'http://127.0.0.1:8000' : '');
+      // Determine the API base via unified helper
+      const apiBase = window.SONIC_API_BASE;
 
       try {
         const resp = await fetch(`${apiBase}/api/evolution/${encodeURIComponent(userId)}?limit=90`, {
@@ -3744,8 +3769,8 @@ were last winter."></h2>
         }
 
         // Update insight numbers using drift data
-        if (typeof updateEvolutionScene === 'function') {
-          updateEvolutionScene(normalized);
+        if (typeof window.updateEvolutionScene === 'function') {
+          window.updateEvolutionScene(normalized);
         }
 
         // Kick the chart to redraw with real data
@@ -4085,7 +4110,7 @@ the same universe."></h2>
         if (activeRequest) return;
         activeRequest = true;
         try {
-          const API = (!window.location.hostname || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.protocol === 'file:') ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+          const API = window.SONIC_API_BASE;
           
           // Fetch stats
           const statsResp = await fetch(`${API}/social/stats`);
@@ -4417,40 +4442,26 @@ without a passport."></h2>
 
       async function loadOutlineMap() {
         if (outlineMapLoaded) return outlineMapHTML;
-        try {
-          const resp = await fetch('/assets/world-map.svg');
-          if (!resp.ok) throw new Error("Local map file not found");
-          const svgText = await resp.text();
-          
-          const parser = new DOMParser();
-          const doc = parser.parseFromString(svgText, 'image/svg+xml');
-          
-          const paths = doc.querySelectorAll('#world-map > g > path, #world-map > g > g');
-          let pathsHTML = '';
-          paths.forEach(p => {
-            const id = p.getAttribute('id');
-            const d = p.getAttribute('d');
-            
-            if (p.tagName === 'g') {
-              let subpathsHTML = '';
-              p.querySelectorAll('path').forEach(sp => {
-                const spd = sp.getAttribute('d');
-                const spc = sp.getAttribute('class') || '';
-                subpathsHTML += `<path d="${spd}" class="${spc}"/>`;
-              });
-              pathsHTML += `<g id="${id}" class="country-group transition-all duration-500 fill-white/[0.03] stroke-white/15 hover:fill-white/[0.08] hover:stroke-white/35">${subpathsHTML}</g>`;
-            } else {
-              pathsHTML += `<path id="${id}" d="${d}" class="country-path transition-all duration-500 fill-white/[0.03] stroke-white/15 hover:fill-white/[0.08] hover:stroke-white/35"/>`;
-            }
-          });
-          
-          outlineMapHTML = `<g id="map-countries-outline" style="fill:none; stroke-width:0.75;">${pathsHTML}</g>`;
-          outlineMapLoaded = true;
-          return outlineMapHTML;
-        } catch (err) {
-          /* world-map.svg missing, falling back to basic rendering */
-          return '';
-        }
+        // Programmatic minimalist world graticule & continent silhouettes (zero network 404s)
+        const latLines = [-60, -30, 0, 30, 60].map(lat => {
+          const y = 241.591 + ((90 - lat) / 180) * 458.627;
+          return `<line x1="30.767" y1="${y.toFixed(1)}" x2="814.844" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.04)" stroke-width="0.6" stroke-dasharray="2 4"/>`;
+        }).join('');
+        const lonLines = [-150, -100, -50, 0, 50, 100, 150].map(lon => {
+          const x = 30.767 + ((lon + 180) / 360) * 784.077;
+          return `<line x1="${x.toFixed(1)}" y1="241.591" x2="${x.toFixed(1)}" y2="700.218" stroke="rgba(255,255,255,0.04)" stroke-width="0.6" stroke-dasharray="2 4"/>`;
+        }).join('');
+        const continents = [
+          'M110,335 Q165,305 225,325 Q245,355 215,395 Q175,425 145,405 Q105,380 110,335 Z',
+          'M220,445 Q265,435 285,480 Q275,565 245,620 Q220,585 215,515 Z',
+          'M380,315 Q435,295 475,320 Q470,365 425,375 Q385,365 380,315 Z',
+          'M385,385 Q450,375 485,425 Q475,525 435,575 Q395,535 385,445 Z',
+          'M480,310 Q595,290 685,335 Q705,395 655,445 Q565,455 505,405 Q475,355 480,310 Z',
+          'M660,495 Q725,485 745,530 Q725,575 670,565 Q645,530 660,495 Z'
+        ].map(d => `<path d="${d}" class="country-path fill-white/[0.025] stroke-white/12"/>`).join('');
+        outlineMapHTML = `<g id="map-countries-outline" style="stroke-width:0.75;">${latLines}${lonLines}${continents}</g>`;
+        outlineMapLoaded = true;
+        return outlineMapHTML;
       }
 
       // Create floating UI overlay panels dynamically
@@ -4536,25 +4547,26 @@ without a passport."></h2>
         };
         
         const desc = archetypesText[city.archetype] || 'Unique local sound frequencies';
+        const esc = window.escapeHtml || (s => String(s ?? ''));
         const color = archetypeColors[city.archetype] || '#8B5CF6';
         
         panel.innerHTML = `
           <div class="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
             <div>
-              <div class="mono text-[8px] tracking-widest text-white/40 uppercase">${city.country}</div>
-              <h3 class="serif text-xl font-light text-white mt-0.5">${city.name}</h3>
+              <div class="mono text-[8px] tracking-widest text-white/40 uppercase">${esc(city.country)}</div>
+              <h3 class="serif text-xl font-light text-white mt-0.5">${esc(city.name)}</h3>
             </div>
             <div class="text-right">
               <div class="mono text-[8px] tracking-widest text-white/40">CODE</div>
-              <div class="mono text-xs font-semibold text-emerald-300">${city.id}</div>
+              <div class="mono text-xs font-semibold text-emerald-300">${esc(city.id)}</div>
             </div>
           </div>
           
           <div class="space-y-4">
             <div>
               <div class="mono text-[8px] tracking-widest text-white/40 mb-1">MOST POPULAR TRACK</div>
-              <div class="text-sm font-medium text-white leading-tight">${city.song}</div>
-              <div class="text-[11px] text-white/60 mt-0.5">by ${city.artist}</div>
+              <div class="text-sm font-medium text-white leading-tight">${esc(city.song)}</div>
+              <div class="text-[11px] text-white/60 mt-0.5">by ${esc(city.artist)}</div>
             </div>
             
             <div>
@@ -4562,8 +4574,8 @@ without a passport."></h2>
               <div class="flex items-center gap-2.5 bg-white/[0.03] border border-white/5 rounded-lg px-2.5 py-2">
                 <span class="w-2 h-2 rounded-full flex-shrink-0" style="background-color: ${color}"></span>
                 <div>
-                  <div class="text-[11px] font-medium" style="color: ${color}">${city.archetype}</div>
-                  <div class="text-[9px] text-white/40 leading-snug mt-0.5">${desc}</div>
+                  <div class="text-[11px] font-medium" style="color: ${color}">${esc(city.archetype)}</div>
+                  <div class="text-[9px] text-white/40 leading-snug mt-0.5">${esc(desc)}</div>
                 </div>
               </div>
             </div>
@@ -4719,17 +4731,18 @@ without a passport."></h2>
           if (!city) return;
 
           node.addEventListener('mouseenter', () => {
+            const esc = window.escapeHtml || (s => String(s ?? ''));
             tooltip.innerHTML = `
-              <div class="mono text-[8px] tracking-wider text-white/40 uppercase">${city.country}</div>
-              <div class="font-bold text-[13px] text-white mt-0.5">${city.name}</div>
+              <div class="mono text-[8px] tracking-wider text-white/40 uppercase">${esc(city.country)}</div>
+              <div class="font-bold text-[13px] text-white mt-0.5">${esc(city.name)}</div>
               <div class="mt-2 text-white/80 leading-snug">
                 <span class="text-white/45">Most Popular Song:</span><br/>
-                <span class="text-white font-medium">${city.song}</span><br/>
-                <span class="text-[10px] text-white/50">by ${city.artist}</span>
+                <span class="text-white font-medium">${esc(city.song)}</span><br/>
+                <span class="text-[10px] text-white/50">by ${esc(city.artist)}</span>
               </div>
               <div class="mt-2 flex items-center gap-1.5 border-t border-white/5 pt-1.5">
                 <span class="w-1.5 h-1.5 rounded-full" style="background-color: ${archetypeColors[city.archetype]}"></span>
-                <span class="mono text-[9px] tracking-wide" style="color: ${archetypeColors[city.archetype]}">${city.archetype}</span>
+                <span class="mono text-[9px] tracking-wide" style="color: ${archetypeColors[city.archetype]}">${esc(city.archetype)}</span>
               </div>
             `;
             tooltip.style.opacity = '1';
@@ -4764,7 +4777,7 @@ without a passport."></h2>
 
       async function fetchLiveAtlas() {
         try {
-          const API = (!window.location.hostname || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.protocol === 'file:') ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+          const API = window.SONIC_API_BASE;
           
           const flowsResp = await fetch(`${API}/atlas/flows?limit=30`);
           if (!flowsResp.ok) throw new Error("Backend flows error");
@@ -4798,13 +4811,14 @@ without a passport."></h2>
               };
               
               ticketsContainer.innerHTML = trendingData.routes.slice(0, 3).map((route, i) => {
+                const esc = window.escapeHtml || (s => String(s ?? ''));
                 const desc = archetypesText[route.dominant_archetype] || 'Cross-cultural musical exchange';
                 const delay = i * 80;
                 return `
                   <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5 in" style="transition-delay:${delay}ms">
                     <div class="mono text-[10px] tracking-[0.3em] text-white/50">TRENDING · 00${i+1}</div>
-                    <div class="serif text-lg mt-2">${route.source_name} → ${route.destination_name}</div>
-                    <p class="text-sm text-white/55 mt-2">${desc}. ${route.flow_count} listener${route.flow_count > 1 ? 's' : ''} crossing recently.</p>
+                    <div class="serif text-lg mt-2">${esc(route.source_name)} → ${esc(route.destination_name)}</div>
+                    <p class="text-sm text-white/55 mt-2">${esc(desc)}. ${esc(route.flow_count)} listener${route.flow_count > 1 ? 's' : ''} crossing recently.</p>
                   </div>
                 `;
               }).join('');
@@ -5012,6 +5026,7 @@ listen with you."></h2>
       }
 
       function renderStage() {
+        const esc = window.escapeHtml || (s => String(s ?? ''));
         const r = reading();
         const th = themes[theme];
 
@@ -5026,7 +5041,7 @@ listen with you."></h2>
               </div>
               <div class="absolute top-16 left-5 right-5">
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65">PRIMARY</div>
-                <div class="serif text-[26px] leading-[1.02] text-white mt-1">${r.primary.replace('The ', 'The<br/>')}</div>
+                <div class="serif text-[26px] leading-[1.02] text-white mt-1">${esc(r.primary).replace('The ', 'The<br/>')}</div>
               </div>
               <div class="absolute inset-0 flex items-center justify-center mt-8">${genomeRadar(r.scores, 160)}</div>
               <div class="absolute bottom-24 left-5 right-5">
@@ -5035,7 +5050,7 @@ listen with you."></h2>
               <div class="absolute bottom-5 left-5 right-5 border-t border-white/15 pt-3 flex items-end justify-between text-white">
                 <div>
                   <div class="mono text-[8px] tracking-[0.3em] text-white/65">SHADOW</div>
-                  <div class="text-[11px]">${r.shadow.replace('The ','')}</div>
+                  <div class="text-[11px]">${esc(r.shadow.replace('The ',''))}</div>
                 </div>
                 <div class="text-right">
                   <div class="mono text-[8px] tracking-[0.3em] text-white/65">RESONANCE</div>
@@ -5056,9 +5071,9 @@ listen with you."></h2>
               <div class="absolute inset-0 grid grid-cols-2 mt-6">
                 <div class="p-5">
                   <div class="mono text-[10px] tracking-[0.3em] text-white/65 mt-6">PRIMARY ARCHETYPE</div>
-                  <div class="serif text-[28px] leading-[1.0] text-white mt-1">${r.primary.replace('The ','The<br/>')}</div>
+                  <div class="serif text-[28px] leading-[1.0] text-white mt-1">${esc(r.primary).replace('The ','The<br/>')}</div>
                   <div class="mono text-[10px] tracking-[0.3em] text-white/65 mt-6">SHADOW</div>
-                  <div class="text-[14px] text-white mt-1">${r.shadow}</div>
+                  <div class="text-[14px] text-white mt-1">${esc(r.shadow)}</div>
                 </div>
                 <div class="relative">
                   <div class="absolute inset-0 flex items-center justify-center">${genomeRadar(r.scores, 200)}</div>
@@ -5083,9 +5098,9 @@ listen with you."></h2>
               </div>
               <div class="absolute inset-x-5 top-28 text-center">
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65">I AM A</div>
-                <div class="serif italic text-[36px] leading-[0.95] text-white mt-1 bg-gradient-to-r from-indigo via-violet to-pink bg-clip-text" style="-webkit-background-clip:text;-webkit-text-fill-color:transparent">${r.primary.replace('The ','')}</div>
+                <div class="serif italic text-[36px] leading-[0.95] text-white mt-1 bg-gradient-to-r from-indigo via-violet to-pink bg-clip-text" style="-webkit-background-clip:text;-webkit-text-fill-color:transparent">${esc(r.primary.replace('The ',''))}</div>
                 <div class="mono text-[9px] tracking-[0.35em] text-white/65 mt-3">AND A QUIET</div>
-                <div class="serif italic text-[24px] leading-[0.95] text-white">${r.shadow.replace('The ','')}</div>
+                <div class="serif italic text-[24px] leading-[0.95] text-white">${esc(r.shadow.replace('The ',''))}</div>
               </div>
               <div class="absolute bottom-24 left-5 right-5 text-center">
                 <p class="serif italic text-[14px] leading-snug text-white/95">"chase intensity because silence was never enough."</p>
@@ -5109,7 +5124,7 @@ listen with you."></h2>
                       <span class="font-semibold text-white">You</span>
                       <span class="text-white/40">@you · now</span>
                     </div>
-                    <p class="text-sm text-white/90 mt-1 leading-snug" id="tweet-body">${cap.value}</p>
+                    <p class="text-sm text-white/90 mt-1 leading-snug" id="tweet-body">${esc(cap.value)}</p>
                     <div class="mt-3 rounded-2xl border border-white/10 overflow-hidden">
                       <div class="aspect-[1.91/1] relative" style="background:radial-gradient(120% 80% at 20% 20%, ${th.b}, ${th.a} 60%, #06060A 100%);">
                         <div class="absolute inset-0 scanlines opacity-25 mix-blend-overlay"></div>
@@ -5117,8 +5132,8 @@ listen with you."></h2>
                           <div>${genomeRadar(r.scores, 130)}</div>
                           <div>
                             <div class="mono text-[10px] tracking-[0.3em] text-white/70">PRIMARY · SHADOW</div>
-                            <div class="serif text-2xl text-white leading-tight mt-1">${r.primary}</div>
-                            <div class="text-white/70 text-sm">${r.shadow}</div>
+                            <div class="serif text-2xl text-white leading-tight mt-1">${esc(r.primary)}</div>
+                            <div class="text-white/70 text-sm">${esc(r.shadow)}</div>
                             <div class="mt-3 mono text-[10px] tracking-[0.3em] text-white/70">RESONANCE 87 / 100</div>
                           </div>
                         </div>
@@ -5146,7 +5161,7 @@ listen with you."></h2>
                   <div>${genomeRadar(r.scores, 120)}</div>
                   <div class="text-white">
                     <div class="mono text-[10px] tracking-[0.3em] text-white/70">SONIC DNA · READING</div>
-                    <div class="serif text-2xl mt-1 leading-tight">${r.primary}</div>
+                    <div class="serif text-2xl mt-1 leading-tight">${esc(r.primary)}</div>
                     <div class="text-white/70 text-sm mt-1">"${'you collect songs the way astronomers collect stars.'}"</div>
                   </div>
                 </div>
@@ -6024,8 +6039,8 @@ in the songs."></h2>
   'use strict';
 
   /* ── 1. API BASE & FETCH HELPER ───────────────────────────────────────── */
-  const isApiLocal = !window.location.hostname || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname.startsWith('192.168.') || window.location.hostname.startsWith('10.') || window.location.protocol === 'file:';
-  const API = isApiLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+  const API = window.SONIC_API_BASE;
+  const esc = window.escapeHtml || (s => String(s ?? ''));
 
   async function api(method, path, body) {
     try {
@@ -6037,7 +6052,7 @@ in the songs."></h2>
       const resp = await fetch(API + path, opts);
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-        throw new Error(err.detail || resp.statusText);
+        throw new Error(err.detail || err.error || resp.statusText);
       }
       return await resp.json();
     } catch (e) {
@@ -6095,7 +6110,6 @@ in the songs."></h2>
             city: geo.city,
             country: geo.country_name || geo.country || null,
             region: geo.region || null,
-            ip_address: geo.ip || null,
           });
           console.log('[SonicDNA] Saved user location:', geo.city);
         }
@@ -6401,13 +6415,10 @@ in the songs."></h2>
 
   /* ── 6. UI UPDATE: DUALITY (Scene 5) ─────────────────────────────────── */
   function updateDualityScene(reading) {
-    // Primary card
-    const primaryName = document.querySelector('#scene-5 .serif.text-lg:first-of-type');
-    if (primaryName) primaryName.textContent = reading.primary;
-
-    // Shadow card
-    const shadowCards = document.querySelectorAll('#scene-5 .serif.text-lg');
-    if (shadowCards.length >= 2) shadowCards[1].textContent = reading.shadow;
+    // Primary and shadow cards
+    const dualityCards = document.querySelectorAll('#scene-5 .rounded-xl .serif.text-lg');
+    if (dualityCards[0]) dualityCards[0].textContent = reading.primary;
+    if (dualityCards[1]) dualityCards[1].textContent = reading.shadow;
 
     // Primary percentage bars
     const pct1 = document.querySelector('#scene-5 .mono.text-\\[10px\\].tracking-\\[0\\.3em\\].text-white\\/45:first-of-type');
@@ -6478,7 +6489,7 @@ in the songs."></h2>
         scores: reading.scores
       });
       if (data && data.message) {
-        target.innerHTML = `<span class="opacity-90">"${data.message}"</span>`;
+        target.innerHTML = `<span class="opacity-90">"${esc(data.message)}"</span>`;
       } else {
         throw new Error('Empty response');
       }
@@ -6727,19 +6738,21 @@ in the songs."></h2>
       const gFamily = getTrackGenreFamily(t);
       const colors = palette[gFamily] || palette.ambient;
       const [c1, c2] = colors;
-      const matchScore = t.match_score || t.match || (97 - i);
-      const title = t.track_name || t.name || t.t || 'Unknown';
-      const artist = t.artist_name || t.artist || t.a || 'Unknown Artist';
-      const bpm = t.bpm || t.tempo ? Math.round(t.bpm || t.tempo) : '—';
-      const len = t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '—');
-      const genreLabel = t.genre || t.g || gFamily;
+      const matchScore = esc(t.match_score || t.match || (97 - i));
+      const title = esc(t.track_name || t.name || t.t || 'Unknown');
+      const artist = esc(t.artist_name || t.artist || t.a || 'Unknown Artist');
+      const bpm = esc(t.bpm || t.tempo ? Math.round(t.bpm || t.tempo) : '—');
+      const len = esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '—'));
+      const genreLabel = esc(t.genre || t.g || gFamily);
+      const reason = esc(t.reason || 'Aligned with your tastes');
+      const albumImg = (t.album_image && /^https?:\/\//i.test(t.album_image)) ? esc(t.album_image) : '';
 
       return `
-      <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms" title="${t.reason || 'Aligned with your tastes'}" data-index="${i}">
+      <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms" title="${reason}" data-index="${i}">
         <div class="aspect-square relative overflow-hidden">
           <div class="absolute inset-0 transition-transform duration-700 group-hover:scale-105">
-            ${t.album_image ? `
-              <img src="${t.album_image}" class="w-full h-full object-cover opacity-60 mix-blend-luminosity group-hover:mix-blend-normal group-hover:opacity-90 transition-all duration-500" alt="${title}" />
+            ${albumImg ? `
+              <img src="${albumImg}" class="w-full h-full object-cover opacity-60 mix-blend-luminosity group-hover:mix-blend-normal group-hover:opacity-90 transition-all duration-500" alt="${title}" />
             ` : `
               <div class="w-full h-full" style="background:radial-gradient(120% 90% at 25% 20%, ${c1}, ${c2} 65%, #06060A 100%);"></div>
             `}
@@ -6828,88 +6841,103 @@ in the songs."></h2>
 
     let generating = false;
 
-    btn.addEventListener('click', async () => {
-      if (generating) return;
-      if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
-        showToast('Complete the calibration first to generate a playlist.');
-        return;
-      }
-
-      generating = true;
-      const cid = sonicState.cluster_id;
-      const r = window.__sonicReading || {};
-
-      // Optimistic UI start
-      const names = ['Midnight Cartographer · Vol. I','A Room Built For Storms','Letters You Never Sent','The Drift Between Songs','Soft Architecture'];
-      const tName = names[Math.floor(Math.random()*names.length)];
-      if (title) title.textContent = r.primary ? `${r.primary.replace('The ','').toUpperCase()} · ${tName}` : tName;
-      if (status) status.textContent = 'GENERATING · CONNECTING TO GENOME ENGINE';
-      if (bar) bar.style.width = '0%';
-      if (list) list.innerHTML = '';
-
-      // Animate progress bar while waiting
-      let p = 0;
-      const progTick = setInterval(() => {
-        p = Math.min(85, p + 3 + Math.random() * 5);
-        if (bar) bar.style.width = p + '%';
-        if (p < 35 && status) status.textContent = 'GENERATING · ANALYSING GENOME';
-        else if (p < 70 && status) status.textContent = 'GENERATING · SEQUENCING TRACKS';
-        else if (status) status.textContent = 'GENERATING · MIXING TRANSITIONS';
-      }, 120);
-
-      try {
-        const result = await api('POST', `/recommendations/playlist`, {
-          user_id: sonicState.user_id,
-          name: tName,
-        });
-
-        clearInterval(progTick);
-        if (bar) bar.style.width = '100%';
-
-        const tracks = sonicState.playlistTracks || window.__sonicReading?.tracks || [];
-        sonicState.playlistName = tName;
-
-        if (status) status.textContent = `READY · ${tracks.length} TRACKS · ${result.actual_minutes || 47} MIN · ADDED TO YOUR LIBRARY`;
-        if (title) title.textContent = result.playlist_name || tName;
-
-        if (list) {
-          list.innerHTML = tracks.slice(0, 12).map((t, i) => `
-            <li class="flex items-center gap-3 text-sm">
-              <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-              <span class="truncate flex-1">${t.name || t.t} <span class="text-white/45">— ${t.artist || t.a}</span></span>
-              <span class="mono text-[10px] text-white/40 tabular-nums">${t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '')}</span>
-            </li>`).join('');
+    if (!btn.dataset.wired) {
+      btn.dataset.wired = '1';
+      btn.addEventListener('click', async () => {
+        if (generating) return;
+        if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
+          showToast('Complete the calibration first to generate a playlist.');
+          return;
         }
 
-        // Update the rec-grid with playlist tracks if available
-        if (tracks.length > 0 && sonicState.recommendations.length === 0) {
-          renderRecommendations(tracks);
-        }
+        generating = true;
+        const cid = sonicState.cluster_id ?? 0;
+        const r = window.__sonicReading || {};
 
-      } catch (err) {
-        clearInterval(progTick);
-        // Fall back to client-side dummy behaviour
-        if (bar) bar.style.width = '100%';
-        if (status) status.textContent = `READY · ${sonicState.recommendations.length || 12} TRACKS ADDED`;
-        if (list && sonicState.recommendations.length > 0) {
-          list.innerHTML = sonicState.recommendations.slice(0, 12).map((t, i) => `
-            <li class="flex items-center gap-3 text-sm">
-              <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-              <span class="truncate flex-1">${t.name || t.t} <span class="text-white/45">— ${t.artist || t.a}</span></span>
-              <span class="mono text-[10px] text-white/40 tabular-nums">${t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '')}</span>
-            </li>`).join('');
+        // Optimistic UI start
+        const names = ['Midnight Cartographer · Vol. I','A Room Built For Storms','Letters You Never Sent','The Drift Between Songs','Soft Architecture'];
+        const tName = names[Math.floor(Math.random()*names.length)];
+        if (title) title.textContent = r.primary ? `${r.primary.replace('The ','').toUpperCase()} · ${tName}` : tName;
+        if (status) status.textContent = 'GENERATING · CONNECTING TO GENOME ENGINE';
+        if (bar) bar.style.width = '0%';
+        if (list) list.innerHTML = '';
+
+        // Animate progress bar while waiting
+        let p = 0;
+        const progTick = setInterval(() => {
+          p = Math.min(85, p + 3 + Math.random() * 5);
+          if (bar) bar.style.width = p + '%';
+          if (p < 35 && status) status.textContent = 'GENERATING · ANALYSING GENOME';
+          else if (p < 70 && status) status.textContent = 'GENERATING · SEQUENCING TRACKS';
+          else if (status) status.textContent = 'GENERATING · MIXING TRANSITIONS';
+        }, 120);
+
+        try {
+          const result = await api('POST', `/playlist/session/${encodeURIComponent(cid)}`, {
+            session_token: sonicState.session_token,
+            target_minutes: 30,
+          });
+
+          clearInterval(progTick);
+          if (bar) bar.style.width = '100%';
+
+          const tracks = (result.tracks && result.tracks.length > 0)
+            ? result.tracks
+            : (sonicState.playlistTracks || window.__sonicReading?.tracks || []);
+          sonicState.playlistTracks = tracks;
+          sonicState.playlistName = result.playlist_name || tName;
+
+          const safePlaylistUrl = (result.playlist_url && /^https?:\/\//i.test(result.playlist_url)) ? esc(result.playlist_url) : '';
+          if (status) {
+            if (safePlaylistUrl) {
+              status.innerHTML = `READY · ${tracks.length} TRACKS · ${esc(result.actual_minutes || 30)} MIN · <a href="${safePlaylistUrl}" target="_blank" rel="noopener noreferrer" class="underline text-emerald-300">OPEN ON SPOTIFY</a>`;
+            } else {
+              status.textContent = `READY · ${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN · ADDED TO YOUR LIBRARY`;
+            }
+          }
+          if (title) title.textContent = result.playlist_name || tName;
+          if (meta) meta.textContent = `${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN`;
+
+          if (list) {
+            list.innerHTML = tracks.slice(0, 12).map((t, i) => `
+              <li class="flex items-center gap-3 text-sm">
+                <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
+                <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
+                <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
+              </li>`).join('');
+          }
+
+          // Update the rec-grid with playlist tracks if available
+          if (tracks.length > 0 && sonicState.recommendations.length === 0) {
+            renderRecommendations(tracks);
+          }
+
+        } catch (err) {
+          clearInterval(progTick);
+          // Fall back to client-side recommendations if available
+          if (bar) bar.style.width = '100%';
+          if (status) status.textContent = `READY · ${sonicState.recommendations.length || 12} TRACKS ADDED`;
+          if (list && sonicState.recommendations.length > 0) {
+            list.innerHTML = sonicState.recommendations.slice(0, 12).map((t, i) => `
+              <li class="flex items-center gap-3 text-sm">
+                <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
+                <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
+                <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
+              </li>`).join('');
+          }
+          console.warn('[SonicDNA] Playlist generation failed:', err.message);
+        } finally {
+          generating = false;
         }
-        console.warn('[SonicDNA] Playlist generation failed:', err.message);
-      } finally {
-        generating = false;
-      }
-    });
+      });
+    }
 
     const btnSpotify = document.getElementById('btn-pl-spotify');
     const btnApple = document.getElementById('btn-pl-apple');
     const btnM3u = document.getElementById('btn-pl-m3u');
 
-    if (btnM3u) {
+    if (btnM3u && !btnM3u.dataset.wired) {
+      btnM3u.dataset.wired = '1';
       btnM3u.addEventListener('click', () => {
         const tracks = sonicState.playlistTracks || sonicState.recommendations;
         if (!tracks || tracks.length === 0) {
@@ -6921,11 +6949,11 @@ in the songs."></h2>
         let content = '#EXTM3U\n';
         tracks.forEach(t => {
           const duration = t.duration_ms ? Math.round(t.duration_ms / 1000) : -1;
-          const title = t.name || t.t || 'Unknown';
-          const artist = t.artist || t.a || 'Unknown';
+          const title = t.name || t.track_name || t.title || t.t || 'Unknown';
+          const artist = t.artist || t.artist_name || t.a || 'Unknown';
           content += `#EXTINF:${duration},${artist} - ${title}\n`;
-          const url = t.external_url || t.preview_url || `https://open.spotify.com/track/${t.id}`;
-          content += `${url}\n`;
+          const url = t.spotify_url || t.external_url || t.preview_url || (t.id ? `https://open.spotify.com/track/${t.id}` : '');
+          if (url) content += `${url}\n`;
         });
         const blob = new Blob([content], { type: 'audio/x-mpegurl' });
         const url = URL.createObjectURL(blob);
@@ -6939,13 +6967,15 @@ in the songs."></h2>
       });
     }
 
-    if (btnApple) {
+    if (btnApple && !btnApple.dataset.wired) {
+      btnApple.dataset.wired = '1';
       btnApple.addEventListener('click', () => {
         showToast('Apple Music integration coming soon! Export as .M3U in the meantime.');
       });
     }
 
-    if (btnSpotify) {
+    if (btnSpotify && !btnSpotify.dataset.wired) {
+      btnSpotify.dataset.wired = '1';
       btnSpotify.addEventListener('click', async () => {
         const tracks = sonicState.playlistTracks || sonicState.recommendations;
         if (!tracks || tracks.length === 0) {
@@ -6970,7 +7000,7 @@ in the songs."></h2>
           showToast('Saving tracks to your Spotify Liked Songs…');
           let savedCount = 0;
           for (const t of tracks) {
-            const id = t.id || t.uri;
+            const id = t.id || t.uri || t.spotify_uri;
             if (!id) continue;
             try {
               await api('POST', '/spotify/save_track', {
@@ -7240,6 +7270,7 @@ in the songs."></h2>
       window.__sonicShiftChart.update();
     }
   }
+  window.updateEvolutionScene = updateEvolutionScene;
 
   function updateEraCards(snapshots) {
     if (snapshots.length < 2) return;
@@ -7421,10 +7452,10 @@ in the songs."></h2>
       resultEl.innerHTML = `
         <div class="border-t border-white/10 pt-4 space-y-3">
           <div class="flex items-center justify-between">
-            <div class="mono text-[10px] tracking-[0.3em] text-white/55">RESONANCE WITH ${friendName.toUpperCase()}</div>
-            <div class="display text-3xl tabular-nums">${score}</div>
+            <div class="mono text-[10px] tracking-[0.3em] text-white/55">RESONANCE WITH ${esc(friendName.toUpperCase())}</div>
+            <div class="display text-3xl tabular-nums">${esc(score)}</div>
           </div>
-          <div class="mono text-[10px] tracking-[0.3em] text-violet/80">${tier.toUpperCase()}</div>
+          <div class="mono text-[10px] tracking-[0.3em] text-violet/80">${esc(tier.toUpperCase())}</div>
           <div class="space-y-2 mt-3">
             <div>
               <div class="flex justify-between mono text-[10px] text-white/45 mb-1"><span>GENOME ALIGNMENT</span><span>${ga}%</span></div>
@@ -7435,7 +7466,7 @@ in the songs."></h2>
               <div class="h-[3px] rounded-full bg-white/8 overflow-hidden"><div class="h-full bg-gradient-to-r from-violet to-pink" style="width:${ac}%"></div></div>
             </div>
           </div>
-          ${data.insights && data.insights[0] ? `<p class="text-sm text-white/55 mt-3 serif italic">"${data.insights[0]}"</p>` : ''}
+          ${data.insights && data.insights[0] ? `<p class="text-sm text-white/55 mt-3 serif italic">"${esc(data.insights[0])}"</p>` : ''}
         </div>`;
 
       // Update the big resonance number in the visualization
@@ -7449,7 +7480,7 @@ in the songs."></h2>
 
     } catch (err) {
       resultEl.classList.remove('hidden');
-      resultEl.innerHTML = `<p class="text-sm text-rose-400/80 mono text-[10px] tracking-[0.2em]">COULD NOT COMPARE · ${err.message.slice(0,60)}</p>`;
+      resultEl.innerHTML = `<p class="text-sm text-rose-400/80 mono text-[10px] tracking-[0.2em]">COULD NOT COMPARE · ${esc((err.message || '').slice(0,60))}</p>`;
     } finally {
       if (btn) { btn.innerHTML = '<span class="label">Compare</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>'; btn.disabled = false; }
     }
