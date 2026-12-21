@@ -33,7 +33,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -211,7 +211,7 @@ class GenomeVector(BaseModel):
 
 
 class UserNodeBase(BaseModel):
-    user_id: Union[int, str]
+    user_id: str
     username: str
     archetype: Optional[str] = None
     shadow_archetype: Optional[str] = None
@@ -229,8 +229,8 @@ class UserNode(UserNodeBase):
 # --- endpoint response schemas ---
 
 class ConstellationEdge(BaseModel):
-    source_id: Union[int, str]
-    target_id: Union[int, str]
+    source_id: str
+    target_id: str
     weight: float = Field(..., ge=0.0, le=1.0)
     archetype_match: bool
 
@@ -244,7 +244,7 @@ class ConstellationResponse(BaseModel):
 
 
 class NeighboursResponse(BaseModel):
-    user_id: Union[int, str]
+    user_id: str
     neighbours: List[UserNode]
     count: int
 
@@ -254,7 +254,7 @@ class ClusterMember(UserNode):
 
 
 class ClusterResponse(BaseModel):
-    user_id: Union[int, str]
+    user_id: str
     cluster_label: str
     archetype_signature: Optional[str]
     cohesion_score: Optional[float]
@@ -426,7 +426,7 @@ class ConstellationService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: Union[int, str]) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(
@@ -435,7 +435,7 @@ class ConstellationService:
             )
         return user
 
-    def _ordered_pair(self, a: Union[int, str], b: Union[int, str]) -> Tuple[Union[int, str], Union[int, str]]:
+    def _ordered_pair(self, a: str, b: str) -> Tuple[str, str]:
         sa, sb = str(a), str(b)
         return (a, b) if sa < sb else (b, a)
 
@@ -520,12 +520,12 @@ class ConstellationService:
         )
 
         # Collect unique user IDs from edges
-        user_ids: set[int] = set()
+        user_ids: set[str] = set()
         for e in edges_q:
             user_ids.add(e.user_a_id)
             user_ids.add(e.user_b_id)
 
-        users_map: Dict[int, User] = {}
+        users_map: Dict[str, User] = {}
         if user_ids:
             rows = self.db.query(User).filter(User.id.in_(list(user_ids))).all()
             users_map = {u.id: u for u in rows}
@@ -565,7 +565,7 @@ class ConstellationService:
 
     def get_neighbours(
         self,
-        user_id: Union[int, str],
+        user_id: str,
         limit: int = DEFAULT_NEIGHBOURS,
         min_similarity: float = SIMILARITY_THRESHOLD,
         recompute: bool = False,
@@ -615,7 +615,7 @@ class ConstellationService:
             count=len(neighbour_nodes),
         )
 
-    def get_cluster(self, user_id: Union[int, str]) -> ClusterResponse:
+    def get_cluster(self, user_id: str) -> ClusterResponse:
         """
         Returns the community / cluster the user belongs to.
         If no cluster membership exists, creates one on-the-fly using a
@@ -640,7 +640,7 @@ class ConstellationService:
         )
 
         member_user_ids = [m.user_id for m in cluster_memberships]
-        member_users: Dict[int, User] = {
+        member_users: Dict[str, User] = {
             u.id: u
             for u in self.db.query(User).filter(User.id.in_(member_user_ids)).all()
         }
@@ -732,7 +732,7 @@ class ConstellationService:
     # Private cluster assignment
     # ------------------------------------------------------------------
 
-    def _assign_cluster(self, user_id: Union[int, str]) -> SocialCluster:
+    def _assign_cluster(self, user_id: str) -> SocialCluster:
         """
         Greedy BFS cluster assignment.
 
@@ -867,7 +867,7 @@ def get_constellation(
     ),
 )
 def get_neighbours(
-    user_id: Union[int, str],
+    user_id: str,
     limit: int = Query(
         DEFAULT_NEIGHBOURS,
         ge=1,
@@ -909,7 +909,7 @@ def get_neighbours(
     ),
 )
 def get_cluster(
-    user_id: Union[int, str],
+    user_id: str,
     db: Session = Depends(get_db),
 ) -> ClusterResponse:
     service = ConstellationService(db)

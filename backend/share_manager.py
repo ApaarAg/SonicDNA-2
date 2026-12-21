@@ -206,7 +206,7 @@ class ShareLinkBase(BaseModel):
 # --- Requests ---
 
 class ShareCreateRequest(ShareLinkBase):
-    user_id: int
+    user_id: str
 
 
 class ShareCompleteRequest(BaseModel):
@@ -215,14 +215,14 @@ class ShareCompleteRequest(BaseModel):
     `receiver_user_id` is optional — the sharer may be anonymous at
     completion time (e.g. a public profile view).
     """
-    receiver_user_id: Optional[int] = None
+    receiver_user_id: Optional[str] = None
 
 
 # --- Responses ---
 
 class ShareLinkOut(BaseModel):
     id:           int
-    user_id:      int
+    user_id:      str
     share_code:   str
     share_url:    str
     share_type:   str
@@ -247,7 +247,7 @@ class ShareLinkOut(BaseModel):
 
 
 class MyLinksResponse(BaseModel):
-    user_id:      int
+    user_id:      str
     total:        int
     active_count: int
     links:        List[ShareLinkOut]
@@ -257,7 +257,7 @@ class ResolvedShareLink(BaseModel):
     share_code:   str
     share_url:    str
     share_type:   str
-    owner_id:     int
+    owner_id:     str
     owner_username: Optional[str]
     owner_archetype: Optional[str]
     label:        Optional[str]
@@ -279,8 +279,8 @@ class ShareStatsResponse(BaseModel):
 
 class InviteOut(BaseModel):
     id:           int
-    sender_id:    int
-    receiver_id:  Optional[int]
+    sender_id:    str
+    receiver_id:  Optional[str]
     share_code:   str
     status:       str
     created_at:   datetime
@@ -292,7 +292,7 @@ class InviteOut(BaseModel):
 
 
 class InviteListResponse(BaseModel):
-    user_id:  int
+    user_id:  str
     pending:  List[InviteOut]
     received: List[InviteOut]
     total:    int
@@ -356,7 +356,7 @@ class ShareManagerService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: int) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(
@@ -428,7 +428,7 @@ class ShareManagerService:
 
     def get_my_links(
         self,
-        user_id: int,
+        user_id: str,
         include_inactive: bool = False,
     ) -> MyLinksResponse:
         self._get_user_or_404(user_id)
@@ -541,7 +541,7 @@ class ShareManagerService:
             "completed_at":    datetime.now(timezone.utc).isoformat(),
         }
 
-    def deactivate_link(self, share_code: str, requesting_user_id: int) -> DeactivateResponse:
+    def deactivate_link(self, share_code: str, requesting_user_id: str) -> DeactivateResponse:
         link = self._get_link_or_404(share_code)
 
         if link.user_id != requesting_user_id:
@@ -565,7 +565,7 @@ class ShareManagerService:
             message      = "Share link deactivated successfully.",
         )
 
-    def get_share_stats(self, user_id: Optional[int] = None) -> ShareStatsResponse:
+    def get_share_stats(self, user_id: Optional[str] = None) -> ShareStatsResponse:
         """
         Returns aggregate share analytics.
         If `user_id` is provided, scopes stats to that user only;
@@ -608,7 +608,7 @@ class ShareManagerService:
     # Compatibility invite operations
     # ------------------------------------------------------------------
 
-    def get_invites(self, user_id: int) -> InviteListResponse:
+    def get_invites(self, user_id: str) -> InviteListResponse:
         """
         Returns all pending invites sent by or addressed to this user.
         """
@@ -721,7 +721,7 @@ def create_share_link(
     ),
 )
 def get_my_links(
-    user_id: int = Query(..., description="The authenticated user's ID."),
+    user_id: str = Query(..., description="The authenticated user's ID."),
     include_inactive: bool = Query(False, description="Include deactivated links."),
     db: Session = Depends(get_db),
 ) -> MyLinksResponse:
@@ -740,7 +740,7 @@ def get_my_links(
     ),
 )
 def get_share_stats(
-    user_id: Optional[int] = Query(None, description="Scope to a specific user."),
+    user_id: Optional[str] = Query(None, description="Scope to a specific user."),
     db: Session = Depends(get_db),
 ) -> ShareStatsResponse:
     service = ShareManagerService(db)
@@ -798,7 +798,7 @@ def complete_share(
 )
 def deactivate_share_link(
     share_code: str,
-    requesting_user_id: int = Query(..., description="Must match the link owner's user ID."),
+    requesting_user_id: str = Query(..., description="Must match the link owner's user ID."),
     db: Session = Depends(get_db),
 ) -> DeactivateResponse:
     service = ShareManagerService(db)
@@ -823,7 +823,7 @@ def deactivate_share_link(
     ),
 )
 def get_invites(
-    user_id: int = Query(..., description="The authenticated user's ID."),
+    user_id: str = Query(..., description="The authenticated user's ID."),
     db: Session = Depends(get_db),
 ) -> InviteListResponse:
     service = ShareManagerService(db)

@@ -398,7 +398,7 @@ class NarrativeScores(BaseModel):
 # --- Requests ---
 
 class GenerateIdentityRequest(BaseModel):
-    user_id:          int
+    user_id:          str
     genome:           Optional[GenomeFeatures] = None
     archetype:        Optional[str] = None
     shadow_archetype: Optional[str] = None
@@ -408,8 +408,8 @@ class GenerateIdentityRequest(BaseModel):
 
 
 class GenerateCompatibilityRequest(BaseModel):
-    user_a_id:       int
-    user_b_id:       int
+    user_a_id:       str
+    user_b_id:       str
     genome_score:    Optional[float] = Field(None, ge=0.0, le=1.0)
     force_regenerate: bool = False
     use_llm:          bool = False
@@ -419,7 +419,7 @@ class GenerateCompatibilityRequest(BaseModel):
 
 class IdentityReadingOut(BaseModel):
     id:                   int
-    user_id:              int
+    user_id:              str
     version:              int
     identity_statement:   str
     hidden_trait:         str
@@ -440,7 +440,7 @@ class IdentityReadingOut(BaseModel):
 
 
 class EvolutionNarrativeOut(BaseModel):
-    user_id:              int
+    user_id:              str
     snapshot_count:       int
     archetype_journey:    List[str]   # chronological archetype states
     evolution_statement:  str
@@ -453,8 +453,8 @@ class EvolutionNarrativeOut(BaseModel):
 
 class CompatibilityReadingOut(BaseModel):
     comparison_id:       str
-    user_a_id:           int
-    user_b_id:           int
+    user_a_id:           str
+    user_b_id:           str
     overall_score:       float
     genome_score:        float
     archetype_score:     float
@@ -960,7 +960,7 @@ class IdentityNarrativeService:
     # Helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: int) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail=f"User {user_id} not found.")
@@ -985,7 +985,7 @@ class IdentityNarrativeService:
         raw = "|".join(parts)
         return hashlib.sha256(raw.encode()).hexdigest()
 
-    def _latest_reading(self, user_id: int) -> Optional[IdentityReading]:
+    def _latest_reading(self, user_id: str) -> Optional[IdentityReading]:
         return (
             self.db.query(IdentityReading)
             .filter(IdentityReading.user_id == user_id)
@@ -993,7 +993,7 @@ class IdentityNarrativeService:
             .first()
         )
 
-    def _next_version(self, user_id: int) -> int:
+    def _next_version(self, user_id: str) -> int:
         latest = self._latest_reading(user_id)
         return (latest.version + 1) if latest else 1
 
@@ -1024,34 +1024,34 @@ class IdentityNarrativeService:
         snap_count = evolution.snapshot_count if evolution else self._snapshot_count(user.id)
         return archetype, shadow, genome, evolution, snap_count
 
-    def _genome_from_latest_snapshot(self, user_id: int) -> Optional[GenomeFeatures]:
+    def _genome_from_latest_snapshot(self, user_id: str) -> Optional[GenomeFeatures]:
         """Reads the most recent genome snapshot if the table exists."""
         try:
+            import json
             from sqlalchemy import text
             row = self.db.execute(
                 text(
-                    "SELECT danceability, energy, valence, acousticness, "
-                    "instrumentalness, speechiness, tempo "
-                    "FROM genome_snapshots WHERE user_id = :uid "
-                    "ORDER BY timestamp DESC LIMIT 1"
+                    "SELECT genome FROM genome_snapshots "
+                    "WHERE user_id = :uid ORDER BY taken_at DESC LIMIT 1"
                 ),
                 {"uid": user_id},
             ).fetchone()
-            if row:
+            if row and row[0]:
+                data = json.loads(row[0]) if isinstance(row[0], str) else row[0]
                 return GenomeFeatures(
-                    danceability     = row[0],
-                    energy           = row[1],
-                    valence          = row[2],
-                    acousticness     = row[3],
-                    instrumentalness = row[4],
-                    speechiness      = row[5],
-                    tempo            = row[6],
+                    danceability     = data.get("danceability"),
+                    energy           = data.get("energy"),
+                    valence          = data.get("valence"),
+                    acousticness     = data.get("acousticness"),
+                    instrumentalness = data.get("instrumentalness"),
+                    speechiness      = data.get("speechiness"),
+                    tempo            = data.get("tempo"),
                 )
         except Exception:
             pass
         return None
 
-    def _snapshot_count(self, user_id: int) -> int:
+    def _snapshot_count(self, user_id: str) -> int:
         try:
             from sqlalchemy import text
             result = self.db.execute(
@@ -1062,30 +1062,41 @@ class IdentityNarrativeService:
         except Exception:
             return 0
 
-    def _evolution_from_db(self, user_id: int) -> Optional[EvolutionSummary]:
+    def _evolution_from_db(self, user_id: str) -> Optional[EvolutionSummary]:
         try:
+            import json
             from sqlalchemy import text
             rows = self.db.execute(
                 text(
-                    "SELECT archetype, energy, valence "
+                    "SELECT archetype_name, genome "
                     "FROM genome_snapshots WHERE user_id = :uid "
-                    "ORDER BY timestamp ASC"
+                    "ORDER BY taken_at ASC"
                 ),
                 {"uid": user_id},
             ).fetchall()
             if not rows:
                 return None
+
+            def _parse_genome(raw: Any) -> Dict[str, Any]:
+                if not raw:
+                    return {}
+                return json.loads(raw) if isinstance(raw, str) else raw
+
+            first_g = _parse_genome(rows[0][1])
+            last_g  = _parse_genome(rows[-1][1])
             archetype_changes = sum(
                 1 for i in range(1, len(rows)) if rows[i][0] != rows[i - 1][0]
             )
+            e0, e1 = first_g.get("energy"), last_g.get("energy")
+            v0, v1 = first_g.get("valence"), last_g.get("valence")
             energy_delta = (
-                round((rows[-1][1] or 0) - (rows[0][1] or 0), 4)
-                if rows[0][1] is not None and rows[-1][1] is not None
+                round(float(e1) - float(e0), 4)
+                if e0 is not None and e1 is not None
                 else None
             )
             valence_delta = (
-                round((rows[-1][2] or 0) - (rows[0][2] or 0), 4)
-                if rows[0][2] is not None and rows[-1][2] is not None
+                round(float(v1) - float(v0), 4)
+                if v0 is not None and v1 is not None
                 else None
             )
             return EvolutionSummary(
@@ -1167,7 +1178,7 @@ class IdentityNarrativeService:
         self.db.refresh(reading)
         return self._reading_to_out(reading)
 
-    def get_latest(self, user_id: int) -> IdentityReadingOut:
+    def get_latest(self, user_id: str) -> IdentityReadingOut:
         self._get_user_or_404(user_id)
         reading = self._latest_reading(user_id)
         if not reading:
@@ -1177,7 +1188,7 @@ class IdentityNarrativeService:
             )
         return self._reading_to_out(reading)
 
-    def get_evolution_narrative(self, user_id: int) -> EvolutionNarrativeOut:
+    def get_evolution_narrative(self, user_id: str) -> EvolutionNarrativeOut:
         user = self._get_user_or_404(user_id)
         evo  = self._evolution_from_db(user_id)
 
@@ -1199,8 +1210,8 @@ class IdentityNarrativeService:
             from sqlalchemy import text
             arch_rows = self.db.execute(
                 text(
-                    "SELECT archetype, timestamp FROM genome_snapshots "
-                    "WHERE user_id = :uid ORDER BY timestamp ASC"
+                    "SELECT archetype_name, taken_at FROM genome_snapshots "
+                    "WHERE user_id = :uid ORDER BY taken_at ASC"
                 ),
                 {"uid": user_id},
             ).fetchall()
@@ -1211,10 +1222,11 @@ class IdentityNarrativeService:
                 if row[0] != prev:
                     journey.append(row[0] or "unknown")
                     if prev is not None:
+                        ts = row[1].isoformat() if hasattr(row[1], "isoformat") else row[1]
                         pivot_moments.append({
                             "from":      prev,
                             "to":        row[0],
-                            "timestamp": row[1].isoformat() if row[1] else None,
+                            "timestamp": ts,
                             "type":      "archetype_shift",
                         })
                     prev = row[0]
@@ -1376,7 +1388,7 @@ def generate_identity(
     description="Returns the most recently generated identity reading. Call POST /identity/generate first.",
 )
 def get_identity(
-    user_id: int,
+    user_id: str,
     db: Session = Depends(get_db),
 ) -> IdentityReadingOut:
     return IdentityNarrativeService(db).get_latest(user_id)
@@ -1392,7 +1404,7 @@ def get_identity(
     ),
 )
 def get_evolution_narrative(
-    user_id: int,
+    user_id: str,
     db: Session = Depends(get_db),
 ) -> EvolutionNarrativeOut:
     return IdentityNarrativeService(db).get_evolution_narrative(user_id)

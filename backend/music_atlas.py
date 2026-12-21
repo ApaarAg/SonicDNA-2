@@ -359,7 +359,7 @@ class FlowOut(BaseModel):
 
 class DiscoveryPathOut(BaseModel):
     id:                  int
-    user_id:             int
+    user_id:             str
     source_country:      str
     destination_country: str
     archetype:           Optional[str]
@@ -409,7 +409,7 @@ class FlowsResponse(BaseModel):
 
 
 class DiscoveryPathsResponse(BaseModel):
-    user_id: int
+    user_id: str
     total:   int
     paths:   List[DiscoveryPathOut]
 
@@ -452,7 +452,7 @@ class AtlasStats(BaseModel):
 # --- Request for recording a new path ---
 
 class DiscoveryPathCreate(BaseModel):
-    user_id:             int
+    user_id:             str
     source_country:      str = Field(..., min_length=2, max_length=8)
     destination_country: str = Field(..., min_length=2, max_length=8)
     archetype:           Optional[str] = None
@@ -490,7 +490,7 @@ class AtlasService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: int) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(
@@ -688,14 +688,51 @@ class AtlasService:
 
         if not nodes:
             # Fallback static data
+            now = datetime.now(timezone.utc)
             return CountriesResponse(
                 total=4,
                 countries=[
-                    CountryNodeOut(iso_alpha2="US", name="United States", region="North America", listener_count=15000, influence_score=0.9, primary_archetype="The Midnight Drifter", top_genres=["Pop", "Hip Hop"], lat=37.09, lon=-95.71),
-                    CountryNodeOut(iso_alpha2="GB", name="United Kingdom", region="Europe", listener_count=12000, influence_score=0.85, primary_archetype="The Sonic Architect", top_genres=["Rock", "Pop"], lat=55.37, lon=-3.43),
-                    CountryNodeOut(iso_alpha2="JP", name="Japan", region="Asia", listener_count=9000, influence_score=0.8, primary_archetype="The Neon Voyager", top_genres=["J-Pop", "Rock"], lat=36.20, lon=138.25),
-                    CountryNodeOut(iso_alpha2="BR", name="Brazil", region="South America", listener_count=11000, influence_score=0.82, primary_archetype="The Groove Sculptor", top_genres=["Samba", "Pop"], lat=-14.23, lon=-51.92),
-                ]
+                    CountryNodeOut(
+                        country_code="US",
+                        country_name="United States",
+                        region="North America",
+                        subregion="Northern America",
+                        coordinates=GeoCoordinate(lat=37.09, lon=-95.71),
+                        listener_count=15000,
+                        influence_score=0.9,
+                        updated_at=now,
+                    ),
+                    CountryNodeOut(
+                        country_code="GB",
+                        country_name="United Kingdom",
+                        region="Europe",
+                        subregion="Northern Europe",
+                        coordinates=GeoCoordinate(lat=55.37, lon=-3.43),
+                        listener_count=12000,
+                        influence_score=0.85,
+                        updated_at=now,
+                    ),
+                    CountryNodeOut(
+                        country_code="JP",
+                        country_name="Japan",
+                        region="Asia",
+                        subregion="Eastern Asia",
+                        coordinates=GeoCoordinate(lat=36.20, lon=138.25),
+                        listener_count=9000,
+                        influence_score=0.8,
+                        updated_at=now,
+                    ),
+                    CountryNodeOut(
+                        country_code="BR",
+                        country_name="Brazil",
+                        region="South America",
+                        subregion="South America",
+                        coordinates=GeoCoordinate(lat=-14.23, lon=-51.92),
+                        listener_count=11000,
+                        influence_score=0.82,
+                        updated_at=now,
+                    ),
+                ],
             )
 
         return CountriesResponse(
@@ -750,7 +787,7 @@ class AtlasService:
 
     def get_discovery_paths(
         self,
-        user_id: int,
+        user_id: str,
         limit: int = 100,
         since: Optional[datetime] = None,
     ) -> DiscoveryPathsResponse:
@@ -766,13 +803,32 @@ class AtlasService:
         
         if not paths:
             # Static fallback paths
+            now = datetime.now(timezone.utc)
             return DiscoveryPathsResponse(
                 user_id=user_id,
                 total=2,
                 paths=[
-                    DiscoveryPathOut(id=1, user_id=user_id, source_country="US", destination_country="GB", archetype="The Sonic Architect", intensity=0.9, timestamp=datetime.utcnow()),
-                    DiscoveryPathOut(id=2, user_id=user_id, source_country="US", destination_country="JP", archetype="The Neon Voyager", intensity=0.75, timestamp=datetime.utcnow())
-                ]
+                    DiscoveryPathOut(
+                        id=1,
+                        user_id=user_id,
+                        source_country="US",
+                        destination_country="GB",
+                        archetype="The Sonic Architect",
+                        genre="Electronic",
+                        confidence=0.9,
+                        timestamp=now,
+                    ),
+                    DiscoveryPathOut(
+                        id=2,
+                        user_id=user_id,
+                        source_country="US",
+                        destination_country="JP",
+                        archetype="The Neon Voyager",
+                        genre="Synth-Pop",
+                        confidence=0.75,
+                        timestamp=now,
+                    ),
+                ],
             )
 
         return DiscoveryPathsResponse(
@@ -1154,7 +1210,7 @@ def get_flows(
     ),
 )
 def get_discovery_paths(
-    user_id: int,
+    user_id: str,
     limit:   int               = Query(100, ge=1, le=1000),
     since:   Optional[datetime] = Query(None, description="Return paths at or after this ISO-8601 timestamp."),
     db: Session = Depends(get_db),
