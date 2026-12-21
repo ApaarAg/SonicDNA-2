@@ -864,6 +864,12 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
         if existing_user:
             # Merge current session user's artifacts into the existing registered account
             target_id = existing_user.id
+            try:
+                from models.recommendation_models import RecommendationCache
+                if inspect(db.get_bind()).has_table(RecommendationCache.__tablename__):
+                    db.query(RecommendationCache).filter(RecommendationCache.user_id == user_id).delete()
+            except Exception as exc:
+                print(f"[db.merge.recommendation_cache_warn] {exc}")
             db.query(GenomeSnapshot).filter(GenomeSnapshot.user_id == user_id).update({"user_id": target_id})
             db.query(SpotifyConnection).filter(SpotifyConnection.user_id == user_id).delete()
             db.query(SpotifyTrack).filter(SpotifyTrack.user_id == user_id).update({"user_id": target_id})
@@ -1187,9 +1193,9 @@ def save_spotify_tracks(user_id: str, tracks: List[dict], time_range: str = "med
             st = SpotifyTrack(
                 id=str(uuid.uuid4()),
                 user_id=user_id,
-                spotify_track_id=track.get("id", ""),
-                track_name=track.get("name", "Unknown Track"),
-                artist_name=track.get("artist", "Unknown Artist"),
+                spotify_track_id=track.get("id") or "",
+                track_name=track.get("name") or "Unknown Track",
+                artist_name=track.get("artist") or "Unknown Artist",
                 album_name=track.get("album"),
                 genres=genres,
                 danceability=track.get("danceability"),
@@ -1286,13 +1292,19 @@ def get_user_playlists(user_id: str) -> List[dict]:
         )
         playlists = []
         for r in rows:
+            try:
+                tracks = json.loads(r.tracks) if r.tracks else []
+            except Exception:
+                tracks = []
             playlists.append({
                 "id": str(r.id),
                 "name": r.playlist_name,
                 "type": r.playlist_type,
                 "description": r.description,
-                "tracks": json.loads(r.tracks) if r.tracks else [],
+                "tracks": tracks,
+                "track_count": len(tracks),
                 "spotify_playlist_id": r.spotify_playlist_id,
+                "genome_snapshot_id": str(r.genome_snapshot_id) if r.genome_snapshot_id else None,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             })
         return playlists
@@ -1371,7 +1383,13 @@ def save_genome_snapshot(user_id: str, result: dict, region: str = "global_engli
         archetype_dict = {}
 
     archetype_name = archetype_dict.get("name") or result.get("archetype_name")
-    cluster_id = archetype_dict.get("cluster_id") or archetype_dict.get("id") or result.get("cluster_id") or 0
+    cluster_id = archetype_dict.get("cluster_id")
+    if cluster_id is None:
+        cluster_id = archetype_dict.get("id")
+    if cluster_id is None:
+        cluster_id = result.get("cluster_id")
+    if cluster_id is None:
+        cluster_id = 0
 
     dual_id = result.get("dual_identity") if isinstance(result.get("dual_identity"), dict) else {}
     sec_arch = dual_id.get("secondary_archetype")

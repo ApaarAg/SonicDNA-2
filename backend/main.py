@@ -178,11 +178,17 @@ except Exception as _e:
     _IDENTITY_AVAILABLE = False
 
 try:
-    from recommendations import router as recommendations_router
+    from recommendations import (
+        router as recommendations_router,
+        RecommendationService,
+        RecRequest,
+    )
     _RECOMMENDATIONS_AVAILABLE = True
 except Exception as _e:
     print(f"[startup.warn] recommendations unavailable: {_e}")
     recommendations_router = None
+    RecommendationService = None
+    RecRequest = None
     _RECOMMENDATIONS_AVAILABLE = False
 
 try:
@@ -669,8 +675,12 @@ class SessionUserPayload(BaseModel):
     session_type: Optional[str] = None
 
 class SaveSpotifyTrackPayload(BaseModel):
-    session_token: str
+    session_token: Optional[str] = None
     track_id: str
+
+class DemoConnectPayload(BaseModel):
+    session_token: Optional[str] = None
+    preset: str = "nocturnal_ambient"
 
 class SaveSnapshotPayload(BaseModel):
     session_token: Optional[str] = None
@@ -911,6 +921,650 @@ def _redirect_with_spotify_status(
     return RedirectResponse(f"{base_url}{separator}{params}", status_code=307)
 
 
+DEMO_LISTENING_PRESETS = {
+    "nocturnal_ambient": {
+        "label": "Nocturnal Ambient",
+        "description": "Atmospheric late-night electronics, neo-classical piano, and spacious downtempo textures.",
+        "genres": ["ambient", "electronic", "downtempo", "neo-classical", "idm"],
+        "tracks": [
+            {
+                "id": "demo_na_01",
+                "name": "Says",
+                "artist": "Nils Frahm",
+                "album": "Spaces",
+                "genres": ["neo-classical", "ambient"],
+                "danceability": 0.31,
+                "energy": 0.34,
+                "valence": 0.18,
+                "acousticness": 0.72,
+                "instrumentalness": 0.91,
+                "speechiness": 0.03,
+                "tempo": 112.0,
+                "popularity": 61,
+                "duration_ms": 498000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_02",
+                "name": "Open Eye Signal",
+                "artist": "Jon Hopkins",
+                "album": "Immunity",
+                "genres": ["electronic", "ambient", "idm"],
+                "danceability": 0.56,
+                "energy": 0.62,
+                "valence": 0.21,
+                "acousticness": 0.12,
+                "instrumentalness": 0.89,
+                "speechiness": 0.04,
+                "tempo": 124.0,
+                "popularity": 58,
+                "duration_ms": 468000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_03",
+                "name": "Near Light",
+                "artist": "Olafur Arnalds",
+                "album": "Living Room Songs",
+                "genres": ["neo-classical", "ambient"],
+                "danceability": 0.28,
+                "energy": 0.22,
+                "valence": 0.24,
+                "acousticness": 0.88,
+                "instrumentalness": 0.94,
+                "speechiness": 0.03,
+                "tempo": 78.0,
+                "popularity": 63,
+                "duration_ms": 207000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_04",
+                "name": "Untravelled",
+                "artist": "Rival Consoles",
+                "album": "Persona",
+                "genres": ["electronic", "idm", "ambient"],
+                "danceability": 0.48,
+                "energy": 0.49,
+                "valence": 0.19,
+                "acousticness": 0.21,
+                "instrumentalness": 0.86,
+                "speechiness": 0.04,
+                "tempo": 106.0,
+                "popularity": 46,
+                "duration_ms": 286000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_05",
+                "name": "On the Nature of Daylight",
+                "artist": "Max Richter",
+                "album": "The Blue Notebooks",
+                "genres": ["neo-classical", "ambient"],
+                "danceability": 0.19,
+                "energy": 0.18,
+                "valence": 0.14,
+                "acousticness": 0.92,
+                "instrumentalness": 0.95,
+                "speechiness": 0.03,
+                "tempo": 68.0,
+                "popularity": 67,
+                "duration_ms": 371000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_06",
+                "name": "Roygbiv",
+                "artist": "Boards of Canada",
+                "album": "Music Has the Right to Children",
+                "genres": ["idm", "downtempo", "electronic"],
+                "danceability": 0.54,
+                "energy": 0.41,
+                "valence": 0.36,
+                "acousticness": 0.26,
+                "instrumentalness": 0.84,
+                "speechiness": 0.05,
+                "tempo": 92.0,
+                "popularity": 59,
+                "duration_ms": 151000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_07",
+                "name": "Silhouettes (I, II & III)",
+                "artist": "Floating Points",
+                "album": "Elaenia",
+                "genres": ["electronic", "downtempo", "ambient"],
+                "danceability": 0.44,
+                "energy": 0.46,
+                "valence": 0.27,
+                "acousticness": 0.35,
+                "instrumentalness": 0.88,
+                "speechiness": 0.04,
+                "tempo": 102.0,
+                "popularity": 49,
+                "duration_ms": 362000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_08",
+                "name": "Blurred",
+                "artist": "Kiasmos",
+                "album": "Blurred EP",
+                "genres": ["ambient", "electronic", "downtempo"],
+                "danceability": 0.61,
+                "energy": 0.52,
+                "valence": 0.29,
+                "acousticness": 0.28,
+                "instrumentalness": 0.82,
+                "speechiness": 0.04,
+                "tempo": 118.0,
+                "popularity": 55,
+                "duration_ms": 305000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_na_09",
+                "name": "Melt!",
+                "artist": "Kelly Lee Owens",
+                "album": "Inner Song",
+                "genres": ["electronic", "ambient", "idm"],
+                "danceability": 0.58,
+                "energy": 0.55,
+                "valence": 0.25,
+                "acousticness": 0.14,
+                "instrumentalness": 0.69,
+                "speechiness": 0.06,
+                "tempo": 120.0,
+                "popularity": 51,
+                "duration_ms": 213000,
+                "is_top_track": True,
+            },
+        ],
+    },
+    "high_voltage": {
+        "label": "High Voltage",
+        "description": "Adrenaline-fueled electronic bass, industrial synthwave, and relentless driving rhythms.",
+        "genres": ["electronic", "synthwave", "techno", "electro", "industrial"],
+        "tracks": [
+            {
+                "id": "demo_hv_01",
+                "name": "Genesis",
+                "artist": "Justice",
+                "album": "Cross",
+                "genres": ["electro", "electronic"],
+                "danceability": 0.72,
+                "energy": 0.89,
+                "valence": 0.44,
+                "acousticness": 0.02,
+                "instrumentalness": 0.74,
+                "speechiness": 0.06,
+                "tempo": 117.0,
+                "popularity": 74,
+                "duration_ms": 234000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_02",
+                "name": "Pursuit",
+                "artist": "Gesaffelstein",
+                "album": "Aleph",
+                "genres": ["techno", "industrial", "electronic"],
+                "danceability": 0.74,
+                "energy": 0.91,
+                "valence": 0.28,
+                "acousticness": 0.01,
+                "instrumentalness": 0.81,
+                "speechiness": 0.05,
+                "tempo": 126.0,
+                "popularity": 66,
+                "duration_ms": 247000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_03",
+                "name": "Future Club",
+                "artist": "Perturbator",
+                "album": "Dangerous Days",
+                "genres": ["synthwave", "industrial", "electronic"],
+                "danceability": 0.65,
+                "energy": 0.94,
+                "valence": 0.31,
+                "acousticness": 0.02,
+                "instrumentalness": 0.85,
+                "speechiness": 0.04,
+                "tempo": 134.0,
+                "popularity": 57,
+                "duration_ms": 289000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_04",
+                "name": "Glue",
+                "artist": "Bicep",
+                "album": "Bicep",
+                "genres": ["electronic", "techno"],
+                "danceability": 0.78,
+                "energy": 0.83,
+                "valence": 0.48,
+                "acousticness": 0.05,
+                "instrumentalness": 0.68,
+                "speechiness": 0.05,
+                "tempo": 130.0,
+                "popularity": 76,
+                "duration_ms": 269000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_05",
+                "name": "Delilah (pull me out of this)",
+                "artist": "Fred again..",
+                "album": "Actual Life 3",
+                "genres": ["electronic", "electro"],
+                "danceability": 0.81,
+                "energy": 0.86,
+                "valence": 0.61,
+                "acousticness": 0.09,
+                "instrumentalness": 0.21,
+                "speechiness": 0.11,
+                "tempo": 134.0,
+                "popularity": 81,
+                "duration_ms": 250000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_06",
+                "name": "Latch",
+                "artist": "Disclosure",
+                "album": "Settle",
+                "genres": ["electronic", "electro"],
+                "danceability": 0.83,
+                "energy": 0.78,
+                "valence": 0.64,
+                "acousticness": 0.07,
+                "instrumentalness": 0.12,
+                "speechiness": 0.08,
+                "tempo": 122.0,
+                "popularity": 82,
+                "duration_ms": 256000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_07",
+                "name": "Baby",
+                "artist": "Four Tet",
+                "album": "Sixteen Oceans",
+                "genres": ["electronic", "techno"],
+                "danceability": 0.76,
+                "energy": 0.81,
+                "valence": 0.55,
+                "acousticness": 0.11,
+                "instrumentalness": 0.62,
+                "speechiness": 0.07,
+                "tempo": 129.0,
+                "popularity": 64,
+                "duration_ms": 264000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_08",
+                "name": "Good Lies",
+                "artist": "Overmono",
+                "album": "Good Lies",
+                "genres": ["electronic", "techno"],
+                "danceability": 0.79,
+                "energy": 0.84,
+                "valence": 0.42,
+                "acousticness": 0.06,
+                "instrumentalness": 0.44,
+                "speechiness": 0.09,
+                "tempo": 135.0,
+                "popularity": 62,
+                "duration_ms": 173000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_hv_09",
+                "name": "(It Goes Like) Nanana",
+                "artist": "Peggy Gou",
+                "album": "I Hear You",
+                "genres": ["electronic", "electro", "techno"],
+                "danceability": 0.87,
+                "energy": 0.88,
+                "valence": 0.72,
+                "acousticness": 0.04,
+                "instrumentalness": 0.29,
+                "speechiness": 0.06,
+                "tempo": 130.0,
+                "popularity": 79,
+                "duration_ms": 231000,
+                "is_top_track": True,
+            },
+        ],
+    },
+    "indie_acoustic": {
+        "label": "Indie Acoustic",
+        "description": "Intimate songwriting, warm fingerpicked guitars, and understated indie folk storytelling.",
+        "genres": ["indie folk", "indie", "singer-songwriter", "acoustic", "chamber folk"],
+        "tracks": [
+            {
+                "id": "demo_ia_01",
+                "name": "Motion Sickness",
+                "artist": "Phoebe Bridgers",
+                "album": "Stranger in the Alps",
+                "genres": ["indie", "singer-songwriter", "indie folk"],
+                "danceability": 0.52,
+                "energy": 0.49,
+                "valence": 0.41,
+                "acousticness": 0.64,
+                "instrumentalness": 0.04,
+                "speechiness": 0.04,
+                "tempo": 108.0,
+                "popularity": 78,
+                "duration_ms": 229000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_02",
+                "name": "Mystery of Love",
+                "artist": "Sufjan Stevens",
+                "album": "Call Me by Your Name",
+                "genres": ["indie folk", "chamber folk", "singer-songwriter"],
+                "danceability": 0.41,
+                "energy": 0.29,
+                "valence": 0.38,
+                "acousticness": 0.91,
+                "instrumentalness": 0.14,
+                "speechiness": 0.03,
+                "tempo": 116.0,
+                "popularity": 76,
+                "duration_ms": 248000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_03",
+                "name": "Holocene",
+                "artist": "Bon Iver",
+                "album": "Bon Iver",
+                "genres": ["indie folk", "chamber folk"],
+                "danceability": 0.39,
+                "energy": 0.32,
+                "valence": 0.24,
+                "acousticness": 0.84,
+                "instrumentalness": 0.26,
+                "speechiness": 0.03,
+                "tempo": 148.0,
+                "popularity": 74,
+                "duration_ms": 336000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_04",
+                "name": "Helplessness Blues",
+                "artist": "Fleet Foxes",
+                "album": "Helplessness Blues",
+                "genres": ["indie folk", "chamber folk", "acoustic"],
+                "danceability": 0.43,
+                "energy": 0.47,
+                "valence": 0.46,
+                "acousticness": 0.77,
+                "instrumentalness": 0.09,
+                "speechiness": 0.04,
+                "tempo": 124.0,
+                "popularity": 65,
+                "duration_ms": 303000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_05",
+                "name": "Pink Moon",
+                "artist": "Nick Drake",
+                "album": "Pink Moon",
+                "genres": ["acoustic", "singer-songwriter", "indie folk"],
+                "danceability": 0.46,
+                "energy": 0.19,
+                "valence": 0.39,
+                "acousticness": 0.94,
+                "instrumentalness": 0.31,
+                "speechiness": 0.03,
+                "tempo": 92.0,
+                "popularity": 68,
+                "duration_ms": 126000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_06",
+                "name": "Simulation Swarm",
+                "artist": "Big Thief",
+                "album": "Dragon New Warm Mountain I Believe in You",
+                "genres": ["indie", "indie folk"],
+                "danceability": 0.56,
+                "energy": 0.45,
+                "valence": 0.52,
+                "acousticness": 0.68,
+                "instrumentalness": 0.07,
+                "speechiness": 0.05,
+                "tempo": 106.0,
+                "popularity": 67,
+                "duration_ms": 252000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_07",
+                "name": "Between the Bars",
+                "artist": "Elliott Smith",
+                "album": "Either/Or",
+                "genres": ["singer-songwriter", "acoustic", "indie"],
+                "danceability": 0.35,
+                "energy": 0.21,
+                "valence": 0.22,
+                "acousticness": 0.93,
+                "instrumentalness": 0.11,
+                "speechiness": 0.04,
+                "tempo": 82.0,
+                "popularity": 71,
+                "duration_ms": 141000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_08",
+                "name": "Flightless Bird, American Mouth",
+                "artist": "Iron & Wine",
+                "album": "The Shepherd's Dog",
+                "genres": ["indie folk", "acoustic"],
+                "danceability": 0.34,
+                "energy": 0.26,
+                "valence": 0.34,
+                "acousticness": 0.89,
+                "instrumentalness": 0.18,
+                "speechiness": 0.03,
+                "tempo": 76.0,
+                "popularity": 70,
+                "duration_ms": 240000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_ia_09",
+                "name": "Anything",
+                "artist": "Adrianne Lenker",
+                "album": "songs",
+                "genres": ["indie folk", "acoustic", "singer-songwriter"],
+                "danceability": 0.44,
+                "energy": 0.24,
+                "valence": 0.48,
+                "acousticness": 0.92,
+                "instrumentalness": 0.08,
+                "speechiness": 0.04,
+                "tempo": 88.0,
+                "popularity": 69,
+                "duration_ms": 202000,
+                "is_top_track": True,
+            },
+        ],
+    },
+    "global_rhythm": {
+        "label": "Global Rhythm",
+        "description": "Percussive afrobeats, Latin grooves, soulful fusion, and sun-drenched global rhythms.",
+        "genres": ["afrobeats", "latin", "neo-soul", "amapiano", "world"],
+        "tracks": [
+            {
+                "id": "demo_gr_01",
+                "name": "Last Last",
+                "artist": "Burna Boy",
+                "album": "Love, Damini",
+                "genres": ["afrobeats", "world"],
+                "danceability": 0.84,
+                "energy": 0.72,
+                "valence": 0.68,
+                "acousticness": 0.14,
+                "instrumentalness": 0.02,
+                "speechiness": 0.11,
+                "tempo": 114.0,
+                "popularity": 84,
+                "duration_ms": 172000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_02",
+                "name": "Time (You and I)",
+                "artist": "Khruangbin",
+                "album": "Mordechai",
+                "genres": ["world", "neo-soul"],
+                "danceability": 0.76,
+                "energy": 0.67,
+                "valence": 0.81,
+                "acousticness": 0.24,
+                "instrumentalness": 0.46,
+                "speechiness": 0.05,
+                "tempo": 116.0,
+                "popularity": 68,
+                "duration_ms": 342000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_03",
+                "name": "DESPECHA",
+                "artist": "Rosalia",
+                "album": "MOTOMAMI +",
+                "genres": ["latin", "world"],
+                "danceability": 0.91,
+                "energy": 0.79,
+                "valence": 0.86,
+                "acousticness": 0.16,
+                "instrumentalness": 0.01,
+                "speechiness": 0.09,
+                "tempo": 130.0,
+                "popularity": 85,
+                "duration_ms": 157000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_04",
+                "name": "10%",
+                "artist": "Kaytranada",
+                "album": "BUBBA",
+                "genres": ["neo-soul", "afrobeats"],
+                "danceability": 0.85,
+                "energy": 0.74,
+                "valence": 0.74,
+                "acousticness": 0.12,
+                "instrumentalness": 0.19,
+                "speechiness": 0.12,
+                "tempo": 108.0,
+                "popularity": 75,
+                "duration_ms": 186000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_05",
+                "name": "Essence",
+                "artist": "Wizkid",
+                "album": "Made in Lagos",
+                "genres": ["afrobeats", "neo-soul"],
+                "danceability": 0.79,
+                "energy": 0.64,
+                "valence": 0.69,
+                "acousticness": 0.28,
+                "instrumentalness": 0.03,
+                "speechiness": 0.08,
+                "tempo": 104.0,
+                "popularity": 81,
+                "duration_ms": 248000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_06",
+                "name": "Free Mind",
+                "artist": "Tems",
+                "album": "For Broken Ears",
+                "genres": ["afrobeats", "neo-soul"],
+                "danceability": 0.71,
+                "energy": 0.59,
+                "valence": 0.55,
+                "acousticness": 0.38,
+                "instrumentalness": 0.05,
+                "speechiness": 0.07,
+                "tempo": 98.0,
+                "popularity": 79,
+                "duration_ms": 247000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_07",
+                "name": "Titi Me Pregunto",
+                "artist": "Bad Bunny",
+                "album": "Un Verano Sin Ti",
+                "genres": ["latin", "world"],
+                "danceability": 0.86,
+                "energy": 0.84,
+                "valence": 0.77,
+                "acousticness": 0.09,
+                "instrumentalness": 0.01,
+                "speechiness": 0.21,
+                "tempo": 107.0,
+                "popularity": 86,
+                "duration_ms": 243000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_08",
+                "name": "Black Classical Music",
+                "artist": "Yussef Dayes",
+                "album": "Black Classical Music",
+                "genres": ["neo-soul", "world"],
+                "danceability": 0.68,
+                "energy": 0.71,
+                "valence": 0.62,
+                "acousticness": 0.42,
+                "instrumentalness": 0.54,
+                "speechiness": 0.06,
+                "tempo": 96.0,
+                "popularity": 59,
+                "duration_ms": 261000,
+                "is_top_track": True,
+            },
+            {
+                "id": "demo_gr_09",
+                "name": "Calm Down",
+                "artist": "Rema",
+                "album": "Rave & Roses",
+                "genres": ["afrobeats", "amapiano"],
+                "danceability": 0.83,
+                "energy": 0.77,
+                "valence": 0.82,
+                "acousticness": 0.34,
+                "instrumentalness": 0.02,
+                "speechiness": 0.07,
+                "tempo": 107.0,
+                "popularity": 84,
+                "duration_ms": 219000,
+                "is_top_track": True,
+            },
+        ],
+    },
+}
+
+
 def _average_tracks(tracks: List[dict], key: str, default: float = 0.5) -> float:
     values = [float(t.get(key)) for t in tracks if t.get(key) is not None]
     return round(sum(values) / len(values), 3) if values else default
@@ -969,6 +1623,8 @@ def _ensure_spotify_access_token(user_id: str) -> Optional[str]:
     connection = get_spotify_connection(user_id)
     if not connection:
         return None
+    if str(connection.get("spotify_user_id") or "").startswith("demo:"):
+        return None
     if not spotify_oauth.configured():
         return connection.get("access_token")
     if not spotify_oauth.token_expired(connection):
@@ -992,8 +1648,15 @@ def _ensure_spotify_access_token(user_id: str) -> Optional[str]:
 
 
 def _load_spotify_taste_profile(user_id: str) -> Optional[dict]:
-    if not user_id or not spotify_oauth.configured() or not get_spotify_connection(user_id):
-        return _cached_spotify_taste_profile(user_id) if user_id else None
+    if not user_id:
+        return None
+    connection = get_spotify_connection(user_id)
+    if not connection:
+        return _cached_spotify_taste_profile(user_id)
+    if str(connection.get("spotify_user_id") or "").startswith("demo:"):
+        return _cached_spotify_taste_profile(user_id)
+    if not spotify_oauth.configured():
+        return _cached_spotify_taste_profile(user_id)
     access_token = _ensure_spotify_access_token(user_id)
     if not access_token:
         return _cached_spotify_taste_profile(user_id)
@@ -1024,20 +1687,26 @@ def _load_spotify_taste_profile(user_id: str) -> Optional[dict]:
 
 def _spotify_status_payload(user_id: str, connected: bool = True) -> dict:
     connection = get_spotify_connection(user_id)
+    oauth_configured = bool(spotify_oauth and spotify_oauth.configured())
     if not connection:
         return {
             "connected": False,
+            "connection_mode": "none",
+            "demo_mode": False,
+            "oauth_configured": oauth_configured,
             "reconnect_required": False,
             "auth_status": "not_connected",
             "profile_ready": False,
             "top_artists": [],
             "top_genres": [],
+            "top_tracks": [],
             "profile": {},
         }
 
+    is_demo = bool(connection and str(connection.get("spotify_user_id") or "").startswith("demo:"))
     reconnect_required = False
-    auth_status = "connected"
-    if spotify_oauth.configured() and spotify_oauth.token_expired(connection):
+    auth_status = "demo_connected" if is_demo else "connected"
+    if not is_demo and oauth_configured and spotify_oauth.token_expired(connection):
         if not connection.get("refresh_token"):
             reconnect_required = True
             auth_status = "missing_refresh_token"
@@ -1047,13 +1716,18 @@ def _spotify_status_payload(user_id: str, connected: bool = True) -> dict:
 
     profile = _load_spotify_taste_profile(user_id)
     profile_ready = bool((profile or {}).get("top_tracks") or (profile or {}).get("artists") or (profile or {}).get("genres"))
-    return {
-        "connected": bool(connected and connection and not reconnect_required),
+    connected_bool = bool(connected and connection and not reconnect_required)
+    payload = {
+        "connected": connected_bool,
+        "connection_mode": "demo" if is_demo else ("live" if connected_bool else "none"),
+        "demo_mode": is_demo,
+        "oauth_configured": oauth_configured,
         "reconnect_required": reconnect_required,
         "auth_status": auth_status,
         "profile_ready": profile_ready,
         "top_artists": (profile or {}).get("artists", [])[:5],
         "top_genres": (profile or {}).get("genres", [])[:6],
+        "top_tracks": (profile or {}).get("top_tracks", [])[:6],
         "profile": {
             "energy_preference": (profile or {}).get("energy_preference"),
             "mood_preference": (profile or {}).get("mood_preference"),
@@ -1062,6 +1736,9 @@ def _spotify_status_payload(user_id: str, connected: bool = True) -> dict:
             "music_diversity": (profile or {}).get("music_diversity"),
         } if profile else {},
     }
+    if is_demo:
+        payload["preset"] = str(connection.get("spotify_user_id") or "").split("demo:", 1)[1]
+    return payload
 
 
 def _blend_spotify_taste_into_result(result: dict, user_id: Optional[str]) -> dict:
@@ -1345,6 +2022,16 @@ def index_html():
 
 @app.get("/login.html")
 def login_html():
+    frontend_login = FRONTEND_DIR / "login.html"
+    if frontend_login.exists():
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(content=frontend_login.read_text(encoding="utf-8"))
+    raise HTTPException(status_code=404, detail="login.html not found")
+
+
+@app.get("/reset-password")
+def reset_password_page():
+    """Serve login/reset-password frontend view so email reset links work directly."""
     frontend_login = FRONTEND_DIR / "login.html"
     if frontend_login.exists():
         from fastapi.responses import HTMLResponse
@@ -1831,9 +2518,14 @@ def get_adaptive_question(payload: AdaptiveQuestionPayload):
 @app.post("/user/login")
 def login_or_register(payload: UserPayload):
     """Get or create a user by email."""
+    email = (payload.email or "").strip().lower()
+    if not _is_valid_email(email):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
     try:
-        user = get_or_create_user(payload.email, payload.display_name)
+        user = get_or_create_user(email, payload.display_name)
         return issue_public_session(user)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("User operation failed", e))
 
@@ -1842,12 +2534,17 @@ def login_or_register(payload: UserPayload):
 def session_user(payload: SessionUserPayload):
     """Create or reuse a browser/session-scoped user identity."""
     try:
+        normalized_email = (payload.email or "").strip().lower()
+        if normalized_email and not _is_valid_email(normalized_email):
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
         user_id = resolve_session_token(payload.session_token)
         user = get_or_create_session_user(user_id, payload.display_name)
-        if payload.email:
+        if normalized_email:
             # Always use the resolved user ID to prevent duplicate user creation
-            user = attach_email_to_session_user(user["id"], payload.email, payload.display_name)
+            user = attach_email_to_session_user(user["id"], normalized_email, payload.display_name)
         return issue_public_session(user)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Session user operation failed", e))
 
@@ -1864,9 +2561,12 @@ def update_user_email(payload: SessionUserPayload, request: Request):
         
         if not payload.email:
             raise HTTPException(status_code=400, detail="Email is required for this endpoint.")
+        normalized_email = payload.email.strip().lower()
+        if not _is_valid_email(normalized_email):
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
         
         # Attach email to the existing session user - never creates duplicate
-        user = attach_email_to_session_user(user_id, payload.email, payload.display_name)
+        user = attach_email_to_session_user(user_id, normalized_email, payload.display_name)
         return issue_public_session(user)
     except HTTPException:
         raise
@@ -2113,6 +2813,17 @@ def _find_user_by_email_strict(email: str) -> Optional[dict]:
         return None
 
 
+def _is_valid_email(email: str) -> bool:
+    """Validate basic email structure matching User.validate_email domain requirements."""
+    if not email or "@" not in email:
+        return False
+    local, domain = email.split("@", 1)
+    if not local or "." not in domain:
+        return False
+    host, tld = domain.rsplit(".", 1)
+    return bool(host) and bool(tld)
+
+
 @app.post("/auth/register")
 def auth_register(payload: AuthRegisterPayload):
     """
@@ -2121,27 +2832,27 @@ def auth_register(payload: AuthRegisterPayload):
     and its genome snapshots are preserved.
     """
     email = (payload.email or "").strip().lower()
-    if not email or "@" not in email:
+    if not _is_valid_email(email):
         raise HTTPException(status_code=400, detail="A valid email address is required.")
     if not payload.password or len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
 
-    # Reject if email already has a password (i.e. real account exists)
+    session_user_id = resolve_session_token(payload.session_token)
     existing = _find_user_by_email_strict(email)
     if existing:
         existing_hash = _get_user_password_hash(existing["id"])
-        if existing_hash:
-            raise HTTPException(status_code=409, detail="An account with this email already exists. Please log in.")
+        # Only allow setting a password on a passwordless account when the authenticated caller owns it.
+        if existing_hash or not session_user_id or str(session_user_id) != str(existing["id"]):
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in or reset your password.",
+            )
 
     try:
         password_hash = _hash_password(payload.password)
-        # Elevate anonymous session if present
-        session_user_id = resolve_session_token(payload.session_token)
+        # Elevate anonymous session if present (or update authenticated owner's display name)
         if session_user_id:
             user = attach_email_to_session_user(session_user_id, email, payload.display_name)
-        elif existing:
-            # Email row exists but no password — attach password
-            user = existing
         else:
             user = get_or_create_user(email, payload.display_name or email.split("@")[0])
         _set_user_password_hash(user["id"], password_hash)
@@ -2176,6 +2887,8 @@ def auth_email_login(payload: AuthLoginPayload):
 def auth_reset_request(payload: AuthResetRequestPayload):
     """Send password reset email (token returned in dev; email in prod)."""
     email = (payload.email or "").strip().lower()
+    if not _is_valid_email(email):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
     user = _find_user_by_email_strict(email)
     # Always return 200 to prevent email enumeration
     if not user:
@@ -2246,23 +2959,37 @@ def auth_reset(payload: AuthResetPayload):
         raise HTTPException(status_code=500, detail=_production_safe_detail("Password reset failed", e))
 
 
+@app.post("/auth/logout")
+def auth_logout():
+    """Stateless logout helper; clients discard their session_token."""
+    return {"logged_out": True}
+
+
 @app.get("/auth/me")
-def auth_me(session_token: str):
+def auth_me(request: Request, session_token: Optional[str] = None):
     """Return the current user's profile from a session token."""
-    user_id = resolve_session_token(session_token)
+    token = _extract_session_token(session_token, request)
+    user_id = resolve_session_token(token)
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid or expired session.")
     user = get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
     snapshot_count = len(get_user_timeline(user_id))
+    conn = get_spotify_connection(user_id)
+    spotify_mode = (
+        "demo"
+        if (conn and str(conn.get("spotify_user_id", "")).startswith("demo:"))
+        else ("live" if conn else "none")
+    )
     return {
         **public_user(user),
         "user_id": user_id,
-        "session_token": session_token,
+        "session_token": token,
         "snapshot_count": snapshot_count,
         "has_password": bool(_get_user_password_hash(user_id)),
-        "spotify_connected": bool(get_spotify_connection(user_id)),
+        "spotify_connected": bool(conn),
+        "spotify_mode": spotify_mode,
     }
 
 
@@ -2644,80 +3371,102 @@ def get_recommendations(cluster_id: int, region_key: str, limit: int = 20) -> di
 
 
 
+def _normalize_user_recommendation_track(
+    track: dict,
+    idx: int,
+    default_bpm: Optional[float] = None,
+) -> dict:
+    spotify_uri = track.get("spotify_uri") or track.get("uri")
+    track_id = track.get("id")
+    if not track_id and isinstance(spotify_uri, str) and spotify_uri.startswith("spotify:track:"):
+        track_id = spotify_uri.split(":")[-1]
+    title = track.get("title") or track.get("track_name") or track.get("name") or "Unknown Track"
+    artist = track.get("artist") or track.get("artist_name") or "Unknown Artist"
+    raw_bpm = track.get("bpm") or track.get("tempo") or default_bpm
+    bpm = round(float(raw_bpm)) if raw_bpm is not None else (104 + (idx * 4) % 32)
+    match_score = track.get("match_score")
+    if match_score is None:
+        match_score = max(70, 97 - idx)
+    return {
+        "id": track_id,
+        "title": title,
+        "name": title,
+        "artist": artist,
+        "preview_url": track.get("preview_url") or track.get("audio_url"),
+        "spotify_url": track.get("spotify_url") or track.get("external_url"),
+        "spotify_uri": spotify_uri or (f"spotify:track:{track_id}" if track_id else None),
+        "bpm": bpm,
+        "match_score": match_score,
+        "reason": track.get("reason") or "Aligned with your sonic profile.",
+        "genre": track.get("genre") or "ambient",
+        "duration_ms": track.get("duration_ms") or 180000,
+        "album_image": track.get("album_image"),
+        "popularity": track.get("popularity"),
+    }
+
+
 @app.get("/recommendations/{user_id}")
 def get_user_recommendations(
     user_id: str,
     request: Request,
     session_token: Optional[str] = None,
 ):
-    _require_authenticated_user(session_token, request, expected_user_id=user_id)
-    # 1. Fetch user snapshot to get archetype and genome
+    token = _extract_session_token(session_token, request)
+    _require_authenticated_user(token, request, expected_user_id=user_id)
+
     with SessionLocal() as db_session:
-        snap = db_session.query(GenomeSnapshot).filter(
-            GenomeSnapshot.user_id == user_id
-        ).order_by(GenomeSnapshot.taken_at.desc()).first()
-        
-        archetype = snap.archetype_name if snap else "Midnight Drifter"
-        cluster_id = snap.archetype_id if (snap and snap.archetype_id) else 1
+        snap = (
+            db_session.query(GenomeSnapshot)
+            .filter(GenomeSnapshot.user_id == user_id)
+            .order_by(GenomeSnapshot.taken_at.desc())
+            .first()
+        )
+        archetype_id = snap.archetype_id if (snap and snap.archetype_id is not None) else 2
+        if archetype_id not in ARCHETYPES:
+            archetype_id = 2
+        archetype = ARCHETYPES[archetype_id]["name"]
         region = snap.region if (snap and snap.region) else "global_english"
-    
-    # Map archetype to a spotify seed genre
-    genre_map = {
-        "Sonic Explorer": "indie",
-        "Rhythmic Pioneer": "electronic",
-        "Melancholy Dreamer": "chill",
-        "Midnight Drifter": "synthwave",
-        "Classic Soul": "soul"
-    }
-    seed_genre = genre_map.get(archetype, "indie")
-    
-    tracks_out = []
-    
-    # 2. Extract Spotify connection
-    conn = get_spotify_connection(user_id)
-    success = False
-    
-    if conn and conn.get("access_token"):
-        # Refresh token if expired
-        if spotify_oauth.token_expired(conn):
-            new_tokens = spotify_oauth.refresh_access_token(conn["refresh_token"])
-            if "access_token" in new_tokens:
-                conn["access_token"] = new_tokens["access_token"]
-                save_spotify_connection(user_id, conn["spotify_user_id"], conn["access_token"], conn.get("refresh_token"), new_tokens.get("expires_in", 3600))
-        
-        try:
-            # Call Spotify API
-            res = spotify_oauth._get(
-                conn["access_token"], 
-                "recommendations", 
-                params={"seed_genres": seed_genre, "limit": 20}
-            )
-            if "tracks" in res:
-                for t in res["tracks"]:
-                    tracks_out.append({
-                        "title": t.get("name"),
-                        "artist": t["artists"][0]["name"] if t.get("artists") else "Unknown",
-                        "preview_url": t.get("preview_url"),
-                        "spotify_url": t["external_urls"].get("spotify") if t.get("external_urls") else None
-                    })
-                success = True
-        except Exception as e:
-            print(f"[recommendations] Spotify API failed: {e}")
-            
-    # 3. Fallback Path
-    if not success:
-        fallback = _fallback_recommendations(cluster_id, region, 20, "spotify_unavailable")
-        for t in fallback.get("tracks", []):
-            tracks_out.append({
-                "title": t.get("name"),
-                "artist": t.get("artist"),
-                "preview_url": t.get("preview_url") or t.get("audio_url"),
-                "spotify_url": t.get("external_url") or t.get("spotify_url")
-            })
-            
+
+        default_bpm = None
+        if snap and isinstance(snap.genome_json, dict):
+            tempo_val = snap.genome_json.get("tempo")
+            if isinstance(tempo_val, (int, float)):
+                default_bpm = tempo_val if tempo_val > 20 else round(120.0 + float(tempo_val) * 20.0)
+
+        if snap is not None and _RECOMMENDATIONS_AVAILABLE and RecommendationService and RecRequest:
+            try:
+                rec_result = RecommendationService(db_session).generate(
+                    RecRequest(user_id=user_id, session_token=token, use_cache=True)
+                )
+                tracks_out = [
+                    _normalize_user_recommendation_track(t, idx, default_bpm=default_bpm)
+                    for idx, t in enumerate(rec_result.get("tracks", []))
+                ]
+                return {
+                    "success": True,
+                    "archetype": archetype,
+                    "archetype_id": archetype_id,
+                    "tracks": tracks_out,
+                    "narrative": rec_result.get("narrative"),
+                    "recommendation_id": rec_result.get("recommendation_id"),
+                    "cached": rec_result.get("cached", False),
+                    "playlist_url": None,
+                }
+            except HTTPException:
+                raise
+            except Exception as e:
+                print(f"[recommendations.user] RecommendationService failed, falling back: {_redact_for_log(e)}")
+
+    fallback_reason = "no_genome_snapshot" if snap is None else "recommendation_service_unavailable"
+    fallback = _fallback_recommendations(archetype_id, region, 20, fallback_reason)
+    tracks_out = [
+        _normalize_user_recommendation_track(t, idx, default_bpm=default_bpm)
+        for idx, t in enumerate(fallback.get("tracks", []))
+    ]
     return {
         "success": True,
         "archetype": archetype,
+        "archetype_id": archetype_id,
         "tracks": tracks_out,
         "playlist_url": None,
     }
@@ -2866,6 +3615,7 @@ def _generate_user_playlist_internal(
             playlist_type=session_type or result.get("type", "genome_based"),
             tracks=result.get("tracks") or [],
             description=result.get("description") or "",
+            genome_snapshot_id=latest.get("id"),
         )
     except Exception as e:
         print(f"[warning] Failed to save generated playlist to DB: {e}")
@@ -2982,6 +3732,14 @@ def generate_discovery_playlist(
             discovery_ratio=0.8,
             exploration_ratio=0.20,
         )
+
+
+@app.get("/playlist/my")
+def get_my_playlists(request: Request, session_token: Optional[str] = None):
+    """Return saved generated playlists for the authenticated user."""
+    user_id = _require_authenticated_user(session_token, request)
+    playlists = get_user_playlists(user_id)
+    return {"playlists": playlists, "count": len(playlists)}
 
 
 @app.get("/playlist/{cluster_id}/{user_id}")
@@ -3256,12 +4014,51 @@ def api_trigger_email_reminders(request: Request, min_days: int = 7, force: bool
         return result
 
 
+@app.get("/spotify/capabilities")
+def spotify_capabilities():
+    """Return whether live Spotify OAuth is configured and the available demo listening presets."""
+    return {
+        "oauth_configured": bool(spotify_oauth and spotify_oauth.configured()),
+        "demo_available": True,
+        "presets": [
+            {
+                "id": k,
+                "label": v["label"],
+                "description": v["description"],
+                "genres": v["genres"],
+            }
+            for k, v in DEMO_LISTENING_PRESETS.items()
+        ],
+    }
+
+
+@app.post("/spotify/demo/connect")
+def spotify_demo_connect(payload: DemoConnectPayload, request: Request):
+    """Connect an explicit demo listening profile preset for the authenticated user."""
+    with _latency_span("spotify_api", "spotify_demo_connect"):
+        user_id = _require_authenticated_user(payload.session_token, request)
+        preset_key = (payload.preset or "nocturnal_ambient").strip()
+        preset = DEMO_LISTENING_PRESETS.get(preset_key)
+        if not preset:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown demo preset '{preset_key}'. Available: {', '.join(DEMO_LISTENING_PRESETS.keys())}",
+            )
+        save_spotify_connection(
+            user_id=user_id,
+            spotify_user_id=f"demo:{preset_key}",
+            access_token="demo-mode-token",
+            refresh_token="demo-mode-refresh",
+            expires_in=86400 * 30,
+        )
+        save_spotify_tracks(user_id, preset["tracks"], "medium_term")
+        return _spotify_status_payload(user_id, connected=True)
+
+
 @app.get("/spotify/status")
-def spotify_status(session_token: str):
+def spotify_status(request: Request, session_token: Optional[str] = None):
     with _latency_span("spotify_api", "spotify_status"):
-        user_id = resolve_session_token(session_token)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid SonicDNA session.")
+        user_id = _require_authenticated_user(session_token, request)
         return _spotify_status_payload(user_id, connected=True)
 
 
@@ -3274,15 +4071,18 @@ def spotify_disconnect(payload: SessionUserPayload, request: Request):
 
 
 @app.post("/spotify/save_track")
-def save_spotify_track(payload: SaveSpotifyTrackPayload):
+def save_spotify_track(payload: SaveSpotifyTrackPayload, request: Request):
     with _latency_span("spotify_api", "spotify_save_track"):
-        user_id = resolve_session_token(payload.session_token)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
 
         connection = get_spotify_connection(user_id)
         if not connection:
             raise HTTPException(status_code=400, detail="Spotify account not connected.")
+        if str(connection.get("spotify_user_id") or "").startswith("demo:"):
+            raise HTTPException(
+                status_code=400,
+                detail="Spotify track saving requires a live Spotify OAuth connection (Demo Mode is active).",
+            )
 
         if not spotify_oauth or not spotify_oauth.configured():
             raise HTTPException(status_code=503, detail="Spotify OAuth is not configured on the server.")
@@ -3322,6 +4122,12 @@ def create_playlist(payload: PlaylistRequest, request: Request):
     conn = get_spotify_connection(user_id)
     if not conn or not conn.get("access_token"):
         return {"success": False, "export": True, "error": "No Spotify token"}
+    if str(conn.get("spotify_user_id") or "").startswith("demo:"):
+        return {
+            "success": False,
+            "demo_mode": True,
+            "error": "Spotify export requires a live Spotify OAuth connection (Demo Mode is active).",
+        }
 
     # Refresh token if expired
     if spotify_oauth.token_expired(conn):
