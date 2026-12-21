@@ -64,7 +64,7 @@ except ImportError:
 
 if _CONFIG_AVAILABLE:
     # Authoritative source: config/scoring_config.py
-    SESSION_PROFILES: Dict[str, Dict] = _CFG_SESSION_PROFILES
+    SESSION_PROFILES: Dict[str, Dict] = dict(_CFG_SESSION_PROFILES)
 else:
     # Inline fallback — preserved verbatim so the engine works standalone
     SESSION_PROFILES = {
@@ -135,6 +135,21 @@ else:
             "pacing_window": 3,
         },
     }
+
+SESSION_PROFILES.setdefault(
+    "seasonal",
+    {
+        "description": "Warm, nostalgic, atmospheric arc tuned for seasonal listening",
+        "energy_curve": [0.48, 0.64, 0.50],
+        "valence_curve": [0.58, 0.68, 0.54],
+        "allow_abrupt_at": [],
+        "exploration_zone": "middle",
+        "cluster_penalty": 0.16,
+        "energy_spike_penalty": 0.20,
+        "smooth_reward": 0.14,
+        "pacing_window": 4,
+    },
+)
 
 _DEFAULT_PROFILE = "default"
 _VALID_SESSION_TYPES = set(SESSION_PROFILES.keys())
@@ -1002,13 +1017,45 @@ def _greedy_sequence(
     already_fixed : number of tracks at the head to keep in place
                     (used to preserve the top-ranked recommended track)
     """
-    if len(tracks) <= 1:
+    def _fixed_trace(idx: int) -> dict:
+        return {
+            "position": idx,
+            "zone_reward": 0.0,
+            "smooth_reward": 0.0,
+            "explore_reward": 0.0,
+            "arc_reward": 0.0,
+            "arc_role": "opening_anchor" if idx == 0 else "fixed_head",
+            "anchor_reward": 0.0,
+            "anchor_role": None,
+            "anchor_salience": 0.0,
+            "transition_semantic_reward": 0.0,
+            "transition_identity": None,
+            "transition_semantic": {},
+            "abrupt_penalty": 0.0,
+            "monotony_penalty": 0.0,
+            "spike_penalty": 0.0,
+            "cluster_penalty": 0.0,
+            "artist_penalty": 0.0,
+            "flow_score": 0.0,
+        }
+
+    if len(tracks) == 1:
+        single = dict(tracks[0])
+        single["flow_position"] = 0
+        single["flow_trace"] = _fixed_trace(0)
+        return [single]
+    if not tracks:
         return tracks
 
     total = len(tracks)
     fixed = list(tracks[:already_fixed])
     pool = list(tracks[already_fixed:])
-    placed = list(fixed)
+    placed = []
+    for idx, fixed_track in enumerate(fixed):
+        t = dict(fixed_track)
+        t["flow_position"] = idx
+        t["flow_trace"] = _fixed_trace(idx)
+        placed.append(t)
 
     allow_abrupt_at: List[int] = profile.get("allow_abrupt_at", [])
     exploration_zone: str = profile.get("exploration_zone", "middle")

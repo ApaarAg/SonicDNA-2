@@ -88,7 +88,7 @@ def quiz_to_text(quiz_responses=None, genome: Optional[dict] = None, archetype: 
         ]))
     parts.extend(_feature_words(genome))
     if not parts:
-        parts.append("balanced exploratory music listener")
+        return ""
     return " ".join(parts)[:1200]
 
 
@@ -167,10 +167,11 @@ class UserProfileEncoder:
         clip_genome: Optional[dict] = None,
         archetype: Optional[dict] = None,
     ) -> Optional[np.ndarray]:
+        effective_clip_genome = None if (quiz_genome and clip_genome and quiz_genome == clip_genome) else clip_genome
         signal_texts = {
             "quiz": quiz_to_text(quiz_responses, quiz_genome, archetype),
             "spotify": spotify_to_text(spotify_taste_profile),
-            "clips": clips_to_text(clip_reactions, clip_genome),
+            "clips": clips_to_text(clip_reactions, effective_clip_genome),
         }
         weighted = []
         total_weight = 0.0

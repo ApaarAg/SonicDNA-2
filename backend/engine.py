@@ -8,7 +8,8 @@ import math
 from dotenv import load_dotenv
 from groq import Groq
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).parent / ".ENV")
 
 DATA_DIR  = Path(__file__).parent / "data"
 _DATA_DIR = DATA_DIR
@@ -500,42 +501,48 @@ def _build_profile_from_genome(raw_genome: dict, source: str, extra: dict = None
 def analyze_clips_ratings(clip_ratings) -> dict:
     """
     Convert clip ratings (list of ClipRating objects) into a genome vector.
-    User ratings (1-5) are used as weights for weighted averaging.
+    Uses signed preference weights (rating - 3.0) in z-score space so low
+    ratings (1 or 2) push the genome away from disliked tracks.
     """
     FEATURE_KEYS = ["danceability", "energy", "valence",
                     "acousticness", "instrumentalness", "speechiness", "tempo"]
 
     TEMPO_MEAN, TEMPO_STD = 120.0, 35.0
 
-    weighted_sum    = {f: 0.0 for f in FEATURE_KEYS}
-    total_weight    = 0.0
+    weighted_z_sum  = {f: 0.0 for f in FEATURE_KEYS}
+    abs_weight_sum  = 0.0
     rated_clip_info = []
 
     for cr in clip_ratings:
         clip_data = _CLIP_FEATURES.get(cr.clip_id)
         if not clip_data:
             continue
-        weight   = cr.rating
+        pref_weight = float(cr.rating) - 3.0
         features = clip_data["features"]
         for feat in FEATURE_KEYS:
-            weighted_sum[feat] += features.get(feat, 0.5) * weight
-        total_weight += weight
+            val = float(features.get(feat, TEMPO_MEAN if feat == "tempo" else 0.5))
+            if feat == "tempo":
+                z_val = (val - TEMPO_MEAN) / TEMPO_STD
+            else:
+                z_val = (val - 0.5) * 4.0
+            weighted_z_sum[feat] += z_val * pref_weight
+        abs_weight_sum += abs(pref_weight)
         rated_clip_info.append({
             "clip_id": cr.clip_id,
             "title"  : clip_data["title"],
             "rating" : cr.rating,
         })
 
-    if total_weight == 0:
+    if not rated_clip_info:
         raise ValueError("No valid clip ratings provided")
 
     raw_genome = {}
     for feat in FEATURE_KEYS:
-        avg = weighted_sum[feat] / total_weight
-        if feat == "tempo":
-            raw_genome[feat] = (avg - TEMPO_MEAN) / TEMPO_STD
+        if abs_weight_sum == 0.0:
+            raw_genome[feat] = 0.0
         else:
-            raw_genome[feat] = (avg - 0.5) * 4.0
+            val = weighted_z_sum[feat] / abs_weight_sum
+            raw_genome[feat] = max(-2.0, min(2.0, val))
 
     extra = {"rated_clips": rated_clip_info}
     return _build_profile_from_genome(raw_genome, "audio_clips", extra)
@@ -715,26 +722,26 @@ def get_adaptive_clips(
     if not existing_ratings:
         return get_calibration_clips(n)
 
-    # Build partial genome from existing ratings
+    # Build partial genome from existing ratings using signed preference weights
     FEAT_KEYS = ["danceability","energy","valence",
                  "acousticness","instrumentalness","speechiness"]
 
     weighted_sum   = {f: 0.0 for f in FEAT_KEYS}
-    total_weight   = 0.0
+    abs_weight_sum = 0.0
 
     for r in existing_ratings:
         clip = _CLIP_FEATURES.get(r["clip_id"])
         if not clip:
             continue
-        w = r["rating"]
+        w = float(r["rating"]) - 3.0
         for f in FEAT_KEYS:
-            weighted_sum[f] += clip["features"].get(f, 0.5) * w
-        total_weight += w
+            weighted_sum[f] += (float(clip["features"].get(f, 0.5)) - 0.5) * w
+        abs_weight_sum += abs(w)
 
-    if total_weight == 0:
+    if abs_weight_sum == 0.0:
         return get_calibration_clips(n)
 
-    target = {f: weighted_sum[f]/total_weight for f in FEAT_KEYS}
+    target = {f: max(0.0, min(1.0, 0.5 + (weighted_sum[f] / abs_weight_sum))) for f in FEAT_KEYS}
 
     # Score available clips: closer to target = higher score
     available = [
@@ -790,8 +797,6 @@ def get_disambiguation_clips(
 
     # Find top 2 archetypes from current ratings
     partial = analyze_clips_ratings(
-        [type('CR', (), r)() for r in existing_ratings]
-        if False else
         [_MockRating(r["clip_id"], r["rating"]) for r in existing_ratings]
     )
 

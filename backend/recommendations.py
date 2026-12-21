@@ -54,7 +54,7 @@ class RecResponse(BaseModel):
 class RecommendationService:
     def __init__(self, db: Session):
         self.db = db
-        self.local_llm = LocalLLMClient(db)
+        self.local_llm = LocalLLMClient()
         try:
             self.spotify = SpotifyService()
         except Exception as e:
@@ -201,9 +201,13 @@ class RecommendationService:
                         "spotify_url": spotify_url
                     }
                     
-                    # Fetch audio features in a batch/single mode
-                    features_list = self.spotify._fetch_audio_features_batch([formatted])
-                    formatted["audio_features"] = features_list[0].get("proxy_features", {}) if features_list else {}
+                    # Enrich audio features using Spotify batch method if present, else local heuristic
+                    if hasattr(self.spotify, "_fetch_audio_features_batch"):
+                        features_list = self.spotify._fetch_audio_features_batch([formatted])
+                        formatted["audio_features"] = features_list[0].get("proxy_features", {}) if features_list else {}
+                    else:
+                        from playlist_generator import PlaylistGenerator
+                        formatted["audio_features"] = PlaylistGenerator()._heuristic_audio_features(formatted)
 
                     # Cache verified track details
                     self._cache_track(artist, track, formatted)
@@ -335,13 +339,17 @@ class RecommendationService:
         """Deterministic heuristic fallback when OpenRouter is unreachable."""
         scored = []
         for track in candidates:
-            # Basic feature distance (Euclidean distance on matching keys)
+            # Basic feature distance (rescale z-scored genome [-2, +2] to [0, 1])
             dist = 0.0
             feat = track.get("audio_features") or {}
             match_count = 0
             for k, target_val in genome.items():
                 if k in feat and feat[k] is not None:
-                    dist += (feat[k] - target_val) ** 2
+                    norm_target = max(0.0, min(1.0, (float(target_val) + 2.0) / 4.0))
+                    feat_val = float(feat[k])
+                    if k == "tempo":
+                        feat_val = max(0.0, min(1.0, (feat_val - 50.0) / 150.0))
+                    dist += (feat_val - norm_target) ** 2
                     match_count += 1
             
             sim_score = 1.0 - (dist ** 0.5) if match_count > 0 else 0.5
@@ -398,6 +406,7 @@ class RecommendationService:
         if req.use_cache:
             cached_rec = self.db.query(RecommendationCache).filter(
                 RecommendationCache.user_id == req.user_id,
+                RecommendationCache.genome_snapshot_id == snap.id,
                 RecommendationCache.context_key == context_key,
                 RecommendationCache.expires_at > datetime.datetime.utcnow()
             ).first()
