@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Sonic DNA — Music is not what you listen to. It is who you are.</title>
 <meta name="description" content="Sonic DNA is a digital identity platform that reveals who you are through the music you love." />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366F1'/%3E%3Cstop offset='0.5' stop-color='%238B5CF6'/%3E%3Cstop offset='1' stop-color='%23EC4899'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Cpath d='M32 14v36M42 20H27a6 6 0 0 0 0 12h10a6 6 0 0 1 0 12H22' stroke='white' stroke-width='4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -587,10 +588,21 @@
       <a href="#scene-6" class="hover:text-white transition">Compatibility</a>
       <a href="#scene-share" class="hover:text-white transition">Share</a>
     </nav>
-    <a href="#scene-quiz" class="magnetic group relative inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition">
-      <span class="label">Begin</span>
-      <span class="w-1.5 h-1.5 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
-    </a>
+    <div class="flex items-center gap-2.5 shrink-0">
+      <div id="header-account-pill" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] backdrop-blur-md px-3 py-1.5 text-xs">
+        <span id="header-music-chip" class="hidden sm:inline-flex items-center gap-1.5 mono text-[10px] tracking-[0.15em] text-white/55 pr-2 border-r border-white/15">
+          <span id="header-music-dot" class="w-1.5 h-1.5 rounded-full bg-white/35"></span>
+          <span id="header-music-label">No Music Link</span>
+        </span>
+        <span id="header-user-name" class="text-white/85 font-medium max-w-[100px] truncate">Guest</span>
+        <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14]">Sign In</a>
+        <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15">Sign Out</button>
+      </div>
+      <a href="#scene-quiz" class="magnetic group relative inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition">
+        <span class="label">Begin</span>
+        <span class="w-1.5 h-1.5 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
+      </a>
+    </div>
   </div>
 </header>
 
@@ -1082,8 +1094,8 @@ You."></h2>
       // Global onboarding journey state
       window.journeyState = {
         step: 'spotify', // 'spotify' | 'region' | 'clips' | 'quiz' | 'analyzing' | 'completed'
-        selectedRegion: 'global_english',
-        clipCount: 8,
+        selectedRegion: localStorage.getItem('sonic_dna_region') || 'global_english',
+        clipCount: parseInt(localStorage.getItem('sonic_dna_clip_count') || '8', 10) || 8,
         clips: [],
         currentClipIndex: 0,
         clipRatings: [],
@@ -1092,6 +1104,10 @@ You."></h2>
         coveredDimensions: [],
         activeQuestion: null,
         spotifyConnected: false,
+        demoMode: false,
+        demoPreset: 'nocturnal_ambient',
+        spotifyProfile: null,
+        oauthConfigured: null,
         clipSessionKey: '',
       };
 
@@ -1163,23 +1179,69 @@ You."></h2>
         }
       }
 
-      // Check if Spotify is already connected
+      async function ensureSessionToken() {
+        let token = localStorage.getItem('sonic_session') || window.sonicState?.session_token;
+        if (token) return token;
+        const sess = await apiCall('POST', '/user/session', {});
+        if (sess && sess.session_token) {
+          localStorage.setItem('sonic_session', sess.session_token);
+          if (window.sonicState) {
+            window.sonicState.session_token = sess.session_token;
+            if (sess.display_name) window.sonicState.display_name = sess.display_name;
+            if (sess.profile_code) window.sonicState.profile_code = sess.profile_code;
+            window.sonicState.is_anonymous = sess.is_anonymous !== false;
+          }
+          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+          return sess.session_token;
+        }
+        return null;
+      }
+
+      async function fetchSpotifyCapabilities(force = false) {
+        if (!force && window.journeyState.oauthConfigured !== null) {
+          return window.__spotifyCapabilities || { oauth_configured: window.journeyState.oauthConfigured };
+        }
+        try {
+          const caps = await apiCall('GET', '/spotify/capabilities');
+          window.__spotifyCapabilities = caps;
+          window.journeyState.oauthConfigured = Boolean(caps && caps.oauth_configured);
+          return caps;
+        } catch (e) {
+          window.journeyState.oauthConfigured = false;
+          return { oauth_configured: false };
+        }
+      }
+
+      // Check if Spotify (live or demo) is already connected
       async function checkSpotifyStatus() {
         const token = localStorage.getItem('sonic_session');
-        if (!token) return;
+        if (!token) {
+          window.journeyState.spotifyConnected = false;
+          window.journeyState.demoMode = false;
+          window.journeyState.spotifyProfile = null;
+          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+          return;
+        }
         try {
           const res = await apiCall('GET', `/spotify/status?session_token=${encodeURIComponent(token)}`);
-          if (res.connected) {
-            window.journeyState.spotifyConnected = true;
-            if (window.journeyState.step === 'spotify') {
-              window.journeyState.step = 'region';
-              renderStep();
-            }
+          window.journeyState.spotifyConnected = Boolean(res && res.connected);
+          window.journeyState.demoMode = Boolean(res && res.connected && res.demo_mode);
+          window.journeyState.spotifyProfile = res && res.connected ? res : null;
+          if (res && res.preset) window.journeyState.demoPreset = res.preset;
+          if (window.sonicState) {
+            window.sonicState.spotifyConnected = window.journeyState.spotifyConnected;
+            window.sonicState.demoMode = window.journeyState.demoMode;
+            window.sonicState.demoPreset = window.journeyState.demoPreset;
+          }
+          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+          if (window.journeyState.step === 'spotify') {
+            renderStep();
           }
         } catch (e) {
           console.warn('Spotify status check failed', e);
         }
       }
+      window.checkSpotifyStatus = checkSpotifyStatus;
 
       // Handle query params on boot
       function handleQueryParams() {
@@ -1188,7 +1250,9 @@ You."></h2>
         if (spotifyParam) {
           if (spotifyParam === 'connected') {
             showToast('Spotify connected successfully!');
-            window.journeyState.step = 'region';
+            window.journeyState.spotifyConnected = true;
+            window.journeyState.demoMode = false;
+            window.journeyState.step = 'spotify';
           } else {
             showToast('Spotify connection failed.');
             window.journeyState.step = 'spotify';
@@ -1587,10 +1651,31 @@ You."></h2>
         return map[key] || '🌐';
       }
 
+      function updateRegionSelectionDOM(container, selectedKey) {
+        if (!container) return;
+        container.querySelectorAll('.region-select-btn').forEach(b => {
+          const isSel = b.dataset.region === selectedKey;
+          b.classList.toggle('border-white', isSel);
+          b.classList.toggle('bg-white/[0.05]', isSel);
+          b.classList.toggle('shadow-[0_0_15px_rgba(255,255,255,0.05)]', isSel);
+          b.classList.toggle('border-white/10', !isSel);
+          b.classList.toggle('bg-white/[0.01]', !isSel);
+          b.classList.toggle('hover:border-white/20', !isSel);
+          const badge = b.querySelector('.region-selected-badge');
+          if (badge) {
+            badge.classList.toggle('hidden', !isSel);
+          }
+        });
+      }
+
       async function loadRegions() {
         try {
-          const res = await apiCall('GET', '/regions');
-          const regions = res.regions || res;
+          let regions = window.__cachedRegions;
+          if (!regions) {
+            const res = await apiCall('GET', '/regions');
+            regions = res.regions || res;
+            window.__cachedRegions = regions;
+          }
           const container = document.getElementById('regions-grid-container');
           if (!container) return;
           container.innerHTML = Object.entries(regions).map(([key, name]) => {
@@ -1611,7 +1696,7 @@ You."></h2>
             const bgImage = `/images/${imgName}.png`;
 
             return `
-              <button class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${esc(key)}">
+              <button type="button" class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${esc(key)}">
                 <div class="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-screen transition-transform duration-1000 group-hover:scale-110 pointer-events-none" style="background-image: url('${esc(bgImage)}');"></div>
                 <div class="absolute inset-0 transition-opacity duration-500 group-hover:opacity-40 pointer-events-none" style="background: ${theme.gradient}; opacity: 0.15;"></div>
                 <div class="absolute inset-0 z-0 pointer-events-none ${theme.visualClass || ''}"></div>
@@ -1619,7 +1704,7 @@ You."></h2>
                 <div class="relative z-10 flex flex-col justify-between h-full">
                   <div class="text-lg flex items-center justify-between">
                     <span>${emoji}</span>
-                    ${isSelected ? `<span class="text-[8px] mono text-white bg-white/10 px-1.5 py-0.5 rounded">SELECTED</span>` : ''}
+                    <span class="region-selected-badge text-[8px] mono text-white bg-white/15 px-1.5 py-0.5 rounded ${isSelected ? '' : 'hidden'}">SELECTED</span>
                   </div>
                   <div class="mt-2 text-[11px] font-medium tracking-wide text-white/80 group-hover:text-white transition-colors region-name-txt">${esc(name)}</div>
                 </div>
@@ -1644,8 +1729,9 @@ You."></h2>
             btn.addEventListener('click', () => {
               window.journeyState.selectedRegion = regionKey;
               localStorage.setItem('sonic_dna_region', window.journeyState.selectedRegion);
-              document.getElementById('btn-region-next').disabled = false;
-              loadRegions(); // re-render to update selected border
+              const nextBtn = document.getElementById('btn-region-next');
+              if (nextBtn) nextBtn.disabled = false;
+              updateRegionSelectionDOM(container, regionKey);
               updatePreviewPanel(btn.querySelector('.region-name-txt').textContent, theme);
             });
           });
@@ -1870,43 +1956,244 @@ You."></h2>
         return out;
       }
 
+      if (prev && !prev.dataset.wired) {
+        prev.dataset.wired = '1';
+        prev.addEventListener('click', () => {
+          const state = window.journeyState;
+          if (state.step === 'region') {
+            state.step = 'spotify';
+            renderStep();
+          } else if (state.step === 'clips') {
+            stopClipAudio();
+            if (state.currentClipIndex > 0) {
+              state.currentClipIndex--;
+            } else {
+              state.step = 'region';
+            }
+            renderStep();
+          } else if (state.step === 'quiz') {
+            if (state.quizAnswers.length > 0) {
+              state.quizAnswers.pop();
+              state.askedQuestions.pop();
+              state.coveredDimensions.pop();
+              fetchNextQuestion();
+            } else {
+              state.step = 'clips';
+              state.currentClipIndex = Math.max(0, state.clips.length - 1);
+              renderStep();
+            }
+          }
+        });
+      }
+
+      const DEMO_PRESETS = [
+        { id: 'nocturnal_ambient', label: 'Nocturnal Ambient', desc: 'Late-night textures, low-lit synth & quiet piano' },
+        { id: 'high_voltage', label: 'High Voltage', desc: 'Driving electronic, kinetic rock & high BPM pulse' },
+        { id: 'indie_acoustic', label: 'Indie Acoustic', desc: 'Warm strings, lyrical introspection & organic folk' },
+        { id: 'global_rhythm', label: 'Global Rhythm', desc: 'Afrobeats, Latin crossover & polyrhythmic groove' },
+      ];
+
       function renderStep() {
         updateLeftPanel();
         updateReadout();
 
-        // Footer controls default
-        prev.style.display = 'none';
-        skip.style.display = 'none';
-        dots.style.display = 'none';
-
         const state = window.journeyState;
+        const canGoBack = state.step === 'region' || state.step === 'clips' || state.step === 'quiz';
+        if (prev) {
+          prev.style.display = canGoBack ? '' : 'none';
+          prev.disabled = !canGoBack;
+        }
+        if (skip) skip.style.display = 'none';
+        if (dots) dots.style.display = 'none';
 
         if (state.step === 'spotify') {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
+          const prof = state.spotifyProfile;
+
+          if (state.spotifyConnected && prof) {
+            const artists = Array.isArray(prof.top_artists) ? prof.top_artists : [];
+            const genres = Array.isArray(prof.top_genres) ? prof.top_genres : [];
+            const tracks = Array.isArray(prof.sample_tracks) ? prof.sample_tracks : (Array.isArray(prof.tracks) ? prof.tracks : []);
+            const isDemo = Boolean(state.demoMode || prof.demo_mode);
+            const presetInfo = DEMO_PRESETS.find(p => p.id === (prof.preset || state.demoPreset));
+
+            stage.innerHTML = `
+              <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
+                <div>
+                  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <span class="mono text-[10px] tracking-[0.3em] text-white/45">STEP 01 // LISTENING ARCHIVE</span>
+                    <span class="mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border ${isDemo ? 'border-violet-400/40 bg-violet-500/15 text-violet-200' : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'}">
+                      ${isDemo ? 'DEMO MODE · SAMPLE LISTENING HISTORY' : 'SPOTIFY LIVE · CONNECTED'}
+                    </span>
+                  </div>
+                  <h3 class="display text-3xl md:text-4xl font-light leading-[1.08]">
+                    ${isDemo ? esc(presetInfo ? presetInfo.label : 'Demo Listening Profile') : 'Spotify Archive Synced.'}
+                  </h3>
+                  <p class="mt-2 text-xs md:text-sm text-white/55 max-w-xl leading-relaxed">
+                    ${isDemo
+                      ? 'Using a curated sample listening profile to seed your genome calibration. This is simulated sample data — not a live Spotify account.'
+                      : 'Your top artists, genres, and recent tracks are loaded into the calibration context.'}
+                  </p>
+
+                  <div class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3">
+                      <div class="mono text-[9px] tracking-[0.25em] text-white/45">TOP ARTISTS</div>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${artists.length > 0
+                          ? artists.slice(0, 8).map(a => `<span class="px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/10 text-xs text-white/85">${esc(typeof a === 'string' ? a : (a.name || ''))}</span>`).join('')
+                          : '<span class="text-xs text-white/40">Artists loaded into calibration context</span>'}
+                      </div>
+                      <div class="mono text-[9px] tracking-[0.25em] text-white/45 pt-2">TOP GENRES</div>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${genres.length > 0
+                          ? genres.slice(0, 8).map(g => `<span class="px-2 py-0.5 rounded bg-indigo/15 border border-indigo/30 text-[10px] mono text-indigo-200">${esc(g)}</span>`).join('')
+                          : '<span class="text-xs text-white/40">Multi-genre profile</span>'}
+                      </div>
+                    </div>
+
+                    <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2.5">
+                      <div class="mono text-[9px] tracking-[0.25em] text-white/45">SAMPLE TRACKS</div>
+                      <ul class="space-y-2 max-h-40 overflow-y-auto pr-1">
+                        ${tracks.length > 0
+                          ? tracks.slice(0, 6).map((t, idx) => `
+                            <li class="flex items-center justify-between gap-2 text-xs border-b border-white/5 pb-1.5 last:border-0">
+                              <span class="truncate text-white/85"><span class="mono text-[10px] text-white/35 mr-1.5">${idx + 1}.</span>${esc(t.name || t.track_name || t.title || 'Track')}</span>
+                              <span class="truncate text-white/45 text-[11px] max-w-[120px]">${esc(t.artist || t.artist_name || '')}</span>
+                            </li>`).join('')
+                          : '<li class="text-xs text-white/40">Ready for calibration</li>'}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <button id="btn-spotify-disconnect" type="button" class="inline-flex items-center gap-2 rounded-full border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-200 hover:bg-rose-500/20 transition">
+                    Disconnect ${isDemo ? 'Demo Profile' : 'Spotify'}
+                  </button>
+                  <button id="btn-spotify-continue" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-2.5 text-sm font-medium hover:bg-white/95 transition">
+                    <span class="label">Continue to Region →</span>
+                  </button>
+                </div>
+              </div>
+            `;
+
+            document.getElementById('btn-spotify-continue').addEventListener('click', () => {
+              state.step = 'region';
+              renderStep();
+            });
+            document.getElementById('btn-spotify-disconnect').addEventListener('click', async () => {
+              const btn = document.getElementById('btn-spotify-disconnect');
+              if (btn) { btn.disabled = true; btn.textContent = 'Disconnecting…'; }
+              try {
+                const token = localStorage.getItem('sonic_session');
+                if (token) {
+                  await apiCall('POST', '/spotify/disconnect', { session_token: token });
+                }
+                state.spotifyConnected = false;
+                state.demoMode = false;
+                state.spotifyProfile = null;
+                if (window.sonicState) {
+                  window.sonicState.spotifyConnected = false;
+                  window.sonicState.demoMode = false;
+                }
+                if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+                showToast('Music source disconnected.');
+                renderStep();
+              } catch (e) {
+                showToast(e.message || 'Could not disconnect music source.');
+                if (btn) { btn.disabled = false; btn.textContent = 'Disconnect'; }
+              }
+            });
+            return;
+          }
+
+          const oauthKnown = state.oauthConfigured !== null;
+          const oauthReady = state.oauthConfigured === true;
+
           stage.innerHTML = `
-            <div class="flex flex-col justify-between h-full min-h-[400px]">
+            <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3">STEP 01 // SYNC ARCHIVE</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Bring in Spotify.</h3>
-                <p class="mt-4 text-white/55 max-w-lg leading-relaxed">
-                  Connect your Spotify account to use your listening taste as a soft signal for our genome engine. We only read top tracks and genres; your data never leaves your device.
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Choose a Music Source.</h3>
+                <p class="mt-3 text-sm text-white/55 max-w-xl leading-relaxed">
+                  Seed your calibration with your live Spotify history, explore a clearly labeled demo listening profile, or calibrate purely from audio clips &amp; questions.
                 </p>
               </div>
-              <div class="mt-8 flex flex-col sm:flex-row gap-4 items-center">
-                <button id="btn-spotify-connect" class="w-full sm:w-auto magnetic inline-flex items-center justify-center gap-3 rounded-full pl-6 pr-8 py-3 bg-[#1DB954] text-white text-sm font-medium hover:bg-[#1ed760] transition">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
+
+              <!-- Path 1: Live Spotify OAuth -->
+              <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <div class="mono text-[9px] tracking-[0.25em] text-white/45">PATH 01 · LIVE SPOTIFY OAUTH</div>
+                  <div id="spotify-step-cap-msg" class="text-xs text-white/60 mt-1">
+                    ${!oauthKnown ? 'Checking server Spotify OAuth configuration…' : (oauthReady ? 'Connect your live Spotify account to import top tracks &amp; genres.' : 'Live Spotify OAuth unavailable (no server keys)')}
+                  </div>
+                </div>
+                <button id="btn-spotify-connect" type="button" ${oauthKnown && !oauthReady ? 'disabled' : ''} class="shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition ${oauthKnown && !oauthReady ? 'border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60' : 'bg-[#1DB954] text-ink hover:bg-[#1ed760]'}">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
                   <span class="label">Connect Spotify</span>
                 </button>
-                <button id="btn-spotify-bypass" class="w-full sm:w-auto magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-6 py-3 text-sm hover:bg-white/[0.08] transition">
-                  <span class="label">Continue without Spotify</span>
+              </div>
+
+              <!-- Path 2: Explicit Demo Mode -->
+              <div class="rounded-2xl border border-violet-400/25 bg-violet-500/[0.06] p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="mono text-[9px] tracking-[0.25em] text-violet-200">PATH 02 · DEMO MODE · SAMPLE LISTENING HISTORY</span>
+                  <span class="mono text-[9px] tracking-[0.15em] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-200">SIMULATED DATA</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="demo-preset-grid">
+                  ${DEMO_PRESETS.map(p => {
+                    const active = state.demoPreset === p.id;
+                    return `
+                      <button type="button" class="demo-preset-btn text-left p-2.5 rounded-xl border transition ${active ? 'border-violet-300 bg-violet-500/20 text-white' : 'border-white/10 bg-white/[0.02] text-white/65 hover:border-white/25'}" data-preset="${p.id}">
+                        <div class="text-xs font-medium leading-tight">${esc(p.label)}</div>
+                        <div class="text-[10px] text-white/45 mt-1 leading-snug">${esc(p.desc)}</div>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+                <div class="flex justify-end">
+                  <button id="btn-demo-connect" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-violet-500 text-white px-5 py-2 text-xs font-medium hover:bg-violet-400 transition">
+                    <span>Try Demo Listening Profile</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Path 3: Continue without music profile -->
+              <div class="flex items-center justify-between pt-2 border-t border-white/10">
+                <span class="mono text-[9px] tracking-[0.2em] text-white/40">PATH 03 · AUDIO CLIPS &amp; INTERVIEW ONLY</span>
+                <button id="btn-spotify-bypass" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 py-2.5 text-xs hover:bg-white/[0.08] transition">
+                  <span class="label">Continue without Music Profile</span>
                 </button>
               </div>
             </div>
           `;
+
+          // Refresh capabilities asynchronously and update UI without jarring flicker
+          fetchSpotifyCapabilities().then((caps) => {
+            const btn = document.getElementById('btn-spotify-connect');
+            const msg = document.getElementById('spotify-step-cap-msg');
+            if (!btn || !msg) return;
+            const ready = Boolean(caps && caps.oauth_configured);
+            if (ready) {
+              btn.disabled = false;
+              btn.className = 'shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition bg-[#1DB954] text-ink hover:bg-[#1ed760]';
+              msg.textContent = 'Connect your live Spotify account to import top tracks & genres.';
+            } else {
+              btn.disabled = true;
+              btn.className = 'shrink-0 inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60';
+              msg.textContent = 'Live Spotify OAuth unavailable (no server keys)';
+            }
+          });
+
           document.getElementById('btn-spotify-connect').addEventListener('click', async () => {
+            if (!state.oauthConfigured) {
+              showToast('Live Spotify OAuth unavailable (no server keys). Try Demo Mode instead.');
+              return;
+            }
             const btn = document.getElementById('btn-spotify-connect');
             if (btn) btn.disabled = true;
             try {
-              const token = localStorage.getItem('sonic_session') || '';
+              const token = (await ensureSessionToken()) || '';
               const returnTo = window.location.href.split('?')[0];
               const tokenParam = token ? `session_token=${encodeURIComponent(token)}&` : '';
               window.location.href = `${API_URL}/auth/login?${tokenParam}return_to=${encodeURIComponent(returnTo)}`;
@@ -1915,6 +2202,51 @@ You."></h2>
               showToast('Could not start Spotify connection.');
             }
           });
+
+          document.querySelectorAll('.demo-preset-btn').forEach(pBtn => {
+            pBtn.addEventListener('click', () => {
+              state.demoPreset = pBtn.dataset.preset;
+              document.querySelectorAll('.demo-preset-btn').forEach(x => {
+                const isAct = x.dataset.preset === state.demoPreset;
+                x.classList.toggle('border-violet-300', isAct);
+                x.classList.toggle('bg-violet-500/20', isAct);
+                x.classList.toggle('text-white', isAct);
+                x.classList.toggle('border-white/10', !isAct);
+                x.classList.toggle('bg-white/[0.02]', !isAct);
+                x.classList.toggle('text-white/65', !isAct);
+              });
+            });
+          });
+
+          document.getElementById('btn-demo-connect').addEventListener('click', async () => {
+            const btn = document.getElementById('btn-demo-connect');
+            const orig = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<span>Loading Demo Profile…</span>';
+            try {
+              const token = await ensureSessionToken();
+              const res = await apiCall('POST', '/spotify/demo/connect', {
+                session_token: token,
+                preset: state.demoPreset || 'nocturnal_ambient',
+              });
+              state.spotifyConnected = true;
+              state.demoMode = true;
+              state.spotifyProfile = res;
+              if (window.sonicState) {
+                window.sonicState.spotifyConnected = true;
+                window.sonicState.demoMode = true;
+                window.sonicState.demoPreset = state.demoPreset;
+              }
+              if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+              showToast('Demo listening profile connected (simulated data).');
+              renderStep();
+            } catch (e) {
+              showToast(e.message || 'Could not connect demo profile.');
+              btn.disabled = false;
+              btn.innerHTML = orig;
+            }
+          });
+
           document.getElementById('btn-spotify-bypass').addEventListener('click', () => {
             state.step = 'region';
             renderStep();
@@ -2799,10 +3131,10 @@ screenshot."></h2>
         </p>
 
         <div class="reveal mt-10 grid grid-cols-2 gap-3 max-w-md">
-          <button class="magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink py-2.5 text-sm">
+          <button id="btn-card-download" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink py-2.5 text-sm">
             <span class="label">Download .PNG</span>
           </button>
-          <button class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] py-2.5 text-sm hover:bg-white/[0.08]">
+          <button id="btn-card-share" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] py-2.5 text-sm hover:bg-white/[0.08]">
             <span class="label">Share to feed</span>
           </button>
         </div>
@@ -2939,7 +3271,7 @@ as you."></h2>
       </div>
 
       <!-- Genre filter chips -->
-      <div class="reveal flex flex-wrap items-center gap-2 mb-8">
+      <div class="reveal flex flex-wrap items-center gap-2 mb-4">
         <button data-chip="all" class="rec-chip active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">All</button>
         <button data-chip="ambient" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Ambient</button>
         <button data-chip="indie" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Indie</button>
@@ -2947,7 +3279,33 @@ as you."></h2>
         <button data-chip="r&b" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">R&B</button>
         <button data-chip="world" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">World</button>
         <button data-chip="cinematic" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Cinematic</button>
-        <span class="ml-auto mono text-[10px] tracking-[0.3em] text-white/45">12 TRACKS · 47 MIN</span>
+        <span class="ml-auto mono text-[10px] tracking-[0.3em] text-white/45">AWAITING CALIBRATION</span>
+      </div>
+
+      <!-- Inline Mood & Intent Controls Bar -->
+      <div id="rec-controls-bar" class="reveal flex flex-wrap items-center gap-3 mb-8 rounded-2xl border border-white/10 bg-white/[0.02] px-4 py-3">
+        <div class="flex items-center gap-2">
+          <label for="rec-intent" class="mono text-[10px] tracking-[0.2em] text-white/45 uppercase">Intent</label>
+          <select id="rec-intent" class="rounded-full border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet">
+            <option value="discovery">Discovery</option>
+            <option value="balanced">Balanced</option>
+            <option value="familiarity">Familiarity</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <label for="rec-mood" class="mono text-[10px] tracking-[0.2em] text-white/45 uppercase">Mood</label>
+          <select id="rec-mood" class="rounded-full border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet">
+            <option value="">Any</option>
+            <option value="calm">Calm</option>
+            <option value="energetic">Energetic</option>
+            <option value="melancholic">Melancholic</option>
+            <option value="uplifting">Uplifting</option>
+          </select>
+        </div>
+        <button id="rec-refresh-btn" type="button" class="ml-auto inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-4 py-1.5 text-xs text-white/85 hover:bg-white/[0.12] transition">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+          <span>Refresh</span>
+        </button>
       </div>
 
       <!-- Recommendation grid -->
@@ -2978,9 +3336,9 @@ as you."></h2>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
                 Spotify
               </button>
-              <button id="btn-pl-apple" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.486 2 2 6.486 2 12s4.486 10 10 10 10-4.486 10-10S17.514 2 12 2zm3.5 13.5c-.83.83-2.17.83-3 0l-1-1c-.39-.39-1.02-.39-1.41 0l-1 1c-.83.83-2.17.83-3 0s-.83-2.17 0-3l1-1c.39-.39.39-1.02 0-1.41l-1-1c-.83-.83-.83-2.17 0-3s2.17-.83 3 0l1 1c.39.39 1.02.39 1.41 0l1-1c.83-.83 2.17-.83 3 0s.83 2.17 0 3l-1 1c-.39.39-.39 1.02 0 1.41l1 1c.83.83.83 2.17 0 3z"/></svg>
-                Apple Music
+              <button id="btn-pl-save" type="button" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                Save to Profile
               </button>
               <button id="btn-pl-m3u" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17H5a2 2 0 0 0-2 2v2h18v-2a2 2 0 0 0-2-2h-4"/><path d="M12 2v15M8 6l4-4 4 4"/></svg>
@@ -3012,6 +3370,15 @@ as you."></h2>
 
               <!-- mini track list -->
               <ol id="pl-tracks" class="mt-5 space-y-2"></ol>
+
+              <!-- saved playlists -->
+              <div id="saved-playlists-wrap" class="mt-6 pt-4 border-t border-white/10 hidden">
+                <div class="flex items-center justify-between mb-2.5">
+                  <span class="mono text-[9px] tracking-[0.3em] text-white/45">SAVED PLAYLISTS</span>
+                  <span id="saved-playlists-count" class="mono text-[9px] tracking-[0.2em] text-white/35"></span>
+                </div>
+                <div id="saved-playlists-list" class="space-y-2 max-h-48 overflow-y-auto pr-1"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -3022,102 +3389,6 @@ as you."></h2>
 
   <script>
     (function(){
-      // Tag colors per genre
-      const palette = {
-        ambient: ['#0EA5E9','#1E293B'],
-        indie:   ['#F472B6','#4C0519'],
-        electronic: ['#8B5CF6','#1E1B4B'],
-        'r&b':   ['#EC4899','#3B0764'],
-        world:   ['#10B981','#064E3B'],
-        cinematic: ['#FACC15','#7C2D12'],
-      };
-      const tracks = [
-        { t:'Glacial Letter',        a:'Aeon Reverie',         g:'ambient',    bpm:62,  len:'4:32', match:97 },
-        { t:'Polaroid (Reframed)',   a:'Imogen Heap',          g:'indie',      bpm:88,  len:'3:48', match:96 },
-        { t:'Neon Catechism',        a:'M83 × Sevdaliza',      g:'electronic', bpm:118, len:'5:11', match:94 },
-        { t:'Velvet Hours',          a:'Sade Sun',             g:'r&b',        bpm:70,  len:'4:02', match:93 },
-        { t:'Highlife For Solitude', a:'Bombino & Tycho',      g:'world',      bpm:96,  len:'3:55', match:92 },
-        { t:'Cathedral of Streetlight', a:'Nils Frahm',        g:'cinematic',  bpm:68,  len:'5:40', match:91 },
-        { t:'Cartography I',         a:'Hiatus Kaiyote',       g:'world',      bpm:104, len:'4:18', match:90 },
-        { t:'Soft Riot',             a:'Phoebe Bridgers',      g:'indie',      bpm:82,  len:'3:36', match:89 },
-        { t:'Hour Of The Wolf',      a:'FKA twigs',            g:'r&b',        bpm:74,  len:'4:08', match:88 },
-        { t:'Bassline Embassy',      a:'Khruangbin',           g:'world',      bpm:92,  len:'4:24', match:87 },
-        { t:'Northern Window',       a:'Sigur Rós',            g:'cinematic',  bpm:60,  len:'6:02', match:86 },
-        { t:'Architecture of Joy',   a:'Caribou',              g:'electronic', bpm:122, len:'4:55', match:85 },
-      ];
-
-      const grid = document.getElementById('rec-grid');
-      function renderGrid(filter='all') {
-        const list = filter==='all' ? tracks : tracks.filter(t => t.g === filter);
-        grid.innerHTML = list.map((t,i) => {
-          const [c1,c2] = palette[t.g];
-          return `
-          <article class="reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms">
-            <div class="aspect-square relative overflow-hidden">
-              <div class="absolute inset-0 transition-transform duration-700 group-hover:scale-105" style="background:radial-gradient(120% 90% at 25% 20%, ${c1}, ${c2} 65%, #06060A 100%);"></div>
-              <div class="absolute inset-0 scanlines opacity-30 mix-blend-overlay"></div>
-              <!-- mini waveform glyph -->
-              <svg class="absolute bottom-3 left-3 right-3 w-[calc(100%-1.5rem)] h-10 opacity-80" viewBox="0 0 200 40" preserveAspectRatio="none">
-                ${Array.from({length:40}).map((_,k)=>{
-                  const hh = 6 + Math.abs(Math.sin(k*0.4 + i))*22 + Math.random()*6;
-                  return `<rect x="${k*5}" y="${(40-hh)/2}" width="2.4" height="${hh}" rx="1.2" fill="rgba(255,255,255,0.85)"/>`;
-                }).join('')}
-              </svg>
-              <!-- match badge -->
-              <div class="absolute top-3 left-3 rounded-full bg-black/40 backdrop-blur border border-white/15 px-2.5 py-1 mono text-[10px] tracking-[0.25em] text-white/90">${t.match}% MATCH</div>
-              <!-- play -->
-              <button class="absolute top-3 right-3 w-9 h-9 rounded-full bg-white text-ink flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              </button>
-            </div>
-            <div class="p-4">
-              <div class="flex items-baseline justify-between gap-3">
-                <h4 class="serif text-lg truncate">${t.t}</h4>
-                <span class="mono text-[10px] tracking-[0.25em] text-white/45 shrink-0">${t.len}</span>
-              </div>
-              <div class="text-sm text-white/55 truncate">${t.a}</div>
-              <div class="mt-3 flex items-center justify-between mono text-[10px] tracking-[0.25em] text-white/45">
-                <span>${t.g.toUpperCase()}</span>
-                <span>${t.bpm} BPM</span>
-              </div>
-            </div>
-          </article>`;
-        }).join('');
-        if (typeof observeReveals === 'function') observeReveals();
-      }
-      renderGrid();
-
-      // chips
-      document.querySelectorAll('.rec-chip').forEach(c => {
-        c.addEventListener('click', () => {
-          document.querySelectorAll('.rec-chip').forEach(x => {
-            x.classList.remove('active','bg-white','text-ink');
-            x.classList.add('bg-white/[0.03]','text-white/75');
-          });
-          c.classList.add('active','bg-white','text-ink');
-          c.classList.remove('bg-white/[0.03]','text-white/75');
-          renderGrid(c.dataset.chip);
-        });
-      });
-
-      // Playlist generator
-      const titles = [
-        'Midnight Cartographer · Vol. I',
-        'A Room Built For Storms',
-        'Letters You Never Sent',
-        'The Drift Between Songs',
-        'Soft Architecture',
-        'Wordless Confessions',
-        'A Quiet Catastrophe'
-      ];
-      const btn = document.getElementById('gen-playlist');
-      const title = document.getElementById('pl-title');
-      const meta = document.getElementById('pl-meta');
-      const bar = document.getElementById('pl-prog-bar');
-      const status = document.getElementById('pl-status');
-      const list = document.getElementById('pl-tracks');
-      let generating = false;
-
       if (!window.playlistAudio) {
         window.playlistAudio = new Audio();
       }
@@ -3135,51 +3406,12 @@ as you."></h2>
         }).catch(err => console.warn("Audio play blocked", err));
       };
 
-      function renderTrackList(items) {
-        const esc = window.escapeHtml || (s => String(s ?? ''));
-        list.innerHTML = items.map((t,i)=>{
-          const safePreview = (t.preview && /^https?:\/\//i.test(t.preview)) ? esc(t.preview) : '';
-          return `
-          <li class="flex items-center gap-3 text-sm">
-            <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-            ${safePreview ? `<button data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition">▶</button>` : ''}
-            <span class="truncate flex-1">${esc(t.t)} <span class="text-white/45">— ${esc(t.a)}</span></span>
-            <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.len)}</span>
-          </li>
-        `;}).join('');
-        list.querySelectorAll('.pl-play-btn').forEach(playEl => {
-          playEl.addEventListener('click', () => {
-            window.playPlaylistPreview(playEl.dataset.preview, playEl);
-          });
-        });
-      }
-
-      // react to quiz reading
-      window.addEventListener('sonic:reading', async (e) => {
+      const title = document.getElementById('pl-title');
+      const meta = document.getElementById('pl-meta');
+      window.addEventListener('sonic:reading', (e) => {
         const r = e.detail;
-        meta.textContent = `12 TRACKS · TUNED TO ${r.primary.replace('The ','').toUpperCase()}`;
-        title.textContent = `${r.primary.replace('The ','').toUpperCase()} · Playlist`;
-        
-        if (!window.sonicState || !window.sonicState.user_id) return;
-        try {
-          const tokenParam = window.sonicState.session_token ? `?session_token=${encodeURIComponent(window.sonicState.session_token)}` : '';
-          const result = await api('GET', `/recommendations/${encodeURIComponent(window.sonicState.user_id)}${tokenParam}`);
-          if (result.tracks && result.tracks.length > 0) {
-             const items = result.tracks.map(t => ({
-               t: t.title || t.name || t.track_name,
-               a: t.artist || t.artist_name,
-               len: t.duration_ms ? `${Math.floor(t.duration_ms/60000)}:${String(Math.floor((t.duration_ms%60000)/1000)).padStart(2,'0')}` : '3:00',
-               preview: t.preview_url,
-               id: t.id,
-               spotify_url: t.spotify_url,
-               spotify_uri: t.spotify_uri
-             }));
-             window.sonicState.playlistTracks = items;
-             renderTrackList(items);
-          }
-        } catch (err) {
-          console.warn('[SonicDNA] Failed to fetch recommendations', err);
-        }
+        if (meta && r?.primary) meta.textContent = `12 TRACKS · TUNED TO ${r.primary.replace('The ','').toUpperCase()}`;
+        if (title && r?.primary) title.textContent = `${r.primary.replace('The ','').toUpperCase()} · Playlist`;
       });
     })();
   </script>
@@ -4956,10 +5188,6 @@ listen with you."></h2>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77z"/></svg>
               <span class="label">Post to X</span>
             </button>
-            <button data-share="instagram" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line></svg>
-              <span class="label">Instagram</span>
-            </button>
             <button data-share="copy" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="label" id="copy-label">Copy link</span>
@@ -6070,26 +6298,139 @@ in the songs."></h2>
   /* ── 2. SESSION STATE ─────────────────────────────────────────────────── */
   window.sonicState = {
     session_token: null,
+    user_id: null,
     display_name: null,
     profile_code: null,
     is_anonymous: true,
+    has_password: false,
+    spotifyConnected: false,
+    demoMode: false,
+    demoPreset: 'nocturnal_ambient',
     cluster_id: 3,
     result: null,
     snapshot_saved: false,
     recommendations: [],
+    dislikedTracks: [],
+    playlistTracks: [],
+    playlistName: null,
+    savedPlaylists: [],
     timeline: [],
     share_code: null,
   };
+
+  function updateHeaderAccountUI() {
+    const nameEl = document.getElementById('header-user-name');
+    const authLink = document.getElementById('header-auth-link');
+    const signoutBtn = document.getElementById('btn-signout');
+    const musicDot = document.getElementById('header-music-dot');
+    const musicLabel = document.getElementById('header-music-label');
+
+    const isRegistered = Boolean(sonicState.session_token && (!sonicState.is_anonymous || sonicState.has_password));
+    const displayLabel = isRegistered
+      ? (sonicState.display_name || 'Account')
+      : (sonicState.display_name && !/^guest\b/i.test(sonicState.display_name) ? sonicState.display_name : 'Guest');
+
+    if (nameEl) nameEl.textContent = displayLabel;
+    if (authLink) {
+      authLink.textContent = isRegistered ? 'Account' : 'Sign In';
+      authLink.href = isRegistered ? 'login.html?mode=signin' : 'login.html';
+    }
+
+    const isConnected = Boolean(sonicState.spotifyConnected || window.journeyState?.spotifyConnected);
+    const isDemo = Boolean(sonicState.demoMode || window.journeyState?.demoMode);
+
+    if (signoutBtn) {
+      const showSignout = Boolean(sonicState.session_token && (isRegistered || isConnected || sonicState.result));
+      signoutBtn.classList.toggle('hidden', !showSignout);
+    }
+
+    if (musicDot && musicLabel) {
+      if (isConnected && !isDemo) {
+        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34D399]';
+        musicLabel.textContent = 'Spotify Live';
+      } else if (isConnected && isDemo) {
+        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_#A78BFA]';
+        musicLabel.textContent = 'Demo Mode';
+      } else {
+        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-white/35';
+        musicLabel.textContent = 'No Music Link';
+      }
+    }
+  }
+  window.updateHeaderAccountUI = updateHeaderAccountUI;
+
+  function signOutUser() {
+    localStorage.removeItem('sonic_session');
+    Object.assign(sonicState, {
+      session_token: null,
+      user_id: null,
+      display_name: null,
+      profile_code: null,
+      is_anonymous: true,
+      has_password: false,
+      spotifyConnected: false,
+      demoMode: false,
+      demoPreset: 'nocturnal_ambient',
+      cluster_id: 3,
+      result: null,
+      snapshot_saved: false,
+      recommendations: [],
+      dislikedTracks: [],
+      playlistTracks: [],
+      playlistName: null,
+      savedPlaylists: [],
+      timeline: [],
+      share_code: null,
+    });
+    window.__sonicReading = null;
+    if (window.journeyState) {
+      Object.assign(window.journeyState, {
+        step: 'spotify',
+        spotifyConnected: false,
+        demoMode: false,
+        spotifyProfile: null,
+        clips: [],
+        currentClipIndex: 0,
+        clipRatings: [],
+        quizAnswers: [],
+        askedQuestions: [],
+        coveredDimensions: [],
+        activeQuestion: null,
+      });
+      if (typeof window.journeyState.render === 'function') window.journeyState.render();
+    }
+    const badge = document.querySelector('#scene-3 .serif.text-3xl.md\\:text-4xl');
+    if (badge) badge.textContent = '0001';
+    const plTracks = document.getElementById('pl-tracks');
+    if (plTracks) plTracks.innerHTML = '';
+    const plTitle = document.getElementById('pl-title');
+    if (plTitle) plTitle.textContent = 'Untitled — press generate';
+    const plMeta = document.getElementById('pl-meta');
+    if (plMeta) plMeta.textContent = '12 TRACKS · 47 MIN';
+    const plStatus = document.getElementById('pl-status');
+    if (plStatus) plStatus.textContent = 'READY · PRESS GENERATE';
+    const savedWrap = document.getElementById('saved-playlists-wrap');
+    if (savedWrap) savedWrap.classList.add('hidden');
+    const savedList = document.getElementById('saved-playlists-list');
+    if (savedList) savedList.innerHTML = '';
+    renderRecommendationsEmpty('notReady');
+    updateHeaderAccountUI();
+    showToast('Signed out. Session cleared.');
+  }
 
   function saveSession(data) {
     if (data.session_token) {
       localStorage.setItem('sonic_session', data.session_token);
       sonicState.session_token = data.session_token;
     }
+    if (data.user_id) sonicState.user_id = data.user_id;
     if (data.display_name) sonicState.display_name = data.display_name;
     if (data.profile_code) sonicState.profile_code = data.profile_code;
-    sonicState.is_anonymous = data.is_anonymous !== false;
+    if (data.has_password !== undefined) sonicState.has_password = Boolean(data.has_password);
+    if (data.spotify_connected !== undefined) sonicState.spotifyConnected = Boolean(data.spotify_connected);
+    sonicState.is_anonymous = data.is_anonymous !== false && !sonicState.has_password;
     updateProfileBadge();
+    updateHeaderAccountUI();
   }
 
   function updateProfileBadge() {
@@ -6131,27 +6472,40 @@ in the songs."></h2>
   }
 
   async function boot() {
-    // 1. Capture session_token if returning from OAuth redirect
+    let wantDemoMode = false;
+    // 1. Capture session_token / demo flag if returning from OAuth or login
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlToken = urlParams.get('session_token');
-      const isGuest = urlParams.get('guest');
-      const storedToken = localStorage.getItem('sonic_session');
-      // If no token exists, continue as guest by creating a session in boot() below
+      wantDemoMode = urlParams.get('demo') === 'true';
       const spotifyStatus = urlParams.get('spotify');
       if (urlToken) {
         localStorage.setItem('sonic_session', urlToken);
-        window.history.replaceState({}, document.title, window.location.pathname);
-        if (spotifyStatus === 'connected') {
-           showScene('quiz');
-           if (window.journeyState) {
-             window.journeyState.step = 'region';
-             if (typeof window.journeyState.render === 'function') window.journeyState.render();
-           }
+      }
+      if (urlToken || wantDemoMode || urlParams.has('guest')) {
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('session_token');
+        cleanParams.delete('demo');
+        cleanParams.delete('guest');
+        const nextUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
+        window.history.replaceState({}, document.title, nextUrl);
+      }
+      if (urlToken && spotifyStatus === 'connected') {
+        showScene('quiz');
+        if (window.journeyState) {
+          window.journeyState.spotifyConnected = true;
+          window.journeyState.demoMode = false;
+          window.journeyState.step = 'spotify';
+          if (typeof window.journeyState.render === 'function') window.journeyState.render();
         }
       }
     } catch (urlErr) {
       console.warn('[SonicDNA] Failed to parse URL session token:', urlErr);
+    }
+
+    // Initial honest empty state on #rec-grid until recommendations arrive
+    if (sonicState.recommendations.length === 0) {
+      renderRecommendationsEmpty('notReady');
     }
 
     const stored = localStorage.getItem('sonic_session');
@@ -6163,8 +6517,10 @@ in the songs."></h2>
           saveSession({ ...me, session_token: stored });
           sonicState.session_token = stored;
           sonicState.user_id = me.user_id;
-          // Load timeline in background
+          // Load timeline & saved playlists in background
           loadTimeline(); // also triggers loadDriftTimeline() internally
+          loadSavedPlaylists();
+          if (typeof window.checkSpotifyStatus === 'function') window.checkSpotifyStatus();
           // Update location
           updateUserLocation(me.user_id);
         } catch {
@@ -6175,9 +6531,33 @@ in the songs."></h2>
       } else {
         await createFreshSession();
       }
+
+      if (wantDemoMode && sonicState.session_token) {
+        try {
+          const demoRes = await api('POST', '/spotify/demo/connect', {
+            session_token: sonicState.session_token,
+            preset: 'nocturnal_ambient',
+          });
+          sonicState.spotifyConnected = true;
+          sonicState.demoMode = true;
+          if (window.journeyState) {
+            window.journeyState.spotifyConnected = true;
+            window.journeyState.demoMode = true;
+            window.journeyState.spotifyProfile = demoRes;
+            window.journeyState.step = 'spotify';
+            if (typeof window.journeyState.render === 'function') window.journeyState.render();
+          }
+          updateHeaderAccountUI();
+          showToast('Demo listening profile active (simulated data).');
+          document.getElementById('scene-quiz')?.scrollIntoView({ behavior: 'smooth' });
+        } catch (demoErr) {
+          console.warn('[SonicDNA] Demo connect failed:', demoErr.message);
+        }
+      }
     } catch (e) {
       console.warn('[SonicDNA] Boot failed (backend offline?)', e.message);
     }
+    updateHeaderAccountUI();
     // Hydrate the live ticker from global stats
     fetchGlobalStats();
   }
@@ -6688,31 +7068,60 @@ in the songs."></h2>
       </div>`;
   }
 
-  async function fetchRecommendations(clusterId) {
+  function getTrackKey(t) {
+    if (!t) return '';
+    if (t.spotify_uri) return String(t.spotify_uri);
+    if (t.id) return String(t.id);
+    const name = (t.track_name || t.name || t.t || '').trim().toLowerCase();
+    const artist = (t.artist_name || t.artist || t.a || '').trim().toLowerCase();
+    return `${name}::${artist}`;
+  }
+
+  async function fetchRecommendations(clusterId, opts = {}) {
+    if (!sonicState.session_token) {
+      renderRecommendationsEmpty('notReady');
+      return;
+    }
+    const intentEl = document.getElementById('rec-intent');
+    const moodEl = document.getElementById('rec-mood');
+    const intent = (opts.intent !== undefined ? opts.intent : (intentEl?.value || 'discovery'));
+    const mood = (opts.mood !== undefined ? opts.mood : (moodEl?.value || '')) || null;
+    const discoveryMap = { discovery: 0.75, balanced: 0.5, familiarity: 0.25 };
+    const discoveryRatio = discoveryMap[intent] ?? 0.7;
+    const disliked = Array.isArray(sonicState.dislikedTracks) ? sonicState.dislikedTracks : [];
+    const useCache = opts.useCache !== undefined ? opts.useCache : (disliked.length === 0 && !mood && intent === 'discovery');
+
     try {
       const payload = {
         session_token: sonicState.session_token,
         user_id: sonicState.user_id || "anonymous",
-        mood: null,
-        intent: "discovery",
-        discovery_ratio: 0.7,
+        mood,
+        intent,
+        discovery_ratio: discoveryRatio,
         exploration_ratio: 0.1,
-        use_cache: true
+        region: window.journeyState?.selectedRegion || sonicState.region || 'global_english',
+        disliked_tracks: disliked,
+        use_cache: useCache
       };
       const data = await api('POST', '/recommendations/generate', payload);
-      
+
       // Update narrative text in the Songs section intro
       const narrativeEl = document.getElementById('rec-narrative');
       if (narrativeEl && data.narrative) {
         narrativeEl.textContent = data.narrative;
       }
 
-      if (data.tracks && data.tracks.length > 0) {
-        sonicState.recommendations = data.tracks;
-        renderRecommendations(data.tracks);
+      const dislikedSet = new Set(disliked);
+      const rawTracks = Array.isArray(data.tracks) ? data.tracks : [];
+      const filteredTracks = rawTracks.filter(t => !dislikedSet.has(getTrackKey(t)));
+
+      if (filteredTracks.length > 0) {
+        sonicState.recommendations = filteredTracks;
+        renderRecommendations(filteredTracks);
         // Update now playing widget with first track
-        updateNowPlaying(data.tracks[0]);
+        updateNowPlaying(filteredTracks[0]);
       } else {
+        sonicState.recommendations = [];
         renderRecommendationsEmpty('noResults');
       }
     } catch (e) {
@@ -6755,14 +7164,17 @@ in the songs."></h2>
       const gFamily = getTrackGenreFamily(t);
       const colors = palette[gFamily] || palette.ambient;
       const [c1, c2] = colors;
-      const matchScore = esc(t.match_score || t.match || (97 - i));
+      const rawScore = t.match_score ?? t.match;
+      const matchScore = esc(rawScore != null ? Math.round(rawScore) : (97 - i));
       const title = esc(t.track_name || t.name || t.t || 'Unknown');
       const artist = esc(t.artist_name || t.artist || t.a || 'Unknown Artist');
-      const bpm = esc(t.bpm || t.tempo ? Math.round(t.bpm || t.tempo) : '—');
+      const rawBpm = t.bpm ?? t.tempo ?? t.audio_features?.tempo;
+      const bpm = esc(rawBpm ? Math.round(rawBpm) : '—');
       const len = esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '—'));
       const genreLabel = esc(t.genre || t.g || gFamily);
       const reason = esc(t.reason || 'Aligned with your tastes');
       const albumImg = (t.album_image && /^https?:\/\//i.test(t.album_image)) ? esc(t.album_image) : '';
+      const hasPreview = Boolean(t.preview_url && /^https?:\/\//i.test(t.preview_url));
 
       return `
       <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms" title="${reason}" data-index="${i}">
@@ -6782,9 +7194,14 @@ in the songs."></h2>
             }).join('')}
           </svg>
           <div class="absolute top-3 left-3 rounded-full bg-black/40 backdrop-blur border border-white/15 px-2.5 py-1 mono text-[10px] tracking-[0.25em] text-white/90">${matchScore}% MATCH</div>
-          <button class="rec-play-btn absolute top-3 right-3 w-9 h-9 rounded-full bg-white text-ink flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          </button>
+          <div class="absolute top-3 right-3 flex items-center gap-1.5">
+            ${hasPreview ? `
+              <button type="button" class="rec-play-btn w-9 h-9 rounded-full bg-white text-ink flex items-center justify-center shadow-lg transition hover:scale-105" title="Play preview" aria-label="Play preview">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              </button>
+            ` : ''}
+            <button type="button" class="rec-dislike-btn w-8 h-8 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/75 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center text-xs transition" title="Not for me" aria-label="Not for me">✕</button>
+          </div>
         </div>
         <div class="p-4">
           <div class="flex items-baseline justify-between gap-3">
@@ -6792,6 +7209,7 @@ in the songs."></h2>
             <span class="mono text-[10px] tracking-[0.25em] text-white/45 shrink-0">${len}</span>
           </div>
           <div class="text-sm text-white/55 truncate">${artist}</div>
+          <p class="mt-2 text-[11px] text-white/45 line-clamp-2 leading-snug" title="${reason}">${reason}</p>
           <div class="mt-3 flex items-center justify-between mono text-[10px] tracking-[0.25em] text-white/45">
             <span>${genreLabel.toUpperCase()}</span>
             <span>${bpm} BPM</span>
@@ -6805,14 +7223,27 @@ in the songs."></h2>
       const idx = parseInt(card.dataset.index, 10);
       const track = tracks[idx];
       const playBtn = card.querySelector('.rec-play-btn');
-      
+      const dislikeBtn = card.querySelector('.rec-dislike-btn');
+
       if (playBtn) {
         playBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           toggleRecPreview(track, card);
         });
       }
-      
+
+      if (dislikeBtn) {
+        dislikeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const key = getTrackKey(track);
+          if (key && !sonicState.dislikedTracks.includes(key)) {
+            sonicState.dislikedTracks.push(key);
+          }
+          showToast('Removed track — refreshing recommendations…');
+          fetchRecommendations(sonicState.cluster_id, { useCache: false });
+        });
+      }
+
       card.addEventListener('click', () => {
         const url = track.spotify_url || track.spotify_uri || track.external_url;
         if (url) {
@@ -6821,7 +7252,7 @@ in the songs."></h2>
           showToast('No Spotify URL available for this track.');
         }
       });
-      
+
       // Update UI state if this is currently playing
       if (currentPlayingTrack && currentPlayingTrack.spotify_uri === track.spotify_uri) {
         updateRecPlayUI(card, !recAudio.paused);
@@ -6845,6 +7276,90 @@ in the songs."></h2>
     return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
   }
 
+  function renderPlaylistTracksList(tracks) {
+    const list = document.getElementById('pl-tracks');
+    if (!list) return;
+    list.innerHTML = tracks.slice(0, 12).map((t, i) => {
+      const safePreview = (t.preview_url && /^https?:\/\//i.test(t.preview_url)) ? esc(t.preview_url) : '';
+      return `
+        <li class="flex items-center gap-3 text-sm">
+          <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
+          ${safePreview ? `<button type="button" data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition">▶</button>` : ''}
+          <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
+          <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
+        </li>`;
+    }).join('');
+    list.querySelectorAll('.pl-play-btn').forEach(playEl => {
+      playEl.addEventListener('click', () => {
+        if (typeof window.playPlaylistPreview === 'function') {
+          window.playPlaylistPreview(playEl.dataset.preview, playEl);
+        }
+      });
+    });
+  }
+
+  async function loadSavedPlaylists() {
+    if (!sonicState.session_token) return;
+    const wrap = document.getElementById('saved-playlists-wrap');
+    const listEl = document.getElementById('saved-playlists-list');
+    const countEl = document.getElementById('saved-playlists-count');
+    if (!wrap || !listEl) return;
+
+    try {
+      const data = await api('GET', `/playlist/my?session_token=${encodeURIComponent(sonicState.session_token)}`);
+      const playlists = Array.isArray(data) ? data : (data.playlists || []);
+      sonicState.savedPlaylists = playlists;
+
+      if (playlists.length === 0) {
+        wrap.classList.add('hidden');
+        listEl.innerHTML = '';
+        return;
+      }
+
+      wrap.classList.remove('hidden');
+      if (countEl) countEl.textContent = `${playlists.length} SAVED`;
+
+      listEl.innerHTML = playlists.map((pl, idx) => {
+        const plName = esc(pl.playlist_name || pl.name || `SonicDNA Playlist #${idx + 1}`);
+        const plTracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+        const mins = pl.actual_minutes || pl.target_minutes || 30;
+        const dateStr = pl.created_at ? new Date(pl.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+        return `
+          <button type="button" data-pl-idx="${idx}" class="saved-pl-item w-full text-left flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.06] px-3 py-2 text-xs transition">
+            <div class="min-w-0">
+              <div class="text-white/90 truncate font-medium">${plName}</div>
+              <div class="mono text-[9px] text-white/40 mt-0.5">${plTracks.length} TRACKS · ${esc(mins)} MIN${dateStr ? ' · ' + esc(dateStr) : ''}</div>
+            </div>
+            <span class="mono text-[9px] tracking-[0.2em] text-violet-300 shrink-0">LOAD →</span>
+          </button>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.saved-pl-item').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pl = playlists[parseInt(btn.dataset.plIdx, 10)];
+          if (!pl) return;
+          const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+          sonicState.playlistTracks = tracks;
+          sonicState.playlistName = pl.playlist_name || pl.name || 'SonicDNA Playlist';
+          const title = document.getElementById('pl-title');
+          const meta = document.getElementById('pl-meta');
+          const status = document.getElementById('pl-status');
+          const bar = document.getElementById('pl-prog-bar');
+          if (title) title.textContent = sonicState.playlistName;
+          if (meta) meta.textContent = `${tracks.length} TRACKS · ${pl.actual_minutes || pl.target_minutes || 30} MIN`;
+          if (status) status.textContent = `LOADED FROM PROFILE · ${tracks.length} TRACKS`;
+          if (bar) bar.style.width = '100%';
+          renderPlaylistTracksList(tracks);
+          showToast(`Loaded "${sonicState.playlistName}"`);
+        });
+      });
+    } catch (e) {
+      // Gracefully ignore if user has no saved playlists or endpoint unavailable
+      console.warn('[SonicDNA] Saved playlists fetch skipped:', e.message);
+    }
+  }
+
   /* ── 11. PLAYLIST GENERATION → BACKEND ──────────────────────────────── */
   function wirePlaylistGenerator() {
     const btn = document.getElementById('gen-playlist');
@@ -6858,105 +7373,94 @@ in the songs."></h2>
 
     let generating = false;
 
+    async function runPlaylistGeneration(saveNotice = false) {
+      if (generating) return false;
+      if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
+        showToast('Complete the calibration first to generate a playlist.');
+        return false;
+      }
+
+      generating = true;
+      const cid = sonicState.cluster_id ?? 0;
+      const r = window.__sonicReading || {};
+
+      const names = ['Midnight Cartographer · Vol. I','A Room Built For Storms','Letters You Never Sent','The Drift Between Songs','Soft Architecture'];
+      const tName = names[Math.floor(Math.random()*names.length)];
+      if (title) title.textContent = r.primary ? `${r.primary.replace('The ','').toUpperCase()} · ${tName}` : tName;
+      if (status) status.textContent = 'GENERATING · CONNECTING TO GENOME ENGINE';
+      if (bar) bar.style.width = '0%';
+      if (list) list.innerHTML = '';
+
+      let p = 0;
+      const progTick = setInterval(() => {
+        p = Math.min(85, p + 3 + Math.random() * 5);
+        if (bar) bar.style.width = p + '%';
+        if (p < 35 && status) status.textContent = 'GENERATING · ANALYSING GENOME';
+        else if (p < 70 && status) status.textContent = 'GENERATING · SEQUENCING TRACKS';
+        else if (status) status.textContent = 'GENERATING · MIXING TRANSITIONS';
+      }, 120);
+
+      try {
+        const result = await api('POST', `/playlist/session/${encodeURIComponent(cid)}`, {
+          session_token: sonicState.session_token,
+          target_minutes: 30,
+        });
+
+        clearInterval(progTick);
+        if (bar) bar.style.width = '100%';
+
+        const tracks = (result.tracks && result.tracks.length > 0)
+          ? result.tracks
+          : (sonicState.playlistTracks || window.__sonicReading?.tracks || []);
+        sonicState.playlistTracks = tracks;
+        sonicState.playlistName = result.playlist_name || tName;
+
+        const safePlaylistUrl = (result.playlist_url && /^https?:\/\//i.test(result.playlist_url)) ? esc(result.playlist_url) : '';
+        if (status) {
+          if (safePlaylistUrl) {
+            status.innerHTML = `READY · ${tracks.length} TRACKS · ${esc(result.actual_minutes || 30)} MIN · <a href="${safePlaylistUrl}" target="_blank" rel="noopener noreferrer" class="underline text-emerald-300">OPEN ON SPOTIFY</a>`;
+          } else {
+            status.textContent = `READY · ${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN · SAVED TO YOUR PROFILE`;
+          }
+        }
+        if (title) title.textContent = result.playlist_name || tName;
+        if (meta) meta.textContent = `${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN`;
+
+        renderPlaylistTracksList(tracks);
+
+        if (tracks.length > 0 && sonicState.recommendations.length === 0) {
+          renderRecommendations(tracks);
+        }
+        loadSavedPlaylists();
+        if (saveNotice) showToast('Playlist saved to your SonicDNA profile!');
+        return true;
+      } catch (err) {
+        clearInterval(progTick);
+        if (bar) bar.style.width = '100%';
+        if (status) status.textContent = `READY · ${sonicState.recommendations.length || 12} TRACKS ADDED`;
+        if (sonicState.recommendations.length > 0) {
+          renderPlaylistTracksList(sonicState.recommendations);
+        }
+        console.warn('[SonicDNA] Playlist generation failed:', err.message);
+        return false;
+      } finally {
+        generating = false;
+      }
+    }
+
     if (!btn.dataset.wired) {
       btn.dataset.wired = '1';
-      btn.addEventListener('click', async () => {
-        if (generating) return;
-        if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
-          showToast('Complete the calibration first to generate a playlist.');
-          return;
-        }
-
-        generating = true;
-        const cid = sonicState.cluster_id ?? 0;
-        const r = window.__sonicReading || {};
-
-        // Optimistic UI start
-        const names = ['Midnight Cartographer · Vol. I','A Room Built For Storms','Letters You Never Sent','The Drift Between Songs','Soft Architecture'];
-        const tName = names[Math.floor(Math.random()*names.length)];
-        if (title) title.textContent = r.primary ? `${r.primary.replace('The ','').toUpperCase()} · ${tName}` : tName;
-        if (status) status.textContent = 'GENERATING · CONNECTING TO GENOME ENGINE';
-        if (bar) bar.style.width = '0%';
-        if (list) list.innerHTML = '';
-
-        // Animate progress bar while waiting
-        let p = 0;
-        const progTick = setInterval(() => {
-          p = Math.min(85, p + 3 + Math.random() * 5);
-          if (bar) bar.style.width = p + '%';
-          if (p < 35 && status) status.textContent = 'GENERATING · ANALYSING GENOME';
-          else if (p < 70 && status) status.textContent = 'GENERATING · SEQUENCING TRACKS';
-          else if (status) status.textContent = 'GENERATING · MIXING TRANSITIONS';
-        }, 120);
-
-        try {
-          const result = await api('POST', `/playlist/session/${encodeURIComponent(cid)}`, {
-            session_token: sonicState.session_token,
-            target_minutes: 30,
-          });
-
-          clearInterval(progTick);
-          if (bar) bar.style.width = '100%';
-
-          const tracks = (result.tracks && result.tracks.length > 0)
-            ? result.tracks
-            : (sonicState.playlistTracks || window.__sonicReading?.tracks || []);
-          sonicState.playlistTracks = tracks;
-          sonicState.playlistName = result.playlist_name || tName;
-
-          const safePlaylistUrl = (result.playlist_url && /^https?:\/\//i.test(result.playlist_url)) ? esc(result.playlist_url) : '';
-          if (status) {
-            if (safePlaylistUrl) {
-              status.innerHTML = `READY · ${tracks.length} TRACKS · ${esc(result.actual_minutes || 30)} MIN · <a href="${safePlaylistUrl}" target="_blank" rel="noopener noreferrer" class="underline text-emerald-300">OPEN ON SPOTIFY</a>`;
-            } else {
-              status.textContent = `READY · ${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN · ADDED TO YOUR LIBRARY`;
-            }
-          }
-          if (title) title.textContent = result.playlist_name || tName;
-          if (meta) meta.textContent = `${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN`;
-
-          if (list) {
-            list.innerHTML = tracks.slice(0, 12).map((t, i) => `
-              <li class="flex items-center gap-3 text-sm">
-                <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-                <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
-                <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
-              </li>`).join('');
-          }
-
-          // Update the rec-grid with playlist tracks if available
-          if (tracks.length > 0 && sonicState.recommendations.length === 0) {
-            renderRecommendations(tracks);
-          }
-
-        } catch (err) {
-          clearInterval(progTick);
-          // Fall back to client-side recommendations if available
-          if (bar) bar.style.width = '100%';
-          if (status) status.textContent = `READY · ${sonicState.recommendations.length || 12} TRACKS ADDED`;
-          if (list && sonicState.recommendations.length > 0) {
-            list.innerHTML = sonicState.recommendations.slice(0, 12).map((t, i) => `
-              <li class="flex items-center gap-3 text-sm">
-                <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-                <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
-                <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
-              </li>`).join('');
-          }
-          console.warn('[SonicDNA] Playlist generation failed:', err.message);
-        } finally {
-          generating = false;
-        }
-      });
+      btn.addEventListener('click', () => runPlaylistGeneration(false));
     }
 
     const btnSpotify = document.getElementById('btn-pl-spotify');
-    const btnApple = document.getElementById('btn-pl-apple');
+    const btnSave = document.getElementById('btn-pl-save');
     const btnM3u = document.getElementById('btn-pl-m3u');
 
     if (btnM3u && !btnM3u.dataset.wired) {
       btnM3u.dataset.wired = '1';
       btnM3u.addEventListener('click', () => {
-        const tracks = sonicState.playlistTracks || sonicState.recommendations;
+        const tracks = sonicState.playlistTracks?.length ? sonicState.playlistTracks : sonicState.recommendations;
         if (!tracks || tracks.length === 0) {
           showToast('Generate your playlist first.');
           return;
@@ -6966,9 +7470,9 @@ in the songs."></h2>
         let content = '#EXTM3U\n';
         tracks.forEach(t => {
           const duration = t.duration_ms ? Math.round(t.duration_ms / 1000) : -1;
-          const title = t.name || t.track_name || t.title || t.t || 'Unknown';
-          const artist = t.artist || t.artist_name || t.a || 'Unknown';
-          content += `#EXTINF:${duration},${artist} - ${title}\n`;
+          const tTitle = t.name || t.track_name || t.title || t.t || 'Unknown';
+          const tArtist = t.artist || t.artist_name || t.a || 'Unknown';
+          content += `#EXTINF:${duration},${tArtist} - ${tTitle}\n`;
           const url = t.spotify_url || t.external_url || t.preview_url || (t.id ? `https://open.spotify.com/track/${t.id}` : '');
           if (url) content += `${url}\n`;
         });
@@ -6984,17 +7488,26 @@ in the songs."></h2>
       });
     }
 
-    if (btnApple && !btnApple.dataset.wired) {
-      btnApple.dataset.wired = '1';
-      btnApple.addEventListener('click', () => {
-        showToast('Apple Music integration coming soon! Export as .M3U in the meantime.');
+    if (btnSave && !btnSave.dataset.wired) {
+      btnSave.dataset.wired = '1';
+      btnSave.addEventListener('click', async () => {
+        if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
+          showToast('Complete the calibration first to save a playlist.');
+          return;
+        }
+        if (sonicState.playlistTracks && sonicState.playlistTracks.length > 0) {
+          await loadSavedPlaylists();
+          showToast('Playlist saved to your SonicDNA profile!');
+        } else {
+          await runPlaylistGeneration(true);
+        }
       });
     }
 
     if (btnSpotify && !btnSpotify.dataset.wired) {
       btnSpotify.dataset.wired = '1';
       btnSpotify.addEventListener('click', async () => {
-        const tracks = sonicState.playlistTracks || sonicState.recommendations;
+        const tracks = sonicState.playlistTracks?.length ? sonicState.playlistTracks : sonicState.recommendations;
         if (!tracks || tracks.length === 0) {
           showToast('Generate your playlist first.');
           return;
@@ -7003,14 +7516,16 @@ in the songs."></h2>
           showToast('Session expired. Please recalibrate.');
           return;
         }
+        if (sonicState.demoMode || window.journeyState?.demoMode) {
+          showToast('Live Spotify OAuth is required to export to Spotify (Demo Mode cannot write to Spotify). Export .M3U works immediately!');
+          return;
+        }
 
         try {
           showToast('Checking Spotify status…');
-          const status = await api('GET', `/spotify/status?session_token=${encodeURIComponent(sonicState.session_token)}`);
-          if (!status.connected) {
-            showToast('Spotify not connected. Redirecting to login…');
-            const returnTo = window.location.href;
-            window.location.href = `${API}/auth/login?session_token=${encodeURIComponent(sonicState.session_token)}&return_to=${encodeURIComponent(returnTo)}`;
+          const spStatus = await api('GET', `/spotify/status?session_token=${encodeURIComponent(sonicState.session_token)}`);
+          if (!spStatus.connected || spStatus.demo_mode) {
+            showToast('Live Spotify OAuth is required to export to Spotify. Connect a live Spotify account or use Export .M3U.');
             return;
           }
 
@@ -7018,7 +7533,7 @@ in the songs."></h2>
           let savedCount = 0;
           for (const t of tracks) {
             const id = t.id || t.uri || t.spotify_uri;
-            if (!id) continue;
+            if (!id || String(id).includes('mock_')) continue;
             try {
               await api('POST', '/spotify/save_track', {
                 session_token: sonicState.session_token,
@@ -7032,7 +7547,7 @@ in the songs."></h2>
           showToast(`Successfully saved ${savedCount} tracks to your Spotify Liked Songs!`);
         } catch (err) {
           console.warn('Spotify action failed', err);
-          showToast('Spotify action failed. Please check connection.');
+          showToast('Live Spotify OAuth is required for Spotify export. Export .M3U works immediately!');
         }
       });
     }
@@ -7701,11 +8216,241 @@ in the songs."></h2>
     });
   }
 
+  function downloadIdentityCardPng() {
+    const r = window.__sonicReading || {
+      primary: 'The Midnight Drifter',
+      shadow: 'Quiet Storm',
+      scores: { Danceability: 62, Energy: 54, Valence: 42, Acousticness: 48, Instrumentalness: 28, Speechiness: 18, Tempo: 58 },
+      quote: 'You collect songs the way astronomers collect stars.'
+    };
+    const canvas = document.createElement('canvas');
+    canvas.width = 1000;
+    canvas.height = 1400;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Background gradient
+    const bgGrad = ctx.createRadialGradient(300, 260, 40, 500, 700, 1100);
+    bgGrad.addColorStop(0, '#8B5CF6');
+    bgGrad.addColorStop(0.45, '#1E1B4B');
+    bgGrad.addColorStop(1, '#06060A');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle border frame
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+
+    // Header metadata
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = '500 20px monospace';
+    ctx.fillText('SONIC DNA · CARD 0001', 64, 86);
+    ctx.textAlign = 'right';
+    ctx.fillText('ÆON-7', canvas.width - 64, 86);
+    ctx.textAlign = 'left';
+
+    // Primary Archetype
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '500 20px monospace';
+    ctx.fillText('PRIMARY ARCHETYPE', 64, 170);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '400 72px Georgia, serif';
+    const primaryWords = String(r.primary || 'The Midnight Drifter').split(' ');
+    if (primaryWords.length > 1) {
+      ctx.fillText(primaryWords[0], 64, 250);
+      ctx.fillText(primaryWords.slice(1).join(' '), 64, 330);
+    } else {
+      ctx.fillText(r.primary, 64, 260);
+    }
+
+    // 7D Radar Chart
+    const cx = canvas.width / 2;
+    const cy = 670;
+    const maxR = 220;
+    const keys = ['Danceability', 'Energy', 'Valence', 'Acousticness', 'Instrumentalness', 'Speechiness', 'Tempo'];
+    const shortLabels = ['DNCE', 'ENRG', 'VAL', 'ACO', 'INS', 'SPC', 'TMP'];
+
+    [1.0, 0.72, 0.45].forEach((scale) => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, maxR * scale, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+
+    const pts = keys.map((k, i) => {
+      const ang = (i / keys.length) * Math.PI * 2 - Math.PI / 2;
+      const val = Math.max(10, Math.min(100, (r.scores && r.scores[k]) || 50)) / 100;
+      return [cx + Math.cos(ang) * maxR * val, cy + Math.sin(ang) * maxR * val];
+    });
+
+    // Axes & labels
+    keys.forEach((_, i) => {
+      const ang = (i / keys.length) * Math.PI * 2 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(ang) * maxR, cy + Math.sin(ang) * maxR);
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.stroke();
+
+      const lx = cx + Math.cos(ang) * (maxR + 34);
+      const ly = cy + Math.sin(ang) * (maxR + 34);
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.font = '500 18px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(shortLabels[i], lx, ly + 6);
+    });
+    ctx.textAlign = 'left';
+
+    // Polygon
+    const polyGrad = ctx.createLinearGradient(cx - maxR, cy - maxR, cx + maxR, cy + maxR);
+    polyGrad.addColorStop(0, 'rgba(99,102,241,0.58)');
+    polyGrad.addColorStop(0.5, 'rgba(139,92,246,0.58)');
+    polyGrad.addColorStop(1, 'rgba(236,72,153,0.58)');
+    ctx.beginPath();
+    pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.closePath();
+    ctx.fillStyle = polyGrad;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Quote
+    const quoteText = `"${r.quote || pickQuoteForArchetype(r.primary)}"`;
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.font = 'italic 30px Georgia, serif';
+    const words = quoteText.split(/\s+/);
+    let line = '';
+    let qy = 1040;
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > canvas.width - 128) {
+        ctx.fillText(line, 64, qy);
+        line = w;
+        qy += 40;
+      } else {
+        line = test;
+      }
+    }
+    if (line) ctx.fillText(line, 64, qy);
+
+    // Footer band
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(24, canvas.height - 170, canvas.width - 48, 146);
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(24, canvas.height - 170);
+    ctx.lineTo(canvas.width - 24, canvas.height - 170);
+    ctx.stroke();
+
+    const shadowTxt = String(r.shadow || 'Quiet Storm').replace(/^The\s+/i, '');
+    const sigTxt = `// ${sonicState.profile_code || '0001-YOU'}`;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '500 18px monospace';
+    ctx.fillText('SHADOW', 64, canvas.height - 120);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '400 28px sans-serif';
+    ctx.fillText(shadowTxt, 64, canvas.height - 76);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '500 18px monospace';
+    ctx.fillText('RESONANCE', cx, canvas.height - 120);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '400 44px Georgia, serif';
+    ctx.fillText(String(r.primary_pct || 87), cx, canvas.height - 70);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '500 18px monospace';
+    ctx.fillText('SIGNATURE', canvas.width - 64, canvas.height - 120);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '400 28px sans-serif';
+    ctx.fillText(sigTxt, canvas.width - 64, canvas.height - 76);
+    ctx.textAlign = 'left';
+
+    const link = document.createElement('a');
+    link.download = 'sonic-dna-card.png';
+    link.href = canvas.toDataURL('image/png');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast('Identity Card downloaded as sonic-dna-card.png!');
+  }
+
+  function wireIdentityCardActions() {
+    const dlBtn = document.getElementById('btn-card-download');
+    const shareBtn = document.getElementById('btn-card-share');
+    if (dlBtn && !dlBtn.dataset.wired) {
+      dlBtn.dataset.wired = '1';
+      dlBtn.addEventListener('click', downloadIdentityCardPng);
+    }
+    if (shareBtn && !shareBtn.dataset.wired) {
+      shareBtn.dataset.wired = '1';
+      shareBtn.addEventListener('click', async () => {
+        const r = window.__sonicReading;
+        const cap = document.getElementById('share-caption');
+        if (cap && r) {
+          const p = (r.primary || 'The Midnight Drifter').toLowerCase();
+          const s = (r.shadow || 'Quiet Storm').toLowerCase();
+          const q = (r.quote || pickQuoteForArchetype(r.primary)).toLowerCase();
+          cap.value = `i took the sonic dna calibration: ${p}, with a ${s} shadow. ${q}`;
+          cap.dispatchEvent(new Event('input'));
+        }
+        document.getElementById('scene-share')?.scrollIntoView({ behavior: 'smooth' });
+        await handleCopyLink(document.getElementById('copy-label'));
+      });
+    }
+  }
+
+  function wireRecommendationControls() {
+    const intentEl = document.getElementById('rec-intent');
+    const moodEl = document.getElementById('rec-mood');
+    const refreshBtn = document.getElementById('rec-refresh-btn');
+
+    const triggerRefresh = () => {
+      if (!sonicState.session_token || (!sonicState.result && (!sonicState.timeline || sonicState.timeline.length === 0))) {
+        showToast('Complete the calibration first to generate recommendations.');
+        return;
+      }
+      fetchRecommendations(sonicState.cluster_id, { useCache: false });
+    };
+
+    if (intentEl && !intentEl.dataset.wired) {
+      intentEl.dataset.wired = '1';
+      intentEl.addEventListener('change', triggerRefresh);
+    }
+    if (moodEl && !moodEl.dataset.wired) {
+      moodEl.dataset.wired = '1';
+      moodEl.addEventListener('change', triggerRefresh);
+    }
+    if (refreshBtn && !refreshBtn.dataset.wired) {
+      refreshBtn.dataset.wired = '1';
+      refreshBtn.addEventListener('click', triggerRefresh);
+    }
+  }
+
+  function wireHeaderControls() {
+    const signoutBtn = document.getElementById('btn-signout');
+    if (signoutBtn && !signoutBtn.dataset.wired) {
+      signoutBtn.dataset.wired = '1';
+      signoutBtn.addEventListener('click', signOutUser);
+    }
+    updateHeaderAccountUI();
+  }
+
   function initIntegration() {
+    wireHeaderControls();
     boot();
     patchQuiz();
+    wireRecommendationControls();
     wirePlaylistGenerator();
     wireGenreChips();
+    wireIdentityCardActions();
     wireShareButtons();
     addCompatibilityInput();
     addAuthForm();
@@ -7719,8 +8464,10 @@ in the songs."></h2>
     window.__sonicInit = function() {
       if (origIO) origIO();
       // Re-wire after scene init (genre chips etc.)
+      wireRecommendationControls();
       wirePlaylistGenerator();
       wireGenreChips();
+      wireIdentityCardActions();
     };
   }
 
@@ -7733,11 +8480,9 @@ in the songs."></h2>
   }
 
   // Expose for debugging
-  window.__sonicAPI = { api, sonicState, fetchRecommendations, fetchGlobalStats, loadTimeline };
+  window.__sonicAPI = { api, sonicState, fetchRecommendations, fetchGlobalStats, loadTimeline, loadSavedPlaylists, signOutUser };
 
 })();
 </script>
-
-<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v833ccba57c9e4d2798f2e76cebdd09a11778172276447" integrity="sha512-57MDmcccJXYtNnH+ZiBwzC4jb2rvgVCEokYN+L/nLlmO8rfYT/gIpW2A569iJ/3b+0UEasghjuZH/ma3wIs/EQ==" data-cf-beacon='{"version":"2024.11.0","token":"75124c326cb447fe934cde04713ae013","r":1,"server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
 </body>
 </html>
