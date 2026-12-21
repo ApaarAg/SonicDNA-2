@@ -795,8 +795,9 @@ class PlaylistGenerator:
                 # Override exploration ratio from intent profile
                 if exploration_ratio <= 0:
                     exploration_ratio = _intent.exploration_ratio
-                # Override session_type for flow engine
-                session_type = _intent.name
+                # Preserve explicit "seasonal" session_type for flow engine; otherwise use _intent.name
+                if str(session_type or "").strip().lower() != "seasonal":
+                    session_type = _intent.name
                 print(
                     f"[playlist.intent] resolved={_resolution.primary_name} "
                     f"method={_resolution.method} "

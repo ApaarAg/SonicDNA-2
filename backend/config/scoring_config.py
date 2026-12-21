@@ -483,6 +483,17 @@ SESSION_PROFILES: Dict[str, Dict] = {
         "smooth_reward":        0.08,
         "pacing_window":        3,
     },
+    "seasonal": {
+        "description":          "Warm, nostalgic, atmospheric arc tuned for seasonal listening",
+        "energy_curve":         [0.48, 0.64, 0.50],
+        "valence_curve":        [0.58, 0.68, 0.54],
+        "allow_abrupt_at":      [],
+        "exploration_zone":     "middle",
+        "cluster_penalty":      0.16,
+        "energy_spike_penalty": 0.20,
+        "smooth_reward":        0.14,
+        "pacing_window":        4,
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -542,6 +553,13 @@ SESSION_TARGETS: Dict[str, Dict] = {
         "spike_tolerance":    0.30,
         "variance_tolerance": 0.20,
         "desc":               "Variety-first",
+    },
+    "seasonal": {
+        "energy":             [0.48, 0.64, 0.50],
+        "valence":            [0.58, 0.68, 0.54],
+        "spike_tolerance":    0.20,
+        "variance_tolerance": 0.18,
+        "desc":               "Seasonal atmospheric arc",
     },
 }
 

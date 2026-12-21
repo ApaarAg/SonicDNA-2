@@ -269,7 +269,7 @@ class GeminiService:
         clip_ratings: Optional[List[dict]] = None,
         user_id: Optional[str] = None,
         **kwargs,
-    ) -> Dict[str, Any]:
+    ) -> MusicTasteProfileResponse:
         """
         Extract a clinical Big Five (OCEAN) personality profile, 7-factor genome vector,
         and mapped Archetype from user's open reflections.
