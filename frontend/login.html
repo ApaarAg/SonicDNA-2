@@ -123,7 +123,9 @@
     }
     
     document.getElementById('auth-btn').addEventListener('click', () => {
-      const returnTo = window.location.origin + '/index.html';
+      const returnTo = (window.location.origin && window.location.origin !== 'null')
+        ? window.location.origin + '/index.html'
+        : window.location.href.replace(/login\.html.*$/, 'index.html');
       const token = localStorage.getItem('sonic_session') || '';
       const tokenParam = token ? `session_token=${encodeURIComponent(token)}&` : '';
       
