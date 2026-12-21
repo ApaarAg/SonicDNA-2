@@ -100,6 +100,7 @@ class ArchetypeInterpretationResponse(BaseModel):
 class CandidateTrackItem(BaseModel):
     track_name: str = Field(..., description="Track title")
     artist_name: str = Field(..., description="Primary artist name")
+    genre: Optional[str] = Field(default=None, description="Primary canonical genre hint")
 
 
 class CandidateListResponse(BaseModel):
@@ -250,6 +251,97 @@ _ARCHETYPE_FALLBACK_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 
+_ARCHETYPE_CANONICAL_GENRE: Dict[str, str] = {
+    "The Architect of Silence": "ambient",
+    "The Storm Chaser": "electronic",
+    "The Midnight Drifter": "indie",
+    "The Eternal Optimist": "pop",
+    "The Cartographer": "world",
+    "The Quiet Storm": "acoustic",
+    "The Wordsmith": "hip-hop",
+}
+
+
+def _resolve_archetype_key(archetype: Optional[str]) -> str:
+    """Resolve canonical or alias archetype names into _ARCHETYPE_FALLBACK_PROFILES."""
+    raw = str(archetype or "").strip()
+    if raw in _ARCHETYPE_FALLBACK_PROFILES:
+        return raw
+    low = raw.lower()
+    for name in _ARCHETYPE_FALLBACK_PROFILES:
+        if name.lower() == low or name.lower().removeprefix("the ") == low:
+            return name
+    alias_map = {
+        "curator": "The Cartographer",
+        "cartographer": "The Cartographer",
+        "rebel": "The Storm Chaser",
+        "storm chaser": "The Storm Chaser",
+        "architect": "The Architect of Silence",
+        "silence": "The Architect of Silence",
+        "drifter": "The Midnight Drifter",
+        "midnight drifter": "The Midnight Drifter",
+        "optimist": "The Eternal Optimist",
+        "eternal optimist": "The Eternal Optimist",
+        "quiet storm": "The Quiet Storm",
+        "wordsmith": "The Wordsmith",
+    }
+    for alias, target in alias_map.items():
+        if alias in low:
+            return target
+    return "The Cartographer"
+
+
+def _dominant_genome_phrases(genome: Optional[dict], limit: int = 2) -> List[str]:
+    """Extract readable descriptions for the listener's strongest sonic traits."""
+    if not isinstance(genome, dict) or not genome:
+        return ["balanced sonic warmth"]
+
+    unit_keys = ("danceability", "energy", "valence", "acousticness", "instrumentalness", "speechiness")
+    is_z_scored = any(
+        k in genome and genome[k] is not None and (float(genome[k]) < 0.0 or float(genome[k]) > 1.0)
+        for k in unit_keys
+    ) or (
+        genome.get("tempo") is not None and -2.5 <= float(genome["tempo"]) <= 2.5
+    )
+
+    high_labels = {
+        "danceability": "rhythmic groove",
+        "energy": "kinetic energy",
+        "valence": "bright emotional lift",
+        "acousticness": "acoustic warmth",
+        "instrumentalness": "instrumental depth",
+        "speechiness": "lyrical cadence",
+        "tempo": "driving tempo",
+    }
+    low_labels = {
+        "danceability": "free-flowing meter",
+        "energy": "unhurried calm",
+        "valence": "melancholic depth",
+        "acousticness": "synthetic texture",
+        "instrumentalness": "vocal intimacy",
+        "speechiness": "wordless atmosphere",
+        "tempo": "measured pacing",
+    }
+
+    ranked = []
+    for k in ("energy", "acousticness", "instrumentalness", "valence", "danceability", "speechiness", "tempo"):
+        if k not in genome or genome[k] is None:
+            continue
+        raw = float(genome[k])
+        if k == "tempo" and not is_z_scored:
+            centered = max(-1.0, min(1.0, (raw - 112.0) / 45.0))
+        elif is_z_scored:
+            centered = max(-1.0, min(1.0, raw / 2.0))
+        else:
+            centered = max(-1.0, min(1.0, (raw - 0.5) * 2.0))
+        label = high_labels[k] if centered >= 0 else low_labels[k]
+        ranked.append((abs(centered), label))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    phrases = [label for _, label in ranked[:limit]]
+    return phrases or ["balanced sonic warmth"]
+
+
 # ── Gemini Service Implementation ─────────────────────────────────────────────
 
 class GeminiService:
@@ -366,7 +458,8 @@ class GeminiService:
             except Exception as e:
                 print(f"[gemini.interpret_error] Falling back to archetype profile: {e}")
 
-        profile = _ARCHETYPE_FALLBACK_PROFILES.get(archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
+        resolved_archetype = _resolve_archetype_key(archetype)
+        profile = _ARCHETYPE_FALLBACK_PROFILES.get(resolved_archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
         return {
             "archetype_analysis": (
                 f"Listener demonstrates affinity for {archetype} with secondary "
@@ -377,6 +470,13 @@ class GeminiService:
         }
 
     def generate_candidates(self, archetype: str, moods: list, genres: list, seed_tracks: list) -> list:
+        resolved_archetype = _resolve_archetype_key(archetype)
+        default_genre = (
+            str(genres[0]).strip().lower()
+            if genres
+            else _ARCHETYPE_CANONICAL_GENRE.get(resolved_archetype, "indie")
+        )
+
         if self.client:
             try:
                 seed_summary = [
@@ -389,7 +489,7 @@ class GeminiService:
                     f"for a listener with SonicDNA archetype '{archetype}'.\n"
                     f"Target moods: {moods}\nTarget genres: {genres}\n"
                     f"Avoid repeating seed tracks: {seed_summary}\n"
-                    "Return a JSON object with a 'candidates' list of {track_name, artist_name}."
+                    "Return a JSON object with a 'candidates' list of {track_name, artist_name, genre}."
                 )
                 config = types.GenerateContentConfig(
                     temperature=0.6,
@@ -404,41 +504,138 @@ class GeminiService:
                 if response.text:
                     parsed = json.loads(response.text)
                     validated = CandidateListResponse.model_validate(parsed)
-                    items = [item.model_dump() for item in validated.candidates if item.track_name and item.artist_name]
+                    items = []
+                    for item in validated.candidates:
+                        if item.track_name and item.artist_name:
+                            d = item.model_dump()
+                            d["genre"] = (d.get("genre") or default_genre).strip().lower()
+                            items.append(d)
                     if len(items) >= 12:
                         return items
             except Exception as e:
                 print(f"[gemini.candidates_error] Falling back to curated archetype pool: {e}")
 
-        seed_keys = {
-            (str(t.get("name", "")).strip().lower(), str(t.get("artist", "")).strip().lower())
-            for t in (seed_tracks or [])
-            if isinstance(t, dict)
-        }
-        profile = _ARCHETYPE_FALLBACK_PROFILES.get(archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
-        pool = list(profile["candidates"])
+        import hashlib
 
-        # Supplement with genre/mood-matched tracks from other canonical archetypes if needed
-        mood_genre_text = " ".join(str(x).lower() for x in (moods or []) + (genres or []))
-        for other_arch, other_prof in _ARCHETYPE_FALLBACK_PROFILES.items():
-            if other_arch == archetype:
+        seed_keys = set()
+        seed_artists = set()
+        seed_genres = []
+        for t in (seed_tracks or []):
+            if not isinstance(t, dict):
                 continue
-            if any(g.lower() in mood_genre_text for g in other_prof["genres"]) or len(pool) < 16:
-                pool.extend(other_prof["candidates"][:4])
+            t_name = str(t.get("name", t.get("track_name", ""))).strip().lower()
+            t_artist = str(t.get("artist", t.get("artist_name", ""))).strip().lower()
+            if t_name and t_artist:
+                seed_keys.add((t_name, t_artist))
+            if t_artist:
+                seed_artists.add(t_artist.split(",")[0].strip())
+            if t.get("genre"):
+                seed_genres.append(str(t["genre"]).lower())
+
+        mood_tokens = {
+            tok
+            for m in (moods or [])
+            for tok in str(m).lower().replace("-", " ").split()
+            if len(tok) > 2
+        }
+        genre_tokens = {
+            tok
+            for g in (list(genres or []) + seed_genres)
+            for tok in str(g).lower().replace("-", " ").split()
+            if len(tok) > 2
+        }
+
+        scored_pool = []
+        for arch_name, prof in _ARCHETYPE_FALLBACK_PROFILES.items():
+            prof_mood_tokens = {
+                tok
+                for m in prof["moods"]
+                for tok in m.lower().replace("-", " ").split()
+                if len(tok) > 2
+            }
+            prof_genre_tokens = {
+                tok
+                for g in prof["genres"]
+                for tok in g.lower().replace("-", " ").split()
+                if len(tok) > 2
+            }
+            arch_score = 3.0 if arch_name == resolved_archetype else 0.4
+            mood_overlap = len(mood_tokens & prof_mood_tokens) * 0.85
+            genre_overlap = len(genre_tokens & prof_genre_tokens) * 1.15
+            prof_genre = _ARCHETYPE_CANONICAL_GENRE.get(arch_name, "indie")
+
+            for idx, item in enumerate(prof["candidates"]):
+                t_name = item["track_name"].strip()
+                t_artist = item["artist_name"].strip()
+                key = (t_name.lower(), t_artist.lower())
+                if key in seed_keys:
+                    continue
+
+                artist_primary = t_artist.lower().split(",")[0].strip()
+                seed_artist_bonus = 0.55 if artist_primary in seed_artists else 0.0
+                # Favor top archetype tracks slightly while allowing mood/genre-matched tracks to compete
+                rank_prior = max(0.0, 0.35 - idx * 0.02)
+                ctx_sig = f"{resolved_archetype}|{sorted(mood_tokens)}|{sorted(genre_tokens)}|{key}"
+                tie_break = (int(hashlib.sha1(ctx_sig.encode("utf-8")).hexdigest()[:6], 16) % 100) / 1000.0
+
+                total_score = arch_score + mood_overlap + genre_overlap + seed_artist_bonus + rank_prior + tie_break
+                scored_pool.append((
+                    total_score,
+                    {
+                        "track_name": t_name,
+                        "artist_name": t_artist,
+                        "genre": item.get("genre") or prof_genre,
+                    },
+                ))
+
+        scored_pool.sort(key=lambda x: x[0], reverse=True)
 
         deduped = []
         seen = set()
-        for item in pool:
-            key = (item["track_name"].strip().lower(), item["artist_name"].strip().lower())
-            if key in seen or key in seed_keys:
+        artist_counts: Dict[str, int] = {}
+        for _, item in scored_pool:
+            key = (item["track_name"].lower(), item["artist_name"].lower())
+            artist_key = item["artist_name"].lower().split(",")[0].strip()
+            if key in seen or artist_counts.get(artist_key, 0) >= 1:
                 continue
             seen.add(key)
-            deduped.append(dict(item))
+            artist_counts[artist_key] = 1
+            deduped.append(item)
             if len(deduped) >= 16:
                 break
+
+        if len(deduped) < 16:
+            for _, item in scored_pool:
+                key = (item["track_name"].lower(), item["artist_name"].lower())
+                artist_key = item["artist_name"].lower().split(",")[0].strip()
+                if key in seen or artist_counts.get(artist_key, 0) >= 2:
+                    continue
+                seen.add(key)
+                artist_counts[artist_key] = artist_counts.get(artist_key, 0) + 1
+                deduped.append(item)
+                if len(deduped) >= 16:
+                    break
+
         return deduped
 
-    def generate_narrative(self, username: str, archetype: str, tracks: list, genome: dict) -> str:
+    def generate_narrative(
+        self,
+        username: str,
+        archetype: str,
+        tracks: list,
+        genome: dict,
+        region: Optional[str] = None,
+        mood: Optional[str] = None,
+    ) -> str:
+        dominant_traits = _dominant_genome_phrases(genome, limit=2)
+        traits_str = " and ".join(dominant_traits)
+        region_clean = (
+            region.replace("_", " ").title()
+            if region and region.strip().lower() not in {"global_english", "none", ""}
+            else None
+        )
+        mood_clean = mood.strip().lower() if mood and str(mood).strip() else None
+
         if self.client:
             try:
                 sample_tracks = [
@@ -449,6 +646,9 @@ class GeminiService:
                 prompt = (
                     f"Write a concise, evocative 2-sentence musical narrative for {username or 'the listener'} "
                     f"whose SonicDNA archetype is '{archetype}'.\n"
+                    f"Dominant genome traits: {traits_str}\n"
+                    f"Cultural region: {region_clean or 'Global'}\n"
+                    f"Session mood: {mood_clean or 'balanced'}\n"
                     f"Sample recommended tracks: {sample_tracks}\n"
                     f"Genome highlights: {json.dumps(genome or {})}"
                 )
@@ -461,11 +661,13 @@ class GeminiService:
             except Exception as e:
                 print(f"[gemini.narrative_error] Falling back to template narrative: {e}")
 
-        profile = _ARCHETYPE_FALLBACK_PROFILES.get(archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
-        mood_str = ", ".join(profile["moods"][:2])
+        resolved_archetype = _resolve_archetype_key(archetype)
+        profile = _ARCHETYPE_FALLBACK_PROFILES.get(resolved_archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
+        mood_phrase = f"for a {mood_clean} mood" if mood_clean else f"around {profile['moods'][0]}"
+        region_phrase = f" from {region_clean}" if region_clean else ""
         return (
-            f"For {username or 'you'}, this {archetype} selection weaves {mood_str} "
-            f"into a cohesive sonic arc tuned to your musical genome."
+            f"Built for {username or 'you'} as {archetype}, this selection{region_phrase} leans into your "
+            f"{traits_str} {mood_phrase}."
         )
 
 
