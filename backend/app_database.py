@@ -81,12 +81,27 @@ for _env_name in (".env", ".ENV"):
         load_dotenv(dotenv_path=_candidate, override=False)
 
 
+def _is_production_sqlite_disallowed() -> bool:
+    is_prod = (os.getenv("SONICDNA_ENV") or "").strip().lower() in {"production", "prod"}
+    allow_sqlite = os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE", "").strip().lower() in {"1", "true", "yes"}
+    return is_prod and not allow_sqlite
+
+
 def resolve_database_url() -> str:
     raw = os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DATABASE_URL") or ""
     raw = raw.strip().strip('"').strip("'")
     if not raw:
+        if _is_production_sqlite_disallowed():
+            raise RuntimeError(
+                "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+            )
         dev_db = Path(__file__).parent / "sonic_dna_dev.db"
         return f"sqlite:///{dev_db.as_posix()}"
+
+    if raw.startswith("sqlite") and _is_production_sqlite_disallowed():
+        raise RuntimeError(
+            "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+        )
 
     if raw.startswith("postgres://"):
         raw = raw.replace("postgres://", "postgresql+psycopg2://", 1)
@@ -146,9 +161,7 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
             DATABASE_IS_FALLBACK = True
             DATABASE_FALLBACK_REASON = str(exc)
             DATABASE_DIALECT = "sqlite"
-            is_prod = (os.getenv("SONICDNA_ENV") or "").lower() in {"production", "prod"}
-            allow_sqlite = os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE", "").lower() in {"1", "true", "yes"}
-            if is_prod and not allow_sqlite:
+            if _is_production_sqlite_disallowed():
                 raise RuntimeError(f"Production database unreachable: {exc}") from exc
             print(f"[database.warn] Database connection failed: {exc}. Using SQLite ({fallback_url})")
 
@@ -158,6 +171,10 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
                 pool_pre_ping=True,
             ), fallback_url
     else:
+        if _is_production_sqlite_disallowed():
+            raise RuntimeError(
+                "Production environment requires a PostgreSQL DATABASE_URL (or explicit SONICDNA_ALLOW_SQLITE_PERSISTENCE=1)."
+            )
         DATABASE_CONNECTED = True
         DATABASE_DIALECT = "sqlite"
         DATABASE_IS_FALLBACK = False
