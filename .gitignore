@@ -16,6 +16,8 @@ backend/.ENV
 backend/.env
 backend/.env.*
 backend/.ENV.*
+!.env.example
+!backend/.env.production.example
 
 # Private keys, certificates, and credentials
 *.pem
@@ -96,11 +98,11 @@ logs/
 
 # ── Local Data, Events & Audio Clips ─────────────────────────────────────────
 backend/data/feedback_events.jsonl
-backend/data/clips/
-backend/data/**/*.mp3
 backend/data/**/*.wav
 backend/data/**/*.ogg
 !backend/data/clip_features.json
+!backend/data/clips/
+!backend/data/clips/**/*.mp3
 
 # ── Operating System Clutter ─────────────────────────────────────────────────
 .DS_Store

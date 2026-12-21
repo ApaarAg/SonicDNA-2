@@ -1,0 +1,97 @@
+name: SonicDNA-2 CI
+
+on:
+  push:
+    branches: [main, master, "recovery/**"]
+  pull_request:
+
+jobs:
+  backend-and-frontend:
+    runs-on: ubuntu-latest
+    env:
+      SONICDNA_ENV: development
+      DISABLE_EMAIL_SCHEDULER: "1"
+      SONICDNA_ALLOW_SQLITE_PERSISTENCE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Compile-check backend Python modules
+        run: |
+          python -m py_compile backend/*.py
+
+      - name: Check FastAPI route uniqueness
+        working-directory: backend
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          from main import app
+          seen = {}
+          dups = []
+          for route in app.routes:
+              methods = tuple(sorted(getattr(route, 'methods', None) or ()))
+              path = getattr(route, 'path', None)
+              if path and methods:
+                  for method in methods:
+                      key = (method, path)
+                      if key in seen:
+                          dups.append((key, seen[key], getattr(route, 'name', None)))
+                      seen[key] = getattr(route, 'name', None)
+          print(f'Verified {len(seen)} unique (method, path) routes.')
+          assert not dups, f'Duplicate routes detected: {dups}'
+          "
+
+      - name: Run backend pytest suite
+        working-directory: backend
+        run: |
+          pytest
+
+      - name: Syntax-check frontend HTML inline scripts
+        run: |
+          python -c "
+          import pathlib, re, subprocess, tempfile
+          for html_path in sorted(pathlib.Path('frontend').glob('*.html')):
+              text = html_path.read_text(encoding='utf-8')
+              scripts = re.findall(r'<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>', text, re.S | re.I)
+              print(f'{html_path}: checking {len(scripts)} inline script(s)')
+              for idx, js in enumerate(scripts):
+                  with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as f:
+                      f.write(js)
+                      tmp = f.name
+                  res = subprocess.run(['node', '--check', tmp], capture_output=True, text=True)
+                  pathlib.Path(tmp).unlink(missing_ok=True)
+                  if res.returncode != 0:
+                      print(f'Syntax error in {html_path} inline script #{idx}:')
+                      print(res.stderr)
+                      raise SystemExit(1)
+          print('All frontend inline scripts passed node --check.')
+          "
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build -t sonicdna-2:ci .

@@ -1,10 +1,21 @@
-# SonicDNA Production Smoke Tests
+# SonicDNA-2 Production Smoke Tests
 
-Run these against any deployed instance to verify core functionality. Replace `$API` with the production backend URL.
+Run these against any deployed instance to verify core functionality. Replace `$API` with the deployed base URL (e.g. `http://127.0.0.1:8000` for Docker Compose or your production HTTPS URL).
 
 ---
 
-## 1. Readiness Check
+## 1. Frontend Pages
+
+```bash
+curl -sI "$API/" | head -n 1
+curl -sI "$API/login" | head -n 1
+```
+
+**Expected:** HTTP 200 for `/` (`frontend/index.html`) and `/login` (`frontend/login.html`).
+
+---
+
+## 2. Readiness Check
 
 ```bash
 curl -s "$API/ready" | python -m json.tool
@@ -14,21 +25,21 @@ curl -s "$API/ready" | python -m json.tool
 
 ---
 
-## 2. Health Check
+## 3. Health Check
 
 ```bash
 curl -s "$API/health" | python -m json.tool
 ```
 
 **Expected:** HTTP 200, service booleans only. Verify:
-- `genome_engine: true`
-- `spotify_service: true`
-- `playlist_generator: true`
+- `services.genome_engine: true`
+- `services.spotify_service: true`
+- `services.playlist_generator: true`
 - No API keys, tokens, or credentials in response.
 
 ---
 
-## 3. Session Creation
+## 4. Session Creation
 
 ```bash
 curl -s -X POST "$API/user/session" \
@@ -45,7 +56,7 @@ TOKEN="<session_token from response>"
 
 ---
 
-## 4. Adaptive Question Flow
+## 5. Adaptive Question Flow
 
 ```bash
 curl -s -X POST "$API/adaptive_question" \
@@ -57,7 +68,7 @@ curl -s -X POST "$API/adaptive_question" \
 
 ---
 
-## 5. Genome Analysis
+## 6. Genome Analysis
 
 ```bash
 curl -s -X POST "$API/analyze_adaptive" \
@@ -65,14 +76,13 @@ curl -s -X POST "$API/analyze_adaptive" \
   -d "{\"session_token\": \"$TOKEN\", \"answers\": [\"I love ambient electronic music that sounds like rain\", \"Radiohead changed how I think about sound\", \"Music hits hardest when I'm alone at 2am\"], \"clip_ratings\": []}" | python -m json.tool
 ```
 
-**Expected:** Returns genome features, archetype, cluster_id, radar data.
+**Expected:** Returns genome features, archetype, `cluster_id`, radar data.
 
 ---
 
-## 6. Save Snapshot
+## 7. Save Snapshot
 
 ```bash
-# Use the result from step 5 as the "result" field
 curl -s -X POST "$API/user/save_snapshot" \
   -H "Content-Type: application/json" \
   -d "{\"session_token\": \"$TOKEN\", \"result\": {\"genome_features\": {\"energy\": 0.3, \"valence\": -0.5}}, \"region\": \"global_english\"}" | python -m json.tool
@@ -82,7 +92,7 @@ curl -s -X POST "$API/user/save_snapshot" \
 
 ---
 
-## 7. Playlist Generation
+## 8. Playlist Generation
 
 ```bash
 curl -s -X POST "$API/playlist/session/3" \
@@ -94,7 +104,7 @@ curl -s -X POST "$API/playlist/session/3" \
 
 ---
 
-## 8. Share Link Creation
+## 9. Share Link Creation & Retrieval
 
 ```bash
 curl -s -X POST "$API/share/create" \
@@ -104,12 +114,8 @@ curl -s -X POST "$API/share/create" \
 
 **Expected:** Returns `share_code`, optionally `full_url`.
 
----
-
-## 9. Share Link Retrieval
-
 ```bash
-SHARE_CODE="<share_code from step 8>"
+SHARE_CODE="<share_code from above>"
 curl -s "$API/share/$SHARE_CODE" | python -m json.tool
 ```
 
@@ -142,13 +148,12 @@ curl -sI "$API/health" | grep -iE "(x-content-type|referrer-policy|x-frame|permi
 ## 12. Error Sanitization Check
 
 ```bash
-# Trigger a controlled error in development
 curl -s -X POST "$API/analyze" \
   -H "Content-Type: application/json" \
   -d '{"answers": [1]}' | python -m json.tool
 ```
 
-**Expected in production:** Generic error message like `"Analysis failed."` — no Python stack traces or internal details.
+**Expected in production:** Generic error message — no Python stack traces or internal details.
 
 ---
 
@@ -163,12 +168,12 @@ curl -s -X POST "$API/analyze" \
 
 ---
 
-## Quick One-Liner (All Automated Tests)
+## Quick One-Liner (PowerShell)
 
 ```powershell
-$API = "http://127.0.0.1:8010"
+$API = "http://127.0.0.1:8000"
 
-# Health
+# Health & Readiness
 Invoke-RestMethod "$API/ready" | ConvertTo-Json
 Invoke-RestMethod "$API/health" | ConvertTo-Json
 

@@ -1,4 +1,4 @@
-# SonicDNA Known Limitations
+# SonicDNA-2 Known Limitations
 
 Honest list of constraints for the soft launch. These are not bugs — they are deliberate boundaries.
 
@@ -11,7 +11,7 @@ Honest list of constraints for the soft launch. These are not bugs — they are 
 
 ## Email
 
-- **Email notifications require SMTP credentials.** If `SMTP_USERNAME` and `SMTP_PASSWORD` are not set, email-dependent features (retake reminders, share notifications, comparison alerts) degrade silently.
+- **Email notifications require SMTP credentials.** If `SMTP_USERNAME` and `SMTP_PASSWORD` are not set, email-dependent features (retake reminders, share notifications, comparison alerts) degrade silently. Set `DISABLE_EMAIL_SCHEDULER=1` in local/CI environments.
 - **No email verification flow.** Email is optional and trusted at face value.
 
 ## Leaderboards
@@ -20,14 +20,18 @@ Honest list of constraints for the soft launch. These are not bugs — they are 
 
 ## Audio Clips
 
-- **Clip coverage may be incomplete.** Some genre categories may have fewer clips than ideal. The clip rotator handles this gracefully but coverage diagnostics should be reviewed post-launch.
+- **Clip coverage may be incomplete.** Some genre categories may have fewer clips than ideal. The clip rotator handles this gracefully, and `backend/data/clips/**/*.mp3` calibration fixtures are tracked in git while other local audio files remain ignored.
 
 ## Security & Sessions
 
 - **No rate limiting on public API endpoints.** The system relies on hosting-provider-level rate limiting. Consider adding application-level rate limiting if abuse is detected.
 - **No user account deletion flow.** Users can disconnect Spotify but cannot delete their SonicDNA session data through the UI.
-- **Session tokens are stateless (HMAC-signed).** There is no server-side revocation mechanism — compromised tokens remain valid until the `SESSION_TOKEN_SECRET` is rotated.
-- **Token encryption uses a development fallback key** when `SPOTIFY_TOKEN_ENCRYPTION_KEY` is not set. This is blocked in production by `enforce_deployment_environment()`.
+- **Session tokens are stateless (HMAC-signed).** There is no server-side revocation mechanism — compromised tokens remain valid until `SESSION_TOKEN_SECRET` is rotated.
+- **Token encryption uses a development fallback key** when `SPOTIFY_TOKEN_ENCRYPTION_KEY` is not set. This is flagged in `validate_deployment_environment()` and must be set in production.
+
+## Database
+
+- **SQLite fallback is for local development only.** Production deployments should configure a reachable PostgreSQL `DATABASE_URL` (and `SONICDNA_REQUIRE_POSTGRES=1`).
 
 ## Mobile & Browser
 

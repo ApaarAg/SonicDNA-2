@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sonicdna}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sonicdna_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-sonicdna}
+    ports:
+      - "5432:5432"
+    volumes:
+      - sonicdna_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sonicdna} -d ${POSTGRES_DB:-sonicdna}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://sonicdna:sonicdna_dev_password@postgres:5432/sonicdna}
+      SONICDNA_ENV: ${SONICDNA_ENV:-development}
+      DISABLE_EMAIL_SCHEDULER: ${DISABLE_EMAIL_SCHEDULER:-1}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8000}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      SESSION_TOKEN_SECRET: ${SESSION_TOKEN_SECRET:-dev-only-change-me-before-production-32chars}
+      SPOTIFY_TOKEN_ENCRYPTION_KEY: ${SPOTIFY_TOKEN_ENCRYPTION_KEY:-}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SPOTIFY_REDIRECT_URI: ${SPOTIFY_REDIRECT_URI:-http://127.0.0.1:8000/spotify/callback}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      SONICDNA_ADMIN_TOKEN: ${SONICDNA_ADMIN_TOKEN:-}
+
+volumes:
+  sonicdna_pgdata:
