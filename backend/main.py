@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import os,random
 import re
+import secrets
 import sys
 import time
 import traceback
@@ -28,10 +29,11 @@ from fastapi.staticfiles import StaticFiles
 from groq import Groq
 from pydantic import BaseModel
 
-# Load environment variables first. The project stores credentials in backend/.ENV,
-# so load that exact file instead of relying on the process working directory.
-ENV_PATH = Path(__file__).parent / ".ENV"
-load_dotenv(dotenv_path=ENV_PATH)
+# Load environment variables first. Try .env then .ENV in backend/
+# instead of relying on the process working directory.
+BASE_DIR = Path(__file__).parent
+load_dotenv(dotenv_path=BASE_DIR / ".env")
+load_dotenv(dotenv_path=BASE_DIR / ".ENV")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -41,6 +43,7 @@ if hasattr(sys.stderr, "reconfigure"):
 # ── Import all services ──────────────────────
 from app_database import (
     get_conn,
+    SessionLocal, GenomeSnapshot, PasswordResetToken, User,
     get_or_create_user, save_genome_snapshot, get_user_timeline,
     get_user_by_id, get_snapshot_by_id, migrate_database,
     save_genome_comparison, get_genome_comparisons,
@@ -252,7 +255,7 @@ def _cors_origins() -> List[str]:
     if _is_production_environment():
         # Strictly accept domains specified in FRONTEND_URL / CORS_ALLOW_ORIGINS; exclude '*' and 'null'
         origins = [orig for orig in combined if orig != "*" and orig != "null"]
-        return origins or ["*"]
+        return origins
 
     # In development/test, return configured origins or wildcard without appending 'null'
     origins = [orig for orig in combined if orig != "null"]
@@ -329,13 +332,13 @@ def validate_deployment_environment() -> dict:
         message = (
             f"Production database unreachable: {db_status.get('fallback_reason')}. "
             "Cross-instance persistence requires a reachable PostgreSQL database. "
-            "Unpause Supabase project at https://supabase.com/dashboard/project/psfdwezsgypxxmfzmvfb or update DATABASE_URL. "
+            "Update DATABASE_URL or verify your managed PostgreSQL instance is running. "
             "To explicitly allow local persistence, set SONICDNA_ALLOW_SQLITE_PERSISTENCE=1."
         )
         if production and os.getenv("SONICDNA_REQUIRE_POSTGRES", "").lower() in {"1", "true", "yes"}:
             errors.append(message)
         else:
-            (errors if production and not bool(os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE")) and False else warnings).append(message)
+            (errors if production and not bool(os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE")) else warnings).append(message)
 
     return {
         "environment": env,
@@ -697,7 +700,8 @@ class CompleteShareLinkPayload(BaseModel):
     invitee_snapshot_id: Optional[str] = None
 
 class LocationPayload(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None
+    session_token: Optional[str] = None
     city: str
     country: Optional[str] = None
     region: Optional[str] = None
@@ -724,7 +728,12 @@ class FeedbackEventsPayload(BaseModel):
 
 
 clip_rotator = DynamicClipRotator(CLIP_FEATURES, CLIPS_DIR)
-SESSION_SECRET = os.getenv("SESSION_TOKEN_SECRET") or os.getenv("GROQ_API_KEY") or "sonicdna-local-session-secret"
+if _is_production_environment():
+    SESSION_SECRET = os.getenv("SESSION_TOKEN_SECRET") or ""
+    if not SESSION_SECRET:
+        raise RuntimeError("SESSION_TOKEN_SECRET is required in production.")
+else:
+    SESSION_SECRET = os.getenv("SESSION_TOKEN_SECRET") or "sonicdna-local-session-secret"
 spotify_oauth = SpotifyOAuthService(SESSION_SECRET)
 
 
@@ -779,7 +788,54 @@ def issue_public_session(user: dict) -> dict:
 
 
 def resolve_payload_user(session_token: Optional[str] = None, user_id: Optional[str] = None) -> Optional[str]:
-    return resolve_session_token(session_token) or user_id
+    return resolve_session_token(session_token)
+
+
+def _extract_session_token(
+    session_token: Optional[str] = None,
+    request: Optional[Request] = None,
+) -> Optional[str]:
+    """Extract session token from explicit parameter or Authorization: Bearer header."""
+    if session_token:
+        return session_token
+    if request is not None:
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            if token:
+                return token
+    return None
+
+
+def _require_authenticated_user(
+    session_token: Optional[str] = None,
+    request: Optional[Request] = None,
+    expected_user_id: Optional[str] = None,
+) -> str:
+    """Resolve and verify a session token, raising 401 on missing/invalid/mismatched user."""
+    token = _extract_session_token(session_token, request)
+    user_id = resolve_session_token(token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Valid session_token required.")
+    if expected_user_id is not None and str(user_id) != str(expected_user_id):
+        raise HTTPException(status_code=401, detail="Session token does not match requested user.")
+    return user_id
+
+
+def _require_admin_token(request: Request) -> None:
+    """Verify SONICDNA_ADMIN_TOKEN via X-Admin-Token or Authorization: Bearer when configured or in production."""
+    expected = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
+    if not expected:
+        if _is_production_environment():
+            raise HTTPException(status_code=503, detail="Admin token is not configured.")
+        return
+    provided = (request.headers.get("x-admin-token") or "").strip()
+    if not provided:
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            provided = auth_header[7:].strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid admin token.")
 
 
 def _feedback_events_path() -> Path:
@@ -1316,7 +1372,7 @@ def readiness():
     config_ok = not deployment["errors"]
     core_services_ok = services["genome_engine"] and services["playlist_generator"]
     ready = config_ok and core_services_ok and db_persistent
-    status_code = 200 if config_ok or not deployment["production"] else 503
+    status_code = 200 if ready or not deployment["production"] else 503
     payload = {
         "status": "ready" if ready else "degraded",
         "environment": deployment["environment"],
@@ -1425,7 +1481,7 @@ def is_meaningful_answer(text: str) -> bool:
 
 
 @app.post("/analyze_adaptive")
-def analyze_adaptive(payload: AdaptiveOpenPayload):
+def analyze_adaptive(payload: AdaptiveOpenPayload, request: Request):
     """
     Analyze adaptive quiz submissions with variable-length answers.
     Combines text answers with optional clip ratings.
@@ -1444,7 +1500,7 @@ def analyze_adaptive(payload: AdaptiveOpenPayload):
     q1 = answers[0] if len(answers) > 0 else "Not provided"
     q2 = answers[1] if len(answers) > 1 else "Not provided"
     q3 = " | ".join(answers[2:]) if len(answers) > 2 else "Not provided"
-    user_id = resolve_payload_user(payload.session_token, payload.user_id)
+    user_id = resolve_session_token(_extract_session_token(payload.session_token, request))
     print(
         f"[analysis.adaptive.request] answers={len(answers)} "
         f"clip_ratings={len(payload.clip_ratings or [])} region={payload.region}"
@@ -1491,7 +1547,7 @@ def analyze_adaptive(payload: AdaptiveOpenPayload):
                     "text_answers": answers,
                     "clip_ratings_count": len(payload.clip_ratings),
                     "blend_method": "60% text (Gemini) + 40% clips",
-                    "archetype_name": gemini_profile.archetype,
+                    "psychometric_archetype": gemini_profile.archetype,
                     "shadow_archetype": gemini_profile.shadow_archetype,
                     "psychological_analysis": gemini_profile.psychological_analysis.model_dump(),
                 }
@@ -1578,7 +1634,7 @@ No markdown, no extra text. Just the JSON."""
                 "claude_reasoning": gemini_profile.reasoning,
                 "text_answers": answers,
                 "blend_method": "Gemini psychometric profile",
-                "archetype_name": gemini_profile.archetype,
+                "psychometric_archetype": gemini_profile.archetype,
                 "shadow_archetype": gemini_profile.shadow_archetype,
                 "psychological_analysis": gemini_profile.psychological_analysis.model_dump(),
             }
@@ -1609,11 +1665,11 @@ No markdown, no extra text. Just the JSON."""
 
 
 @app.post("/clips/submit")
-def submit_clips(payload: ClipRatingsPayload):
+def submit_clips(payload: ClipRatingsPayload, request: Request):
     """Submit clip ratings and get genome analysis."""
     try:
         result = analyze_clips_ratings(payload.ratings)
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
+        user_id = resolve_session_token(_extract_session_token(payload.session_token, request))
         return _blend_spotify_taste_into_result(result, user_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Clip analysis failed", e))
@@ -1817,13 +1873,10 @@ def update_user_email(payload: SessionUserPayload):
 
 
 @app.post("/user/save_snapshot")
-def save_snapshot(payload: SaveSnapshotPayload, background_tasks: BackgroundTasks):
+def save_snapshot(payload: SaveSnapshotPayload, background_tasks: BackgroundTasks, request: Request):
     """Save quiz result snapshot for a user."""
     try:
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
-        if not user_id:
-            user = get_or_create_session_user(None)
-            user_id = user["id"]
+        user_id = _require_authenticated_user(payload.session_token, request)
         result = _blend_spotify_taste_into_result(payload.result, user_id)
         snapshot_id = save_genome_snapshot(
             user_id,
@@ -1836,6 +1889,8 @@ def save_snapshot(payload: SaveSnapshotPayload, background_tasks: BackgroundTask
             "snapshot_count": len(get_user_timeline(user_id)),
             "drift": drift_response_for_user(user_id),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Save failed", e))
 
@@ -1863,12 +1918,10 @@ def record_feedback_events(payload: FeedbackEventsPayload):
 
 
 @app.post("/user/timeline")
-def get_timeline(payload: SessionUserPayload):
+def get_timeline(payload: SessionUserPayload, request: Request):
     """Get user's genome evolution timeline."""
     try:
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
         timeline = sanitized_timeline(user_id)
         return {"snapshots": timeline, "count": len(timeline)}
     except Exception as e:
@@ -1878,12 +1931,10 @@ def get_timeline(payload: SessionUserPayload):
 
 
 @app.post("/user/drift")
-def get_drift(payload: SessionUserPayload):
+def get_drift(payload: SessionUserPayload, request: Request):
     """Compare current user's latest snapshot against the immediate previous snapshot."""
     try:
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
         return drift_response_for_user(user_id)
     except HTTPException:
         raise
@@ -1892,7 +1943,13 @@ def get_drift(payload: SessionUserPayload):
 
 
 @app.get("/api/evolution/{user_id}")
-def get_evolution_timeline(user_id: str, limit: int = 90, source: Optional[str] = None):
+def get_evolution_timeline(
+    user_id: str,
+    request: Request,
+    limit: int = 90,
+    source: Optional[str] = None,
+    session_token: Optional[str] = None,
+):
     """
     GET /api/evolution/{user_id}
 
@@ -1923,6 +1980,7 @@ def get_evolution_timeline(user_id: str, limit: int = 90, source: Optional[str] 
         }
     """
     try:
+        _require_authenticated_user(session_token, request, expected_user_id=user_id)
         user = get_user_by_id(user_id)
         if not user:
             raise HTTPException(status_code=404, detail="User not found.")
@@ -1985,12 +2043,9 @@ except ImportError:
         try:
             _, salt, stored = hashed.split(":", 2)
             key = _hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 260000)
-            return key.hex() == stored
+            return hmac.compare_digest(key.hex(), stored)
         except Exception:
             return False
-
-# In-memory reset-token store (adequate for single-instance dev; replace with DB table in prod)
-_reset_tokens: dict[str, tuple[str, float]] = {}  # token -> (user_id, expires_epoch)
 
 
 class AuthRegisterPayload(BaseModel):
@@ -2015,28 +2070,24 @@ class AuthResetPayload(BaseModel):
 
 
 def _get_user_password_hash(user_id: str) -> Optional[str]:
-    """Fetch password_hash for a user (None if column missing or not set)."""
+    """Fetch password_hash for a user (None if not set)."""
     try:
-        with get_conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT password_hash FROM users WHERE id = ?", user_id
-            )
-            row = cursor.fetchone()
-            return row[0] if row else None
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.id == user_id).first()
+            return user.password_hash if user else None
     except Exception:
         return None
 
 
 def _set_user_password_hash(user_id: str, password_hash: str) -> None:
+    """Persist password_hash for a user via SQLAlchemy ORM."""
     try:
-        with get_conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
-                password_hash, user_id
-            )
-            conn.commit()
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.id == user_id).first()
+            if not user:
+                raise RuntimeError(f"User {user_id} not found")
+            user.password_hash = password_hash
+            db.commit()
     except Exception as exc:
         raise RuntimeError(f"Could not persist password hash: {exc}") from exc
 
@@ -2044,20 +2095,17 @@ def _set_user_password_hash(user_id: str, password_hash: str) -> None:
 def _find_user_by_email_strict(email: str) -> Optional[dict]:
     """Return user dict if email matches a non-anonymous account row."""
     try:
-        with get_conn() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT id, email, display_name, created_at FROM users WHERE LOWER(email) = LOWER(?)",
-                email.strip()
-            )
-            row = cursor.fetchone()
-            if not row:
+        from sqlalchemy import func
+        normalized = email.strip().lower()
+        with SessionLocal() as db:
+            user = db.query(User).filter(func.lower(User.email) == normalized).first()
+            if not user:
                 return None
             return {
-                "id": str(row[0]),
-                "email": row[1],
-                "display_name": row[2],
-                "created_at": row[3].isoformat() if row[3] else None,
+                "id": str(user.id),
+                "email": user.email,
+                "display_name": user.display_name,
+                "created_at": user.created_at.isoformat() if user.created_at else None,
             }
     except Exception:
         return None
@@ -2103,7 +2151,7 @@ def auth_register(payload: AuthRegisterPayload):
 
 
 @app.post("/auth/login")
-def auth_login(payload: AuthLoginPayload):
+def auth_email_login(payload: AuthLoginPayload):
     """Authenticate with email + password."""
     email = (payload.email or "").strip().lower()
     if not email or not payload.password:
@@ -2132,16 +2180,28 @@ def auth_reset_request(payload: AuthResetRequestPayload):
         return {"requested": True, "message": "If that email exists, a reset link has been sent."}
 
     token = secrets.token_urlsafe(32)
-    expires = time.time() + 3600  # 1 hour
-    _reset_tokens[token] = (user["id"], expires)
+    expires_at = datetime.utcnow() + timedelta(hours=1)
+    with SessionLocal() as db:
+        db.add(PasswordResetToken(
+            token=token,
+            user_id=user["id"],
+            expires_at=expires_at,
+        ))
+        db.commit()
 
     reset_url = f"{_frontend_url() or 'http://localhost:5173'}/reset-password?token={token}"
+    display_name = user.get("display_name") or "Listener"
     try:
         queue_email(
             user_id=user["id"],
-            email_type="password_reset",
             recipient_email=email,
-            template_data={"reset_url": reset_url, "display_name": user.get("display_name", "")},
+            subject="Reset your SonicDNA password",
+            body_html=(
+                f"<p>Hi {display_name},</p>"
+                f"<p>Click <a href=\"{reset_url}\">here</a> to reset your SonicDNA password. "
+                "This link expires in 1 hour.</p>"
+            ),
+            email_type="password_reset",
         )
         process_email_queue()
     except Exception as exc:
@@ -2158,21 +2218,28 @@ def auth_reset_request(payload: AuthResetRequestPayload):
 @app.post("/auth/reset")
 def auth_reset(payload: AuthResetPayload):
     """Complete a password reset using a valid token."""
-    entry = _reset_tokens.get(payload.token)
-    if not entry:
-        raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
-    user_id, expires = entry
-    if time.time() > expires:
-        _reset_tokens.pop(payload.token, None)
-        raise HTTPException(status_code=400, detail="Reset token has expired.")
     if not payload.new_password or len(payload.new_password) < 8:
         raise HTTPException(status_code=400, detail="New password must be at least 8 characters.")
 
     try:
-        _set_user_password_hash(user_id, _hash_password(payload.new_password))
-        _reset_tokens.pop(payload.token, None)
+        with SessionLocal() as db:
+            entry = db.query(PasswordResetToken).filter(
+                PasswordResetToken.token == payload.token
+            ).first()
+            if not entry or entry.used_at is not None:
+                raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
+            if datetime.utcnow() > entry.expires_at:
+                raise HTTPException(status_code=400, detail="Reset token has expired.")
+
+            user_id = str(entry.user_id)
+            _set_user_password_hash(user_id, _hash_password(payload.new_password))
+            entry.used_at = datetime.utcnow()
+            db.commit()
+
         user = get_user_by_id(user_id)
         return {**issue_public_session(user), "password_reset": True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Password reset failed", e))
 
@@ -2220,15 +2287,13 @@ def get_public_profile(display_name: str):
 # ════════════════════════════════════════════
 
 @app.post("/compatibility/compare")
-def compare_users(payload: CompareUsersPayload):
+def compare_users(payload: CompareUsersPayload, request: Request):
     """
     Compare two users' music genomes.
     Returns detailed compatibility breakdown.
     """
     try:
-        user_a_id = resolve_payload_user(payload.session_token, payload.user_a_id)
-        if not user_a_id:
-            raise HTTPException(status_code=401, detail="Invalid current user session.")
+        user_a_id = _require_authenticated_user(payload.session_token, request)
 
         user_b_id = payload.user_b_id
         snapshot_b_id = payload.snapshot_b_id
@@ -2269,12 +2334,10 @@ def get_compatibility(user_a_id: str, user_b_id: str):
 # ════════════════════════════════════════════
 
 @app.post("/share/create")
-def create_share(payload: ShareLinkPayload, background_tasks: BackgroundTasks):
+def create_share(payload: ShareLinkPayload, background_tasks: BackgroundTasks, request: Request):
     """Create a shareable link for a user's quiz result."""
     try:
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
         snapshot_id = payload.snapshot_id or latest_snapshot_or_error(user_id, "current_user")
         link = generate_share_link(
             user_id,
@@ -2339,12 +2402,10 @@ def get_share(share_code: str):
 
 
 @app.post("/share/{share_code}/complete")
-def complete_share(share_code: str, payload: CompleteShareLinkPayload, background_tasks: BackgroundTasks):
+def complete_share(share_code: str, payload: CompleteShareLinkPayload, background_tasks: BackgroundTasks, request: Request):
     """Mark share link as completed after friend finishes quiz."""
     try:
-        invitee_user_id = resolve_payload_user(payload.session_token, payload.invitee_user_id)
-        if not invitee_user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        invitee_user_id = _require_authenticated_user(payload.session_token, request)
         invitee_snapshot_id = payload.invitee_snapshot_id or latest_snapshot_or_error(invitee_user_id, "current_user")
         success = complete_share_link(
             share_code,
@@ -2399,24 +2460,16 @@ def get_user_shares(user_id: str, include_expired: bool = False):
 
 
 @app.post("/share/my")
-def get_my_shares(payload: SessionUserPayload, include_expired: bool = False):
+def get_my_shares(payload: SessionUserPayload, request: Request, include_expired: bool = False):
     """Get share links for the current session without exposing internal user IDs."""
     try:
-        user_id = resolve_payload_user(payload.session_token, payload.user_id)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
         links = get_user_share_links(user_id, include_expired)
         return {"share_links": links, "count": len(links)}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Fetch failed", e))
-
-
-@app.get("/share/analytics/{user_id}")
-def get_share_analytics(user_id: str):
-    """Get viral loop analytics for a user."""
-    raise HTTPException(status_code=410, detail="Raw user analytics routes are disabled.")
 
 
 @app.get("/share/analytics/global")
@@ -2429,22 +2482,35 @@ def get_global_analytics():
         raise HTTPException(status_code=500, detail=_production_safe_detail("Global stats fetch failed", e))
 
 
+@app.get("/share/analytics/{user_id}")
+def get_share_analytics(user_id: str):
+    """Get viral loop analytics for a user."""
+    raise HTTPException(status_code=410, detail="Raw user analytics routes are disabled.")
+
+
 # ════════════════════════════════════════════
 # LEADERBOARD & CITY RANKINGS
 # ════════════════════════════════════════════
 
 @app.post("/leaderboard/user/location")
-def save_location(payload: LocationPayload):
+def save_location(payload: LocationPayload, request: Request):
     """Save user's location for leaderboard tracking."""
     try:
+        user_id = _require_authenticated_user(
+            payload.session_token,
+            request,
+            expected_user_id=payload.user_id,
+        )
         save_user_location(
-            payload.user_id,
+            user_id,
             payload.city,
             payload.country,
             payload.region,
             payload.ip_address
         )
         return {"saved": True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Location save failed", e))
 
@@ -2457,22 +2523,6 @@ def get_cities_leaderboard(limit: int = 20, min_users: int = 5):
         return {"cities": cities, "count": len(cities)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Leaderboard fetch failed", e))
-
-
-@app.get("/leaderboard/city/{city}")
-def get_city_stats(city: str):
-    """Get archetype distribution for a specific city."""
-    try:
-        stats = get_city_archetype_distribution(city)
-        
-        if not stats:
-            raise HTTPException(status_code=404, detail="City not found")
-        
-        return stats
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=_production_safe_detail("City stats fetch failed", e))
 
 
 @app.get("/leaderboard/archetype/{archetype_id}/strongholds")
@@ -2493,16 +2543,6 @@ def get_archetype_cities(archetype_id: int, limit: int = 10):
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Strongholds fetch failed", e))
-
-
-@app.get("/leaderboard/global")
-def get_global_stats():
-    """Get global archetype distribution."""
-    try:
-        distribution = get_global_archetype_distribution()
-        return distribution
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=_production_safe_detail("Global stats fetch failed", e))
 
 
 @app.get("/leaderboard/compare/{city_a}/{city_b}")
@@ -2603,7 +2643,12 @@ def get_recommendations(cluster_id: int, region_key: str, limit: int = 20) -> di
 
 
 @app.get("/recommendations/{user_id}")
-def get_user_recommendations(user_id: str):
+def get_user_recommendations(
+    user_id: str,
+    request: Request,
+    session_token: Optional[str] = None,
+):
+    _require_authenticated_user(session_token, request, expected_user_id=user_id)
     # 1. Fetch user snapshot to get archetype and genome
     with SessionLocal() as db_session:
         snap = db_session.query(GenomeSnapshot).filter(
@@ -2672,61 +2717,15 @@ def get_user_recommendations(user_id: str):
         "success": True,
         "archetype": archetype,
         "tracks": tracks_out,
-        "playlist_url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+        "playlist_url": None,
     }
 
-class RecommendationRequest(BaseModel):
-    user_id: str
 
 class PlaylistRequest(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None
+    session_token: Optional[str] = None
     name: str
     track_uris: list[str] = []
-
-@app.post("/recommendations/generate")
-def generate_recommendations(payload: RecommendationRequest):
-    user_id = payload.user_id
-    conn = get_spotify_connection(user_id)
-    if not conn or not conn.get("access_token") or spotify_oauth.token_expired(conn):
-        with SessionLocal() as db_session:
-            snap = db_session.query(GenomeSnapshot).filter(GenomeSnapshot.user_id == user_id).order_by(GenomeSnapshot.taken_at.desc()).first()
-            genome_dict = {}
-            if snap and snap.genome:
-                try:
-                    genome_dict = json.loads(snap.genome) if isinstance(snap.genome, str) else snap.genome
-                except Exception:
-                    genome_dict = {}
-            energy = genome_dict.get("energy", 0.0)
-            valence = genome_dict.get("valence", 0.0)
-        
-        # Hard fallback: generate 10 tracks using energy and valence
-        fallback_tracks = []
-        for i in range(10):
-            fallback_tracks.append({
-                "id": f"fallback_{i}",
-                "name": f"Curated Track {i+1}",
-                "artist": "SonicDNA",
-                "album": "The Journey",
-                "preview_url": None,
-                "image_url": "https://via.placeholder.com/300",
-                "energy": energy,
-                "valence": valence
-            })
-        return {"tracks": fallback_tracks, "narrative": "Based on your genome profile."}
-    
-    # Try fetching from Spotify Web API
-    try:
-        import requests
-        headers = {"Authorization": f"Bearer {conn['access_token']}"}
-        res = requests.get("https://api.spotify.com/v1/recommendations?seed_genres=pop,electronic&limit=10", headers=headers, timeout=5)
-        if res.status_code == 200:
-            tracks = res.json().get("tracks", [])
-            tracks_data = [{"id": t.get("id"), "name": t.get("name"), "artist": t["artists"][0]["name"] if t.get("artists") else "Unknown", "album": t.get("album", {}).get("name", "Unknown"), "preview_url": t.get("preview_url"), "image_url": t.get("album", {}).get("images", [{}])[0].get("url") if t.get("album", {}).get("images") else None, "energy": 0.5, "valence": 0.5} for t in tracks]
-            return {"tracks": tracks_data, "narrative": "Based on your genome profile."}
-    except:
-        pass
-        
-    return {"tracks": [], "narrative": ""}
 
 # ════════════════════════════════════════════
 # METADATA ENDPOINTS
@@ -2756,11 +2755,12 @@ def get_profile(user_id: str):
 # ════════════════════════════════════════════
 
 @app.post("/admin/process_email_queue")
-def process_emails(max_batch: int = 10):
+def process_emails(request: Request, max_batch: int = 10):
     """
     Manually trigger email queue processing.
     In production, this should be called by a cron job.
     """
+    _require_admin_token(request)
     try:
         process_email_queue(max_batch)
         return {"processed": True, "max_batch": max_batch}
@@ -2824,61 +2824,6 @@ def _generate_user_playlist_internal(
     timeline = get_user_timeline(user_id)
     if not timeline:
         raise HTTPException(status_code=404, detail="No genome data for user")
-
-    # Try to consume hybrid recommendation cache first
-    try:
-        from app_database import SessionLocal
-        from models.recommendation_models import RecommendationCache
-        db = SessionLocal()
-        try:
-            cached_rec = db.query(RecommendationCache).filter(
-                RecommendationCache.user_id == user_id,
-                RecommendationCache.expires_at > datetime.utcnow()
-            ).order_by(RecommendationCache.created_at.desc()).first()
-
-            if cached_rec:
-                print(f"[playlist.session] Consuming hybrid recommendation cache for user={user_id}")
-                rec_data = json.loads(cached_rec.recommendations_json)
-                playlist_tracks = []
-                for t in rec_data.get("tracks", []):
-                    playlist_tracks.append({
-                        "id": t["spotify_uri"].split(":")[-1] if ":" in t["spotify_uri"] else t["spotify_uri"],
-                        "uri": t["spotify_uri"],
-                        "name": t["track_name"],
-                        "artist": t["artist_name"],
-                        "popularity": t["popularity"],
-                        "reason": t["reason"],
-                        "duration_ms": t.get("duration_ms", 180000)
-                    })
-
-                # Save generated playlist to database
-                try:
-                    save_generated_playlist(
-                        user_id=user_id,
-                        playlist_name=f"{rec_data.get('archetype', 'Genome')} · Playlist",
-                        playlist_type=session_type or "hybrid_recommendation",
-                        tracks=playlist_tracks,
-                        description=rec_data.get("narrative", "") or "Tuned to your music genome archetype.",
-                    )
-                except Exception as e:
-                    print(f"[warning] Failed to save generated playlist to DB: {e}")
-
-                response = {
-                    "playlist_name": f"{rec_data.get('archetype', 'Genome')} · Playlist",
-                    "description": rec_data.get("narrative", "") or "Tuned to your music genome archetype.",
-                    "tracks": playlist_tracks,
-                    "size": len(playlist_tracks),
-                    "target_minutes": target_minutes or 47,
-                    "actual_minutes": len(playlist_tracks) * 3,
-                    "type": session_type or "hybrid_recommendation",
-                }
-                if include_explanations:
-                    response["recommendation_explanations"] = {t["id"]: t["reason"] for t in playlist_tracks}
-                return response
-        finally:
-            db.close()
-    except Exception as e:
-        print(f"[playlist.session.warn] Cache lookup failed, falling back: {e}")
 
     latest = timeline[0]
     genome = latest["genome"]
@@ -2948,13 +2893,12 @@ def _generate_user_playlist_internal(
 def generate_session_playlist(
     cluster_id: int,
     payload: SessionUserPayload,
+    request: Request,
     playlist_size: int = 20,
     target_minutes: Optional[int] = None,
     include_explanations: bool = False,
 ):
-    user_id = resolve_payload_user(payload.session_token, payload.user_id)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid session.")
+    user_id = _require_authenticated_user(payload.session_token, request)
     target_minutes = target_minutes or payload.target_minutes or payload.requested_minutes
     with _latency_span("recommendation_total", "playlist_session"):
         return _generate_user_playlist_internal(
@@ -2970,17 +2914,17 @@ def generate_session_playlist(
 @app.post("/playlist/seasonal")
 def generate_seasonal_playlist(
     payload: SessionUserPayload,
+    request: Request,
     playlist_size: int = 20,
     include_explanations: bool = False,
 ):
-    user_id = resolve_payload_user(payload.session_token, payload.user_id)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid session.")
+    user_id = _require_authenticated_user(payload.session_token, request)
 
     timeline = get_user_timeline(user_id)
     if not timeline:
         raise HTTPException(status_code=404, detail="No genome data for user")
-    cluster_id = timeline[0].get("cluster_id") or 3
+    archetype_id = timeline[0].get("archetype_id")
+    cluster_id = archetype_id if archetype_id is not None else 3
 
     # Determine seasonal mood
     month = datetime.now().month
@@ -3010,17 +2954,17 @@ def generate_seasonal_playlist(
 @app.post("/playlist/discovery")
 def generate_discovery_playlist(
     payload: SessionUserPayload,
+    request: Request,
     playlist_size: int = 20,
     include_explanations: bool = False,
 ):
-    user_id = resolve_payload_user(payload.session_token, payload.user_id)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid session.")
+    user_id = _require_authenticated_user(payload.session_token, request)
 
     timeline = get_user_timeline(user_id)
     if not timeline:
         raise HTTPException(status_code=404, detail="No genome data for user")
-    cluster_id = timeline[0].get("cluster_id") or 3
+    archetype_id = timeline[0].get("archetype_id")
+    cluster_id = archetype_id if archetype_id is not None else 3
 
     target_minutes = payload.target_minutes or payload.requested_minutes or 30
 
@@ -3286,11 +3230,12 @@ def legacy_spotify_callback(code: Optional[str] = None, state: Optional[str] = N
 
 @app.get("/api/debug/verify-genome")
 @app.post("/api/debug/verify-genome")
-def api_verify_genome():
+def api_verify_genome(request: Request):
     """
     Run end-to-end database genome persistence diagnostics.
     Tests mock user insert, sanitizer cleansing, and in-place profile updates without duplication.
     """
+    _require_admin_token(request)
     with _latency_span("debug_api", "verify_genome"):
         result = run_genome_verification()
         status_code = 200 if result.get("status") == "passed" else 500
@@ -3298,10 +3243,11 @@ def api_verify_genome():
 
 
 @app.post("/api/email/trigger-reminders")
-def api_trigger_email_reminders(min_days: int = 7, force: bool = False):
+def api_trigger_email_reminders(request: Request, min_days: int = 7, force: bool = False):
     """
     Trigger scheduled Taste Genome recalibration reminder emails.
     """
+    _require_admin_token(request)
     with _latency_span("email_api", "trigger_reminders"):
         result = trigger_recalibration_reminders(min_days_since_calibration=min_days, force=force)
         return result
@@ -3317,11 +3263,9 @@ def spotify_status(session_token: str):
 
 
 @app.post("/spotify/disconnect")
-def spotify_disconnect(payload: SessionUserPayload):
+def spotify_disconnect(payload: SessionUserPayload, request: Request):
     with _latency_span("spotify_api", "spotify_disconnect"):
-        user_id = resolve_session_token(payload.session_token) or payload.user_id
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid SonicDNA session.")
+        user_id = _require_authenticated_user(payload.session_token, request)
         delete_spotify_connection(user_id)
         return {"connected": False, "disconnected": True}
 
@@ -3346,24 +3290,76 @@ def save_spotify_track(payload: SaveSpotifyTrackPayload):
                 print(f"[spotify.save] Refreshing expired token for user={user_id}")
                 tokens = spotify_oauth.refresh_access_token(connection["refresh_token"])
                 access_token = tokens["access_token"]
-                expires_in = tokens.get("expires_in", 3600)
-                token_expires_at = (datetime.utcnow() + timedelta(seconds=expires_in)).isoformat()
+                expires_in = int(tokens.get("expires_in", 3600))
                 update_spotify_tokens(
                     user_id=user_id,
                     access_token=access_token,
+                    expires_in=expires_in,
                     refresh_token=tokens.get("refresh_token") or connection["refresh_token"],
-                    expires_at=token_expires_at,
                 )
             except Exception as e:
-                print(f"[error] Spotify token refresh failed: {e}")
+                print(f"[error] Spotify token refresh failed: {_redact_for_log(e)}")
                 raise HTTPException(status_code=401, detail="Spotify connection needs re-authentication.")
 
         try:
             spotify_oauth.save_track_for_user(access_token, payload.track_id)
             return {"saved": True, "track_id": payload.track_id}
         except Exception as e:
-            print(f"[error] Spotify save track failed: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to save track: {str(e)}")
+            print(f"[error] Spotify save track failed: {_redact_for_log(e)}")
+            raise HTTPException(status_code=500, detail=_production_safe_detail("Failed to save track", e))
+
+
+@app.post("/recommendations/playlist")
+def create_playlist(payload: PlaylistRequest, request: Request):
+    user_id = _require_authenticated_user(
+        payload.session_token,
+        request,
+        expected_user_id=payload.user_id,
+    )
+    conn = get_spotify_connection(user_id)
+    if not conn or not conn.get("access_token"):
+        return {"success": False, "export": True, "error": "No Spotify token"}
+
+    # Refresh token if expired
+    if spotify_oauth.token_expired(conn):
+        new_tokens = spotify_oauth.refresh_access_token(conn["refresh_token"])
+        if "access_token" in new_tokens:
+            conn["access_token"] = new_tokens["access_token"]
+            save_spotify_connection(
+                user_id,
+                conn["spotify_user_id"],
+                conn["access_token"],
+                conn.get("refresh_token"),
+                int(new_tokens.get("expires_in", 3600)),
+            )
+
+    token = conn["access_token"]
+    user_spotify_id = conn["spotify_user_id"]
+
+    try:
+        # 1. Create playlist
+        res = spotify_oauth._post(
+            token,
+            f"users/{user_spotify_id}/playlists",
+            json_data={"name": payload.name, "public": False, "description": "Generated by SonicDNA"},
+        )
+        if "id" in res:
+            playlist_id = res["id"]
+            playlist_url = res["external_urls"]["spotify"]
+
+            # 2. Add tracks if provided
+            if payload.track_uris:
+                spotify_oauth._post(
+                    token,
+                    f"playlists/{playlist_id}/tracks",
+                    json_data={"uris": payload.track_uris},
+                )
+
+            return {"success": True, "playlist_id": playlist_id, "playlist_url": playlist_url}
+        return {"success": False, "error": "Failed to create playlist"}
+    except Exception as e:
+        print(f"[playlist] Error: {_redact_for_log(e)}")
+        raise HTTPException(status_code=500, detail=_production_safe_detail("Failed to create playlist", e))
 
 
 # ════════════════════════════════════════════
@@ -3395,44 +3391,3 @@ if __name__ == "__main__":
         reload=not _is_production_environment(),
         log_level="info"
     )
-
-@app.post("/recommendations/playlist")
-def create_playlist(payload: PlaylistRequest):
-    conn = get_spotify_connection(payload.user_id)
-    if not conn or not conn.get("access_token"):
-        return {"success": False, "export": True, "error": "No Spotify token"}
-    
-    # Refresh token if expired
-    if spotify_oauth.token_expired(conn):
-        new_tokens = spotify_oauth.refresh_access_token(conn["refresh_token"])
-        if "access_token" in new_tokens:
-            conn["access_token"] = new_tokens["access_token"]
-            save_spotify_connection(payload.user_id, conn["spotify_user_id"], conn["access_token"], conn.get("refresh_token"), new_tokens.get("expires_in", 3600))
-    
-    token = conn["access_token"]
-    user_spotify_id = conn["spotify_user_id"]
-    
-    try:
-        # 1. Create playlist
-        res = spotify_oauth._post(
-            token,
-            f"users/{user_spotify_id}/playlists",
-            json_data={"name": payload.name, "public": False, "description": "Generated by SonicDNA"}
-        )
-        if "id" in res:
-            playlist_id = res["id"]
-            playlist_url = res["external_urls"]["spotify"]
-            
-            # 2. Add tracks if provided
-            if payload.track_uris:
-                spotify_oauth._post(
-                    token,
-                    f"playlists/{playlist_id}/tracks",
-                    json_data={"uris": payload.track_uris}
-                )
-            
-            return {"success": True, "playlist_id": playlist_id, "playlist_url": playlist_url}
-        return {"success": False, "error": "Failed to create playlist"}
-    except Exception as e:
-        print(f"[playlist] Error: {e}")
-        return {"success": False, "export": True, "error": str(e)}
