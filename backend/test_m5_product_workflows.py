@@ -278,10 +278,11 @@ def test_workflow_3_4_5_recommendations_playlists_and_returning_user():
         # Workflow 4: Generate playlists persisted with genome_snapshot_id
         pl_sess = client.post(
             "/playlist/session/0",
-            json={"session_token": token, "count": 12, "session_type": "focus"},
+            params={"playlist_size": 12},
+            json={"session_token": token, "session_type": "focus"},
         )
         assert pl_sess.status_code == 200
-        assert len(pl_sess.json()["tracks"]) >= 10
+        assert len(pl_sess.json()["tracks"]) == 12
 
         pl_disc = client.post(
             "/playlist/discovery",

@@ -145,21 +145,24 @@ def test_mood_and_intent_conditioning():
 
         bpm_energetic = sum(t["bpm"] for t in res_energetic["tracks"]) / len(res_energetic["tracks"])
         bpm_calm = sum(t["bpm"] for t in res_calm["tracks"]) / len(res_calm["tracks"])
-        assert bpm_energetic >= bpm_calm, (
-            f"Expected energetic mood avg BPM ({bpm_energetic:.1f}) >= calm ({bpm_calm:.1f})"
+        assert bpm_energetic > bpm_calm, (
+            f"Expected energetic mood avg BPM ({bpm_energetic:.1f}) > calm ({bpm_calm:.1f})"
         )
+        energetic_keys = [(t["track_name"], t["artist_name"]) for t in res_energetic["tracks"]]
+        calm_keys = [(t["track_name"], t["artist_name"]) for t in res_calm["tracks"]]
+        assert energetic_keys != calm_keys
 
-        res_stretch = svc.generate(
-            RecRequest(user_id=uid, mood="focus", intent="stretch", discovery_ratio=0.85, use_cache=False)
+        res_discovery = svc.generate(
+            RecRequest(user_id=uid, mood="focus", intent="discovery", discovery_ratio=0.85, use_cache=False)
         )
-        res_comfort = svc.generate(
-            RecRequest(user_id=uid, mood="focus", intent="comfort", discovery_ratio=0.15, use_cache=False)
+        res_familiarity = svc.generate(
+            RecRequest(user_id=uid, mood="focus", intent="familiarity", discovery_ratio=0.15, use_cache=False)
         )
-        assert res_stretch["source"] == "hybrid_engine"
-        assert res_comfort["source"] == "hybrid_engine"
-        stretch_keys = {(t["track_name"], t["artist_name"]) for t in res_stretch["tracks"]}
-        comfort_keys = {(t["track_name"], t["artist_name"]) for t in res_comfort["tracks"]}
-        assert stretch_keys != comfort_keys or res_stretch["tracks"][0] != res_comfort["tracks"][0]
+        assert res_discovery["source"] == "hybrid_engine"
+        assert res_familiarity["source"] == "hybrid_engine"
+        discovery_order = [(t["track_name"], t["artist_name"]) for t in res_discovery["tracks"]]
+        familiarity_order = [(t["track_name"], t["artist_name"]) for t in res_familiarity["tracks"]]
+        assert discovery_order != familiarity_order
 
 
 def test_negative_preference_conditioning_and_cache_invalidation():
