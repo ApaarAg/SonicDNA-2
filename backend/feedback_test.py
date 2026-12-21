@@ -32,10 +32,8 @@ def test_track_feedback_redacts_canonical_identity_and_serializes_schema():
     assert payload["privacy"]["canonical_identity_stored"] is False
 
 
-def test_feedback_store_records_events_without_database_coupling():
-    scratch = Path(__file__).parent / "__pycache__" / "feedback_test_events.jsonl"
-    if scratch.exists():
-        scratch.unlink()
+def test_feedback_store_records_events_without_database_coupling(tmp_path):
+    scratch = tmp_path / "feedback_test_events.jsonl"
     store = JsonlFeedbackStore(scratch)
     event = PlaylistFeedback(
         feedback_subject_id="anon-subject",
@@ -54,7 +52,6 @@ def test_feedback_store_records_events_without_database_coupling():
     assert len(loaded) == 1
     assert loaded[0]["event_type"] == "playlist_feedback"
     assert loaded[0]["repetitiveness_complaint"] is True
-    scratch.unlink()
 
 
 def test_feedback_analysis_reports_acceptance_fatigue_flow_and_session_signals():

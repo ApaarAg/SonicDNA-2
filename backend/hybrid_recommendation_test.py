@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 import main
 import hashlib
 import recommendations
-recommendations.get_user_spotify_tracks = lambda user_id: []
 
 from app_database import Base, get_db
 from genome_evolution import GenomeSnapshot, User
@@ -68,10 +67,11 @@ def override_get_db():
     finally:
         db.close()
 
-main.app.dependency_overrides[get_db] = override_get_db
-
 @pytest.fixture(scope="module", autouse=True)
 def setup_db():
+    mp = pytest.MonkeyPatch()
+    mp.setattr(recommendations, "get_user_spotify_tracks", lambda user_id: [])
+    main.app.dependency_overrides[get_db] = override_get_db
     Base.metadata.create_all(bind=engine)
     
     # Pre-seed User, Snapshot, and model configs
@@ -98,10 +98,14 @@ def setup_db():
     db.commit()
     db.close()
     
-    yield
-    
-    # Cleanup
-    Base.metadata.drop_all(bind=engine)
+    try:
+        yield
+    finally:
+        # Cleanup
+        main.app.dependency_overrides.clear()
+        mp.undo()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 def test_generate_recommendations_workflow():
     client = TestClient(main.app)

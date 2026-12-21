@@ -90,6 +90,11 @@ def test_03_full_user_onboarding_journey():
     assert status == 200
     clips = clips_data if isinstance(clips_data, list) else clips_data.get("clips", [])
     assert len(clips) >= 8
+    for clip in clips:
+        audio_url = clip.get("audio_url")
+        assert audio_url
+        with urllib.request.urlopen(f"{BASE_URL}{audio_url}" if audio_url.startswith("/") else audio_url, timeout=15) as audio_resp:
+            assert audio_resp.status == 200
 
     # Step 4: Submit clip ratings
     clip_ratings = [{"clip_id": c["clip_id"], "rating": 5} for c in clips[:4]]
@@ -141,7 +146,7 @@ def test_03_full_user_onboarding_journey():
 
     # Step 8: Generate Flow Playlist
     status, playlist_resp = request_json("POST", f"/playlist/session/{cluster_id}", {
-        "user_id": user_id,
+        "session_token": session_token,
         "count": 10,
         "region": "japan"
     })
@@ -156,7 +161,7 @@ def test_03_full_user_onboarding_journey():
 
     # Step 10: Create and Fetch Share Link
     status, share_resp = request_json("POST", "/share/create", {
-        "user_id": user_id,
+        "session_token": session_token,
         "genome_data": {
             "archetype": analysis_result["archetype"],
             "cluster_id": cluster_id,
@@ -225,7 +230,7 @@ def test_04_social_and_compatibility():
     })
 
     _, share_b = request_json("POST", "/share/create", {
-        "user_id": user_b_id,
+        "session_token": token_b,
         "genome_data": result_b
     })
     share_code_b = share_b["share_code"]

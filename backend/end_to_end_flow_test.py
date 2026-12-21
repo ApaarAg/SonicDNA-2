@@ -88,17 +88,21 @@ def test_analyze_adaptive_uses_clip_fallback_when_ai_provider_fails(monkeypatch)
 
     monkeypatch.setattr(main, "groq_client", BrokenGroq())
 
-    payload = main.AdaptiveOpenPayload(
-        answers=["I like bright energetic music because it keeps me moving."],
-        clip_ratings=[
-            {"clip_id": "cal_01", "rating": 5},
-            {"clip_id": "cal_02", "rating": 4},
-            {"clip_id": "cal_03", "rating": 2},
-        ],
-        region="global_english",
+    client = TestClient(main.app)
+    res = client.post(
+        "/analyze_adaptive",
+        json={
+            "answers": ["I like bright energetic music because it keeps me moving."],
+            "clip_ratings": [
+                {"clip_id": "cal_01", "rating": 5},
+                {"clip_id": "cal_02", "rating": 4},
+                {"clip_id": "cal_03", "rating": 2},
+            ],
+            "region": "global_english",
+        },
     )
-
-    result = main.analyze_adaptive(payload)
+    assert res.status_code == 200
+    result = res.json()
 
     assert result["source"] in {"adaptive_clip_fallback", "adaptive_blend"}
     assert result["genome_features"]

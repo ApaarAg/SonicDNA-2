@@ -1,51 +1,70 @@
-import os
 import uuid
 import json
-from datetime import datetime
-from app_database import SessionLocal, User, GenomeSnapshot, migrate_database
-from main import app
-from fastapi.testclient import TestClient
+from app_database import SessionLocal, User, GenomeSnapshot, GenomeComparison, migrate_database
 
-client = TestClient(app)
 
 def test_comparison():
     migrate_database()
-    with SessionLocal() as db:
-        u1_id = str(uuid.uuid4())
-        u2_id = str(uuid.uuid4())
-        
-        # User 1
-        u1 = User(id=u1_id, display_name="Test User A")
-        db.add(u1)
-        snap1 = GenomeSnapshot(
-            id=str(uuid.uuid4()),
-            user_id=u1_id,
-            genome=json.dumps({"energy": 0.8, "valence": 0.8}),
-            archetype_name="Neon Dreamer"
-        )
-        db.add(snap1)
-        
-        # User 2
-        u2 = User(id=u2_id, display_name="Test User B")
-        db.add(u2)
-        snap2 = GenomeSnapshot(
-            id=str(uuid.uuid4()),
-            user_id=u2_id,
-            genome=json.dumps({"energy": 0.9, "valence": 0.7}),
-            archetype_name="Sonic Explorer"
-        )
-        db.add(snap2)
-        
-        db.commit()
-        
-    print(f"Testing direct compare for {u1_id} and {u2_id}")
-    
-    # We will need a token to hit /compatibility/compare. Let's create a fake session token
-    # Wait, the auth is handled by resolve_payload_user which checks redis or the token.
-    # To test without a real token, I can mock it or use the backend function directly.
-    from main import compare_internal
-    result = compare_internal(u1_id, u2_id)
-    print("Comparison Result:", json.dumps(result, indent=2))
+    u1_id = str(uuid.uuid4())
+    u2_id = str(uuid.uuid4())
+    snap1_id = str(uuid.uuid4())
+    snap2_id = str(uuid.uuid4())
+
+    try:
+        with SessionLocal() as db:
+            u1 = User(id=u1_id, display_name="Test User A")
+            db.add(u1)
+            snap1 = GenomeSnapshot(
+                id=snap1_id,
+                user_id=u1_id,
+                genome=json.dumps({"energy": 0.8, "valence": 0.8}),
+                archetype_name="Neon Dreamer",
+            )
+            db.add(snap1)
+
+            u2 = User(id=u2_id, display_name="Test User B")
+            db.add(u2)
+            snap2 = GenomeSnapshot(
+                id=snap2_id,
+                user_id=u2_id,
+                genome=json.dumps({"energy": 0.9, "valence": 0.7}),
+                archetype_name="Sonic Explorer",
+            )
+            db.add(snap2)
+
+            db.commit()
+
+        from main import compare_internal
+
+        result = compare_internal(u1_id, u2_id)
+
+        assert isinstance(result, dict)
+        assert isinstance(result["score"], (int, float))
+        assert 0 <= result["score"] <= 100
+        assert isinstance(result["tier"], dict) and result["tier"].get("tier")
+        assert isinstance(result["genome_similarity"], (int, float))
+        assert 0 <= result["genome_similarity"] <= 100
+        assert isinstance(result["archetype_chemistry"], (int, float))
+        assert 0 <= result["archetype_chemistry"] <= 100
+        assert isinstance(result["pairing"], dict)
+        assert result["pairing"].get("user_a") == "Neon Dreamer"
+        assert result["pairing"].get("user_b") == "Sonic Explorer"
+        assert isinstance(result["users"], dict)
+        assert result["users"].get("user_a") == "Test User A"
+        assert result["users"].get("user_b") == "Test User B"
+    finally:
+        with SessionLocal() as db:
+            db.query(GenomeComparison).filter(
+                (GenomeComparison.user_a_id.in_([u1_id, u2_id]))
+                | (GenomeComparison.user_b_id.in_([u1_id, u2_id]))
+            ).delete(synchronize_session=False)
+            db.query(GenomeSnapshot).filter(
+                GenomeSnapshot.id.in_([snap1_id, snap2_id])
+            ).delete(synchronize_session=False)
+            db.query(User).filter(
+                User.id.in_([u1_id, u2_id])
+            ).delete(synchronize_session=False)
+            db.commit()
 
 if __name__ == "__main__":
     test_comparison()

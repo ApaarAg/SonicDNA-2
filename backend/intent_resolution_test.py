@@ -11,9 +11,63 @@ from __future__ import annotations
 
 import sys
 import os
+import pytest
 
 # Ensure backend is on path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(autouse=True)
+def _ensure_semantic_ranker(monkeypatch):
+    """Provide a deterministic concept-vector ranker when sentence_transformers is unavailable."""
+    from config import session_intents
+    if session_intents._get_intent_embeddings() is not None:
+        return
+
+    import numpy as np
+
+    # Orthogonal semantic concept buckets matching SonicDNA intent profiles
+    concepts = [
+        ("focus", ("focus", "study", "studying", "concentrate", "deep", "work", "coding", "reading")),
+        ("workout", ("workout", "gym", "pumping", "iron", "running", "exercise", "cardio")),
+        ("night_drive", ("night", "drive", "driving", "midnight", "city", "neon", "late", "highway")),
+        ("heartbreak", ("heartbreak", "breakup", "sad", "cry", "pain", "loss", "lonely", "melancholy")),
+        ("confidence", ("confidence", "boss", "powerful", "swagger", "bold", "empower", "hype")),
+        ("calm", ("calm", "chill", "vibes", "relax", "ambient", "quiet", "sleep")),
+        ("party", ("party", "dance", "club", "celebrate", "upbeat", "groove")),
+        ("rage", ("rage", "angry", "aggressive", "intense", "heavy", "metal")),
+        ("healing", ("healing", "heal", "recovery", "gentle", "soothing")),
+        ("nostalgia", ("nostalgia", "memories", "throwback", "retro", "past")),
+        ("romantic", ("romantic", "love", "date", "intimate", "sensual", "tender")),
+        ("generic", ("__generic_only__",)),
+    ]
+
+    def _embed(text: str) -> np.ndarray:
+        positive_text = text.lower().split("not:")[0]
+        tokens = set(positive_text.replace(",", " ").replace(".", " ").split())
+        vec = np.zeros(len(concepts), dtype=float)
+        for idx, (_name, kws) in enumerate(concepts):
+            overlap = sum(1 for k in kws if k in tokens)
+            if overlap:
+                vec[idx] = float(overlap)
+        # "music" alone is vague (weakly related to calm, mostly generic)
+        if "music" in tokens and vec.sum() == 0:
+            vec[5] = 0.25
+            vec[11] = 1.0
+        norm = np.linalg.norm(vec)
+        return vec / norm if norm > 0 else vec
+
+    class _DeterministicRanker:
+        def embed_cached(self, text: str):
+            return _embed(text)
+
+        def embed_texts_cached(self, texts):
+            return [_embed(t) for t in texts]
+
+    monkeypatch.setattr(session_intents, "_intent_embeddings", None)
+    monkeypatch.setattr(session_intents, "_get_ranker", lambda: _DeterministicRanker())
+    yield
+    monkeypatch.setattr(session_intents, "_intent_embeddings", None)
 
 _passed = 0
 _failed = 0
@@ -22,16 +76,15 @@ _errors = []
 
 def _check(label: str, condition: bool, detail: str = ""):
     global _passed, _failed
-    if condition:
-        _passed += 1
-        print(f"  ✓ {label}")
-    else:
+    msg = f"  ✗ {label}"
+    if detail:
+        msg += f" — {detail}"
+    if not condition:
         _failed += 1
-        msg = f"  ✗ {label}"
-        if detail:
-            msg += f" — {detail}"
-        print(msg)
         _errors.append(label)
+    assert condition, msg
+    _passed += 1
+    print(f"  ✓ {label}")
 
 
 def test_exact_name_match():
