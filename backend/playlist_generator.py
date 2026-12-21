@@ -1115,6 +1115,9 @@ class PlaylistGenerator:
         )
 
         self._remember_served_tracks(region_key, playlist_tracks)
+        for track in playlist_tracks:
+            if not track.get("preview_url"):
+                track["preview_url"] = self._resolve_fallback_preview_url(track, region_key)
         characteristics = self._analyze_playlist(playlist_tracks)
         characteristics["discovery_count"] = sum(1 for t in playlist_tracks if t.get("source") == "discovery")
         characteristics["library_count"] = len(playlist_tracks) - characteristics["discovery_count"]
@@ -1218,6 +1221,9 @@ class PlaylistGenerator:
             discovered_scored = self._mood_filter_with_fallback(discovered_scored, mood, "discovery", region_key, genome)
 
         playlist_tracks = [item["track"] for item in discovered_scored[:playlist_size]]
+        for track in playlist_tracks:
+            if not track.get("preview_url"):
+                track["preview_url"] = self._resolve_fallback_preview_url(track, region_key)
         characteristics = self._analyze_playlist(playlist_tracks)
         return {
             "name": f"Pure {region_key.replace('_', ' ').title()} Discovery",
@@ -1495,43 +1501,178 @@ class PlaylistGenerator:
                 print(f"[flow_eval.error] {_fe}")
 
     def _fetch_audio_features_batch(self, tracks: List[dict]) -> List[dict]:
-        tracks_needing_features = [t for t in tracks if "danceability" not in t]
-        if not tracks_needing_features:
-            return tracks
-
-        for track in tracks_needing_features:
-            fallback = self._heuristic_audio_features(track)
-            track.update(fallback)
-            track["feature_source"] = "heuristic"
-            track.setdefault("source", "discovery")
+        for track in tracks:
+            if "danceability" not in track:
+                fallback = self._heuristic_audio_features(track)
+                track.update(fallback)
+                track["feature_source"] = "heuristic"
+                track.setdefault("source", "discovery")
+            if not track.get("preview_url"):
+                track["preview_url"] = self._resolve_fallback_preview_url(track, track.get("region"))
 
         return tracks
+
+    _STYLE_PRIORS = {
+        "ambient": (0.28, 0.28, 0.30, 0.58, 0.78, 0.03, 84.0),
+        "classical": (0.22, 0.26, 0.32, 0.88, 0.86, 0.03, 80.0),
+        "jazz": (0.54, 0.44, 0.56, 0.68, 0.48, 0.05, 104.0),
+        "electronic": (0.76, 0.82, 0.56, 0.08, 0.46, 0.06, 128.0),
+        "hip-hop": (0.78, 0.70, 0.54, 0.14, 0.04, 0.26, 98.0),
+        "acoustic": (0.44, 0.36, 0.44, 0.78, 0.16, 0.04, 94.0),
+        "indie": (0.54, 0.54, 0.44, 0.36, 0.20, 0.05, 112.0),
+        "latin": (0.80, 0.76, 0.76, 0.22, 0.03, 0.08, 112.0),
+        "afrobeats": (0.82, 0.74, 0.74, 0.24, 0.04, 0.09, 108.0),
+        "pop": (0.72, 0.72, 0.68, 0.18, 0.03, 0.06, 120.0),
+        "city_pop": (0.73, 0.64, 0.68, 0.28, 0.08, 0.04, 112.0),
+        "melodic_ballad": (0.45, 0.40, 0.40, 0.64, 0.08, 0.04, 88.0),
+        "high_energy_dance": (0.80, 0.84, 0.72, 0.12, 0.04, 0.08, 128.0),
+    }
+
+    _STYLE_KEYWORDS = (
+        ("ambient", ("ambient", "drone", "newage", "post-rock", "brian eno", "aphex twin", "sigur", "boards of canada", "thom yorke", "patrick watson")),
+        ("classical", ("classical", "neo-classical", "piano", "symphony", "chamber", "max richter", "einaudi", "arnalds", "nils frahm", "instrumental", "score")),
+        ("jazz", ("jazz", "nu-jazz", "bossa", "miles davis", "kamasi", "khruangbin", "jobim", "buena vista", "cartola")),
+        ("electronic", ("electronic", "edm", "techno", "house", "synth", "drum and bass", "trip-hop", "nu-disco", "daft punk", "justice", "deadmau5", "skrillex", "prodigy", "burial", "kavinsky", "bonobo", "odesza", "m83")),
+        ("hip-hop", ("hip-hop", "hip hop", "rap", "trap", "spoken", "kendrick", "nas", "mf doom", "wu-tang", "j. cole", "kanye", "mac miller", "sidhu moose", "shubh", "ap dhillon", "wegz", "creepy nuts")),
+        ("acoustic", ("acoustic", "folk", "singer-songwriter", "bon iver", "nick drake", "elliott smith", "tracy chapman", "sufjan", "phoebe bridgers", "hozier", "lord huron", "anuv jain", "prateek kuhad", "edith piaf", "fairuz", "umm kulthum", "silvio", "gal costa", "toquinho", "aimyon")),
+        ("city_pop", ("mariya takeuchi", "miki matsubara", "fujii kaze", "plastic love", "stay with me")),
+        ("melodic_ballad", ("arijit singh", "sid sriram", "bombay jayashri", "shreya ghoshal", "pradeep kumar", "amr diab", "sherine", "nancy ajram", "zaho de sagazan", "billie eilish", "lewis capaldi", "chico buarque", "satinder sartaaj", "hikaru utada", "yuuri", "kenshi yonezu", "iu", "indila", "zaz")),
+        ("high_energy_dance", ("kuthu", "bhangra", "anirudh", "diljit", "stromae", "aya nakamura", "yoasobi", "bts", "blackpink", "newjeans", "aespa", "stray kids", "le sserafim", "dua lipa")),
+        ("afrobeats", ("afrobeats", "nigeria", "wizkid", "burna boy", "rema", "davido", "ayra starr", "asake", "tems", "tyla")),
+        ("latin", ("latin", "reggaeton", "samba", "brazil", "latin_america", "global_spanish", "bad bunny", "anitta", "karol g", "shakira", "j balvin", "feid", "rosalía", "peso pluma")),
+        ("indie", ("indie", "shoegaze", "dream pop", "alt", "alternative", "rock", "beach house", "radiohead", "mazzy star", "cigarettes after sex", "tame impala", "arctic monkeys", "mitski", "vaundy", "yorushika", "legião urbana", "los hermanos", "luísa sonza", "dean")),
+        ("pop", ("pop", "k-pop", "j-pop", "south_korea", "japan", "india_hindi", "india_tamil", "india_punjabi", "france", "arab_world", "global_arabic")),
+    )
+
+    _PREVIEW_GENRE_KEYWORDS = (
+        ("dark_orchestral", ("dark_orchestral", "cinematic", "orchestral", "score", "soundtrack", "post-rock", "dead can dance")),
+        ("ambient", ("ambient", "drone", "newage", "brian eno", "aphex twin", "boards of canada", "sigur")),
+        ("classical", ("classical", "neo-classical", "piano", "einaudi", "richter", "arnalds", "nils frahm")),
+        ("jazz", ("jazz", "nu-jazz", "bossa", "miles davis", "kamasi", "jobim", "khruangbin")),
+        ("hip-hop", ("hip-hop", "hip hop", "rap", "trap", "spoken", "r&b", "neo-soul", "kendrick", "nas", "mf doom", "sidhu moose", "shubh")),
+        ("electronic", ("electronic", "edm", "techno", "house", "synth", "drum and bass", "trip-hop", "nu-disco", "daft punk", "justice", "deadmau5", "skrillex", "prodigy")),
+        ("latin", ("latin", "afrobeats", "reggaeton", "samba", "brazil", "nigeria", "latin_america", "global_spanish", "bad bunny", "anitta", "wizkid", "burna boy")),
+        ("acoustic", ("acoustic", "folk", "singer-songwriter", "bon iver", "nick drake", "elliott smith", "tracy chapman", "anuv jain", "prateek kuhad")),
+        ("blues", ("blues", "delta")),
+        ("reggae", ("reggae", "dub", "island")),
+        ("indie", ("indie", "shoegaze", "dream pop", "alt", "alternative", "rock", "radiohead", "beach house", "tame impala")),
+        ("pop", ("pop", "funk", "k-pop", "j-pop", "bollywood", "tamil", "punjabi", "hindi", "arabic", "french", "japan", "south_korea", "france", "arab_world")),
+    )
+
+    @classmethod
+    def _resolve_fallback_preview_url(cls, track: dict, region_key: Optional[str] = None) -> str:
+        try:
+            from dynamic_clips import CURATED_FALLBACK_PREVIEWS
+        except Exception:
+            CURATED_FALLBACK_PREVIEWS = {}
+
+        genres_raw = track.get("genres") or []
+        if isinstance(genres_raw, str):
+            genres_raw = [genres_raw]
+        text = " ".join([
+            str(track.get("genre", "")),
+            " ".join(str(g) for g in genres_raw),
+            str(region_key or track.get("region", "")),
+            str(track.get("name", "")),
+            str(track.get("artist", "")),
+            str(track.get("album", "")),
+        ]).lower()
+
+        chosen_genre = None
+        for preview_key, keywords in cls._PREVIEW_GENRE_KEYWORDS:
+            if any(kw in text for kw in keywords):
+                chosen_genre = preview_key
+                break
+
+        if not chosen_genre:
+            inst = float(track.get("instrumentalness") or 0.0)
+            acous = float(track.get("acousticness") or 0.3)
+            speech = float(track.get("speechiness") or 0.05)
+            energy = float(track.get("energy") or 0.5)
+            valence = float(track.get("valence") or 0.5)
+            dance = float(track.get("danceability") or 0.5)
+            if inst >= 0.60:
+                chosen_genre = "ambient"
+            elif acous >= 0.65:
+                chosen_genre = "acoustic"
+            elif speech >= 0.16:
+                chosen_genre = "hip-hop"
+            elif energy >= 0.72 and acous < 0.22:
+                chosen_genre = "electronic"
+            elif valence >= 0.60 and dance >= 0.62:
+                chosen_genre = "pop"
+            else:
+                chosen_genre = "indie"
+
+        bucket = CURATED_FALLBACK_PREVIEWS.get(chosen_genre) or CURATED_FALLBACK_PREVIEWS.get("indie") or []
+        if bucket:
+            seed_str = f"{track.get('name', '')}|{track.get('artist', '')}"
+            idx = int(hashlib.sha1(seed_str.encode("utf-8")).hexdigest()[:8], 16) % len(bucket)
+            url = bucket[idx].get("preview_url")
+            if url:
+                return url
+
+        return "/audio/Melancholic%20indiealt/melancholic_indiealt_01.mp3"
 
     def _heuristic_audio_features(self, track: dict) -> dict:
         text = self._track_text(track)
         popularity = max(0, min(track.get("popularity", 45), 100)) / 100
         duration_ms = track.get("duration_ms") or 180_000
-        duration_energy = 0.08 if 130_000 <= duration_ms <= 260_000 else -0.03
+        duration_energy = 0.06 if 130_000 <= duration_ms <= 240_000 else (-0.05 if duration_ms > 310_000 else 0.0)
 
-        dance_terms = ["dance", "party", "bhangra", "pop", "hit", "club", "kuthu", "beat"]
-        calm_terms = ["chill", "lofi", "soft", "acoustic", "sleep", "study", "smooth"]
-        sad_terms = ["sad", "heart", "alone", "lonely", "slow", "rain"]
-        speech_terms = ["rap", "hip hop", "spoken"]
+        # Resolve baseline style prior from genre / region / artist / title
+        style = None
+        for candidate_style, keywords in self._STYLE_KEYWORDS:
+            if any(term in text for term in keywords):
+                style = candidate_style
+                break
+        base_dance, base_energy, base_valence, base_acoustic, base_inst, base_speech, base_tempo = (
+            self._STYLE_PRIORS.get(style, (0.54, 0.54, 0.50, 0.34, 0.08, 0.05, 112.0))
+        )
 
-        dance_boost = 0.16 if any(term in text for term in dance_terms) else 0
-        calm_boost = 0.14 if any(term in text for term in calm_terms) else 0
-        sad_boost = 0.12 if any(term in text for term in sad_terms) else 0
-        speech_boost = 0.12 if any(term in text for term in speech_terms) else 0
+        dance_terms = ["dance", "party", "bhangra", "pop", "hit", "club", "kuthu", "beat", "groove", "disco"]
+        calm_terms = ["chill", "lofi", "soft", "acoustic", "sleep", "study", "smooth", "calm", "ambient", "nocturne"]
+        sad_terms = ["sad", "heart", "alone", "lonely", "slow", "rain", "melanchol", "moon", "night"]
+        speech_terms = ["rap", "hip hop", "spoken", "freestyle", "cipher"]
 
-        seed = int(hashlib.sha1(str(track.get("id") or text).encode()).hexdigest()[:8], 16)
-        jitter = ((seed % 100) / 1000) - 0.05
+        dance_boost = 0.10 if any(term in text for term in dance_terms) else 0.0
+        calm_boost = 0.12 if any(term in text for term in calm_terms) else 0.0
+        sad_boost = 0.12 if any(term in text for term in sad_terms) else 0.0
+        speech_boost = 0.12 if any(term in text for term in speech_terms) else 0.0
 
-        danceability = self._clamp(0.48 + popularity * 0.20 + dance_boost - calm_boost * 0.3 + jitter)
-        energy = self._clamp(0.46 + popularity * 0.22 + dance_boost + duration_energy - calm_boost + jitter)
-        valence = self._clamp(0.48 + popularity * 0.12 + dance_boost * 0.4 - sad_boost + jitter)
-        acousticness = self._clamp(0.35 + calm_boost - dance_boost * 0.5 - popularity * 0.08)
-        instrumentalness = self._clamp(0.03 + (0.08 if "score" in text else 0))
-        speechiness = self._clamp(0.05 + speech_boost)
+        # Independent deterministic per-feature variation via SHA-1 byte slices
+        seed_input = f"{track.get('id') or ''}|{track.get('name', '')}|{track.get('artist', '')}|{text}"
+        digest = hashlib.sha1(seed_input.encode("utf-8")).digest()
+
+        def _jitter(byte_idx: int, span: float = 0.16) -> float:
+            return (digest[byte_idx] / 255.0 - 0.5) * span
+
+        danceability = round(self._clamp(
+            base_dance + (popularity - 0.5) * 0.14 + dance_boost - calm_boost * 0.35 + _jitter(0, 0.18),
+            0.08, 0.96,
+        ), 3)
+        energy = round(self._clamp(
+            base_energy + (popularity - 0.5) * 0.16 + dance_boost + duration_energy - calm_boost + _jitter(1, 0.18),
+            0.08, 0.97,
+        ), 3)
+        valence = round(self._clamp(
+            base_valence + (popularity - 0.5) * 0.10 + dance_boost * 0.35 - sad_boost + _jitter(2, 0.22),
+            0.06, 0.96,
+        ), 3)
+        acousticness = round(self._clamp(
+            base_acoustic + calm_boost * 0.7 - dance_boost * 0.4 - (popularity - 0.5) * 0.08 + _jitter(3, 0.18),
+            0.02, 0.96,
+        ), 3)
+        instrumentalness = round(self._clamp(
+            base_inst + (0.12 if "score" in text or "symphony" in text else 0.0) + _jitter(4, 0.14),
+            0.0, 0.96,
+        ), 3)
+        speechiness = round(self._clamp(
+            base_speech + speech_boost + _jitter(5, 0.06),
+            0.02, 0.55,
+        ), 3)
+        tempo_jitter = (digest[6] / 255.0 - 0.5) * 18.0
+        tempo = round(max(62.0, min(172.0, base_tempo + (energy - base_energy) * 28.0 + tempo_jitter)), 1)
 
         return {
             "danceability": danceability,
@@ -1540,7 +1681,7 @@ class PlaylistGenerator:
             "acousticness": acousticness,
             "instrumentalness": instrumentalness,
             "speechiness": speechiness,
-            "tempo": 95 + int(70 * energy),
+            "tempo": tempo,
             "duration_ms": duration_ms,
         }
 
@@ -1552,6 +1693,8 @@ class PlaylistGenerator:
             track["tempo"] = 120.0
         if track.get("duration_ms") is None:
             track["duration_ms"] = 180_000
+        if not track.get("preview_url"):
+            track["preview_url"] = self._resolve_fallback_preview_url(track, track.get("region"))
         return track
 
     def _calculate_genome_match_score(self, track: dict, target_genome: dict) -> float:
@@ -1888,21 +2031,27 @@ class PlaylistGenerator:
         return selected
 
     def _internal_discovery_tracks(self, region_key: str, mood: Optional[str]) -> List[dict]:
-        source_pool = CALM_DISCOVERY_POOLS if (mood or "").lower().strip() == "calm" else INTERNAL_DISCOVERY_POOLS
-        seeds = source_pool.get(region_key) or source_pool.get("global_english") or []
+        if (mood or "").lower().strip() == "calm":
+            seeds = CALM_DISCOVERY_POOLS.get(region_key) or INTERNAL_DISCOVERY_POOLS.get(region_key) or CALM_DISCOVERY_POOLS.get("global_english") or []
+        else:
+            seeds = INTERNAL_DISCOVERY_POOLS.get(region_key) or INTERNAL_DISCOVERY_POOLS.get("global_english") or []
         return self._build_seed_tracks(seeds, region_key, "internal_discovery", "discovery", mood)
 
     def _mood_safe_internal_tracks(self, region_key: str, mood: str, source: str) -> List[dict]:
         if mood.lower().strip() == "calm":
-            pool = CALM_FAMILIAR_SEEDS if source == "library" else CALM_DISCOVERY_POOLS
+            calm_pool = CALM_FAMILIAR_SEEDS if source == "library" else CALM_DISCOVERY_POOLS
+            base_pool = CURATED_FAMILIAR_SEEDS if source == "library" else INTERNAL_DISCOVERY_POOLS
+            seeds = calm_pool.get(region_key) or base_pool.get(region_key) or calm_pool.get("global_english") or []
         else:
             pool = CURATED_FAMILIAR_SEEDS if source == "library" else INTERNAL_DISCOVERY_POOLS
-        seeds = pool.get(region_key) or pool.get("global_english") or []
+            seeds = pool.get(region_key) or pool.get("global_english") or []
         return self._build_seed_tracks(seeds, region_key, f"mood_{source}", source, mood)
 
     def _curated_familiar_seed_tracks(self, region_key: str, mood: Optional[str] = None) -> List[dict]:
-        source_pool = CALM_FAMILIAR_SEEDS if (mood or "").lower().strip() == "calm" else CURATED_FAMILIAR_SEEDS
-        seeds = source_pool.get(region_key) or source_pool["global_english"]
+        if (mood or "").lower().strip() == "calm":
+            seeds = CALM_FAMILIAR_SEEDS.get(region_key) or CURATED_FAMILIAR_SEEDS.get(region_key) or CALM_FAMILIAR_SEEDS["global_english"]
+        else:
+            seeds = CURATED_FAMILIAR_SEEDS.get(region_key) or CURATED_FAMILIAR_SEEDS["global_english"]
         return self._build_seed_tracks(seeds, region_key, "seed", "library", mood)
 
     def _build_seed_tracks(
@@ -1921,6 +2070,7 @@ class PlaylistGenerator:
                 "name": name,
                 "artist": artist,
                 "album": f"{region_key.replace('_', ' ').title()} {namespace.replace('_', ' ').title()}",
+                "region": region_key,
                 "duration_ms": duration_ms,
                 "popularity": popularity,
                 "uri": "",
@@ -1939,6 +2089,7 @@ class PlaylistGenerator:
                     "valence": min(max(track.get("valence", 0.5), 0.35), 0.68),
                     "tempo": min(track.get("tempo", 118), 126),
                 })
+            track["preview_url"] = self._resolve_fallback_preview_url(track, region_key)
             track["feature_source"] = "curated_heuristic"
             tracks.append(track)
         return tracks
@@ -1984,10 +2135,16 @@ class PlaylistGenerator:
         return desc
 
     def _track_text(self, track: dict) -> str:
+        genres = track.get("genres") or []
+        if isinstance(genres, str):
+            genres = [genres]
         return " ".join([
             str(track.get("name", "")),
             str(track.get("artist", "")),
             str(track.get("album", "")),
+            str(track.get("genre", "")),
+            " ".join(str(g) for g in genres),
+            str(track.get("region", "")),
             str(track.get("search_query", "")),
         ]).lower()
 
