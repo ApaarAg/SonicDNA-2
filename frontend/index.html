@@ -2579,7 +2579,7 @@ You are one."></h2>
         </article>
       `).join('');
       if (typeof observeReveals === 'function') observeReveals();
-      archetypeHover();
+      if (typeof archetypeHover === 'function') archetypeHover();
     })();
   </script>
 
@@ -6259,14 +6259,19 @@ in the songs."></h2>
       updateIdentityCard(clientReading);
       updateMessageEngine(clientReading);
 
-      // Save snapshot to backend
+      // Save snapshot to backend before fetching recommendations
       if (!sonicState.snapshot_saved) {
         sonicState.snapshot_saved = true;
-        api('POST', '/user/save_snapshot', {
-          session_token: sonicState.session_token,
-          result,
-          region: window.journeyState?.selectedRegion || 'global_english',
-        }).then(() => loadTimeline()).catch(console.warn);
+        try {
+          await api('POST', '/user/save_snapshot', {
+            session_token: sonicState.session_token,
+            result,
+            region: window.journeyState?.selectedRegion || 'global_english',
+          });
+          loadTimeline().catch(console.warn);
+        } catch (saveErr) {
+          console.warn(saveErr);
+        }
       }
 
       // Fetch real recommendations
@@ -6325,14 +6330,19 @@ in the songs."></h2>
       updateIdentityCard(enrichedReading);
       updateMessageEngine(enrichedReading);
 
-      // Save snapshot to backend
+      // Save snapshot to backend before fetching recommendations
       if (!sonicState.snapshot_saved) {
         sonicState.snapshot_saved = true;
-        api('POST', '/user/save_snapshot', {
-          session_token: sonicState.session_token,
-          result,
-          region: window.journeyState?.selectedRegion || 'global_english',
-        }).then(() => loadTimeline()).catch(console.warn);
+        try {
+          await api('POST', '/user/save_snapshot', {
+            session_token: sonicState.session_token,
+            result,
+            region: window.journeyState?.selectedRegion || 'global_english',
+          });
+          loadTimeline().catch(console.warn);
+        } catch (saveErr) {
+          console.warn(saveErr);
+        }
       }
 
       // Fetch real recommendations
