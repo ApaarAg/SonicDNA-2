@@ -13,6 +13,7 @@ from datetime import datetime
 import uuid
 from app_database import SessionLocal, EmailQueue, create_new_module_tables, get_user_by_id, get_user_timeline
 from dotenv import load_dotenv
+from email_client import send_email as _client_send_email
 from persistence_sanitizer import sanitize_email_payload
 
 ENV_PATH = Path(__file__).parent / ".ENV"
@@ -46,30 +47,16 @@ def migrate_email_system():
 
 def send_email(recipient: str, subject: str, html_body: str) -> bool:
     """
-    Send an email using SMTP.
+    Send an email using the unified email_client (Resend, SendGrid, SMTP, or Mock).
     Returns True if successful, False otherwise.
     """
-    if not SMTP_USERNAME or not SMTP_PASSWORD:
-        print("⚠️ SMTP credentials not configured, skipping email")
-        return False
-    
     try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = f"{SENDER_NAME} <{SENDER_EMAIL}>"
-        msg["To"] = recipient
-        
-        html_part = MIMEText(html_body, "html")
-        msg.attach(html_part)
-        
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
-            server.starttls()
-            server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.send_message(msg)
-        
-        print(f"✅ Email sent to {recipient}: {subject}")
-        return True
-    
+        result = _client_send_email(
+            to_email=recipient,
+            subject=subject,
+            html_content=html_body,
+        )
+        return result.get("status") == "sent" and not result.get("error")
     except Exception as e:
         print(f"❌ Failed to send email to {recipient}: {e}")
         return False
@@ -133,10 +120,13 @@ def process_email_queue(max_batch: int = 10):
                 item.status = "sent"
                 item.sent_at = datetime.utcnow()
             else:
-                item.status = "failed"
-                item.failed_at = datetime.utcnow()
                 item.retry_count = (item.retry_count or 0) + 1
-                item.error_message = "SMTP delivery failed"
+                item.error_message = "Email delivery failed"
+                if item.retry_count >= 3:
+                    item.status = "failed"
+                    item.failed_at = datetime.utcnow()
+                else:
+                    item.status = "pending"
             db.commit()
 
 
@@ -319,7 +309,7 @@ def send_comparison_complete_notification(
     
     subject = f"🎵 {friend_name} took your Music Taste Quiz!"
     body = get_comparison_complete_email(
-        creator["display_name"],
+        creator.get("display_name") or "Listener",
         friend_name,
         compatibility_score,
         share_code
@@ -353,7 +343,7 @@ def send_retake_reminder(user_id: str):
     
     subject = "🎵 Has your music taste evolved?"
     body = get_retake_reminder_email(
-        user["display_name"],
+        user.get("display_name") or "Listener",
         last_taken[:10] if last_taken else "a while ago",
         user_id
     )
@@ -378,7 +368,7 @@ def send_share_link_created_notification(user_id: str, share_code: str):
     
     subject = "🎵 Your Music Taste share link is ready"
     body = get_share_link_created_email(
-        user["display_name"],
+        user.get("display_name") or "Listener",
         share_code
     )
     

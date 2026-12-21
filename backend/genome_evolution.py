@@ -242,7 +242,7 @@ class AudioFeatures(BaseModel):
 
 class SnapshotCreate(AudioFeatures):
     """Payload for POST /evolution/snapshot"""
-    user_id:          int
+    user_id:          str
     archetype:        Optional[str] = None
     shadow_archetype: Optional[str] = None
     timestamp:        Optional[datetime] = Field(
@@ -259,8 +259,8 @@ class SnapshotCreate(AudioFeatures):
 # --- Response: single snapshot ---
 
 class SnapshotOut(AudioFeatures):
-    id:               int
-    user_id:          int
+    id:               str
+    user_id:          str
     timestamp:        datetime
     archetype:        Optional[str] = None
     shadow_archetype: Optional[str] = None
@@ -271,7 +271,7 @@ class SnapshotOut(AudioFeatures):
 # --- Response: history list ---
 
 class HistoryResponse(BaseModel):
-    user_id:   int
+    user_id:   str
     count:     int
     snapshots: List[SnapshotOut]
 
@@ -280,7 +280,7 @@ class HistoryResponse(BaseModel):
 
 class TimelinePoint(BaseModel):
     """One data-point per snapshot, shaped for frontend charting libraries."""
-    snapshot_id:      int
+    snapshot_id:      str
     timestamp:        datetime
     archetype:        Optional[str]
     shadow_archetype: Optional[str]
@@ -302,7 +302,7 @@ class FeatureSeries(BaseModel):
 
 
 class TimelineResponse(BaseModel):
-    user_id:          int
+    user_id:          str
     total_snapshots:  int
     date_range:       Dict[str, Optional[datetime]]   # {from, to}
     series:           List[FeatureSeries]
@@ -324,11 +324,11 @@ class ArchetypeTransition(BaseModel):
     from_archetype: Optional[str]
     to_archetype:   Optional[str]
     at:             datetime
-    snapshot_id:    int
+    snapshot_id:    str
 
 
 class TrendsResponse(BaseModel):
-    user_id:              int
+    user_id:              str
     snapshot_count:       int
     analysis_window:      Dict[str, Optional[datetime]]
     strongest_increase:   Optional[FeatureTrend]
@@ -357,7 +357,7 @@ class EvolutionService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: int) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(
@@ -368,7 +368,7 @@ class EvolutionService:
 
     def _snapshots_for_user(
         self,
-        user_id: int,
+        user_id: str,
         order: str = "asc",
         limit: Optional[int] = None,
         since: Optional[datetime] = None,
@@ -508,7 +508,7 @@ class EvolutionService:
 
     def get_history(
         self,
-        user_id: int,
+        user_id: str,
         limit: int = MAX_HISTORY_LIMIT,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
@@ -523,7 +523,7 @@ class EvolutionService:
             snapshots=[SnapshotOut.model_validate(s) for s in snaps],
         )
 
-    def get_latest(self, user_id: int) -> SnapshotOut:
+    def get_latest(self, user_id: str) -> SnapshotOut:
         self._get_user_or_404(user_id)
         snap = (
             self.db.query(GenomeSnapshot)
@@ -540,7 +540,7 @@ class EvolutionService:
 
     def get_timeline(
         self,
-        user_id: int,
+        user_id: str,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
         downsample: Optional[int] = None,
@@ -637,7 +637,7 @@ class EvolutionService:
 
     def get_trends(
         self,
-        user_id: int,
+        user_id: str,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
     ) -> TrendsResponse:
@@ -789,7 +789,7 @@ def create_snapshot(
     ),
 )
 def get_history(
-    user_id: int,
+    user_id: str,
     limit: int = Query(
         MAX_HISTORY_LIMIT,
         ge=1,
@@ -815,7 +815,7 @@ def get_history(
     description="Returns the single most recent genome snapshot for the user.",
 )
 def get_latest(
-    user_id: int,
+    user_id: str,
     db: Session = Depends(get_db),
 ) -> SnapshotOut:
     service = EvolutionService(db)
@@ -835,7 +835,7 @@ def get_latest(
     ),
 )
 def get_timeline(
-    user_id: int,
+    user_id: str,
     since: Optional[datetime] = Query(None, description="Start of window (ISO-8601)."),
     until: Optional[datetime] = Query(None, description="End of window (ISO-8601)."),
     downsample: Optional[int] = Query(
@@ -874,7 +874,7 @@ def get_timeline(
     ),
 )
 def get_trends(
-    user_id: int,
+    user_id: str,
     since: Optional[datetime] = Query(None, description="Start of analysis window (ISO-8601)."),
     until: Optional[datetime] = Query(None, description="End of analysis window (ISO-8601)."),
     db: Session = Depends(get_db),

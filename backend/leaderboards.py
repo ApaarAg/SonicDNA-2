@@ -217,7 +217,7 @@ class SortOrder(str, Enum):
 
 class LeaderboardEntryOut(BaseModel):
     rank:             int
-    user_id:          int
+    user_id:          str
     username:         Optional[str]
     archetype:        Optional[str]
     shadow_archetype: Optional[str]
@@ -257,7 +257,7 @@ class LeaderboardResponse(BaseModel):
 
 
 class MyRankResponse(BaseModel):
-    user_id:          int
+    user_id:          str
     username:         Optional[str]
     archetype:        Optional[str]
     city:             Optional[str]
@@ -296,7 +296,7 @@ class LeaderboardStats(BaseModel):
 
 
 class RecalculateRequest(BaseModel):
-    requested_by_user_id: Optional[int] = None
+    requested_by_user_id: Optional[str] = None
     scope: Optional[str] = Field(
         None,
         description="'all' or a specific user_id as string. Defaults to 'all'.",
@@ -394,7 +394,7 @@ class LeaderboardService:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_user_or_404(self, user_id: int) -> User:
+    def _get_user_or_404(self, user_id: str) -> User:
         user = self.db.get(User, user_id)
         if user is None:
             raise HTTPException(
@@ -546,7 +546,7 @@ class LeaderboardService:
             f"archetype:{archetype}", rows, total, page, page_size, rank_offset
         )
 
-    def get_my_rank(self, user_id: int) -> MyRankResponse:
+    def get_my_rank(self, user_id: str) -> MyRankResponse:
         user = self._get_user_or_404(user_id)
 
         entry: Optional[LeaderboardEntry] = (
@@ -722,8 +722,8 @@ class LeaderboardService:
         """
         # Determine which users to process
         user_query = self.db.query(User)
-        if scope and scope.isdigit():
-            user_query = user_query.filter(User.id == int(scope))
+        if scope and scope.lower() != "all":
+            user_query = user_query.filter(User.id == scope)
 
         users: List[User] = user_query.all()
         if not users:
@@ -765,7 +765,7 @@ class LeaderboardService:
 
         return updated
 
-    def _compute_user_score(self, user_id: int) -> Dict[str, float]:
+    def _compute_user_score(self, user_id: str) -> Dict[str, float]:
         """
         Pulls raw activity counts for a single user using safe LEFT JOINs.
         Falls back to 0 if an activity table doesn't exist yet.
@@ -775,14 +775,12 @@ class LeaderboardService:
             user_id,
         )
         calibration_count = self._safe_count(
-            # Calibrations = snapshots where calibration flag is set.
-            # If your schema differs, replace with the correct query.
             "SELECT COUNT(*) FROM genome_snapshots "
-            "WHERE user_id = :uid AND calibration = true",
+            "WHERE user_id = :uid AND archetype_name IS NOT NULL",
             user_id,
         )
         playlist_count = self._safe_count(
-            "SELECT COUNT(*) FROM playlist_generations WHERE user_id = :uid",
+            "SELECT COUNT(*) FROM generated_playlists WHERE user_id = :uid",
             user_id,
         )
         compat_count = self._safe_count(
@@ -803,7 +801,7 @@ class LeaderboardService:
             share_completions     = share_completions,
         )
 
-    def _safe_count(self, sql: str, user_id: int) -> int:
+    def _safe_count(self, sql: str, user_id: str) -> int:
         """Executes a raw count query; returns 0 if the table doesn't exist."""
         try:
             result = self.db.execute(text(sql), {"uid": user_id}).scalar()
@@ -993,7 +991,7 @@ def get_by_archetype(
     ),
 )
 def get_my_rank(
-    user_id: int = Query(..., description="The authenticated user's ID."),
+    user_id: str = Query(..., description="The authenticated user's ID."),
     db: Session = Depends(get_db),
 ) -> MyRankResponse:
     return LeaderboardService(db).get_my_rank(user_id)
