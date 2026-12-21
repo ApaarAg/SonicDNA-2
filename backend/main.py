@@ -1842,7 +1842,7 @@ def login_or_register(payload: UserPayload):
 def session_user(payload: SessionUserPayload):
     """Create or reuse a browser/session-scoped user identity."""
     try:
-        user_id = resolve_session_token(payload.session_token) or payload.user_id
+        user_id = resolve_session_token(payload.session_token)
         user = get_or_create_session_user(user_id, payload.display_name)
         if payload.email:
             # Always use the resolved user ID to prevent duplicate user creation
@@ -1853,12 +1853,14 @@ def session_user(payload: SessionUserPayload):
 
 
 @app.post("/user/update_email")
-def update_user_email(payload: SessionUserPayload):
+def update_user_email(payload: SessionUserPayload, request: Request):
     """Update email for an existing session user. Email is optional - users can remain anonymous."""
     try:
-        user_id = resolve_session_token(payload.session_token) or payload.user_id
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Invalid session - no user found.")
+        user_id = _require_authenticated_user(
+            payload.session_token,
+            request,
+            expected_user_id=payload.user_id,
+        )
         
         if not payload.email:
             raise HTTPException(status_code=400, detail="Email is required for this endpoint.")
@@ -2778,8 +2780,9 @@ except ImportError:
 
 
 @app.get("/admin/health")
-def get_health_report():
+def get_health_report(request: Request):
     """Dev-only health report with rolling metrics and anomaly detection."""
+    _require_admin_token(request)
     if not _MONITORING_ROUTE_AVAILABLE:
         raise HTTPException(status_code=501, detail="Monitoring module not available")
     if not _mon_enabled():
