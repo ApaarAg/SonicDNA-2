@@ -660,7 +660,7 @@ class LeaderboardService:
 
     def recalculate(
         self,
-        requested_by: Optional[int] = None,
+        requested_by: Optional[str] = None,
         scope: Optional[str] = None,
     ) -> RecalculateResponse:
         """
