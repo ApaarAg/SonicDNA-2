@@ -3732,8 +3732,13 @@ were last winter."></h2>
       const apiBase = window.SONIC_API_BASE;
 
       try {
-        const resp = await fetch(`${apiBase}/api/evolution/${encodeURIComponent(userId)}?limit=90`, {
-          headers: { 'Content-Type': 'application/json' },
+        const tok = window.sonicState && window.sonicState.session_token;
+        const tokQuery = tok ? `&session_token=${encodeURIComponent(tok)}` : '';
+        const resp = await fetch(`${apiBase}/api/evolution/${encodeURIComponent(userId)}?limit=90${tokQuery}`, {
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+          },
         });
         if (!resp.ok) return;
 
@@ -6106,6 +6111,7 @@ in the songs."></h2>
         const geo = await geoResp.json();
         if (geo.city) {
           await api('POST', '/leaderboard/user/location', {
+            session_token: sonicState.session_token,
             user_id: userId,
             city: geo.city,
             country: geo.country_name || geo.country || null,
