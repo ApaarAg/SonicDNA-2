@@ -183,9 +183,10 @@ def _get_eligible_users() -> List[Dict[str, Any]]:
             .join(SpotifyConnection, SpotifyConnection.user_id == User.id)
             .outerjoin(latest_drift_sq, latest_drift_sq.c.user_id == User.id)
             .filter(
+                ~func.coalesce(SpotifyConnection.spotify_user_id, "").like("demo:%"),
                 # Only users where drift is stale or has never been recorded
                 (latest_drift_sq.c.last_drift == None)  # noqa: E711
-                | (latest_drift_sq.c.last_drift < cutoff)
+                | (latest_drift_sq.c.last_drift < cutoff),
             )
             .order_by(func.coalesce(latest_drift_sq.c.last_drift, User.created_at).asc())
             .limit(MAX_USERS_PER_RUN)
@@ -197,6 +198,8 @@ def _get_eligible_users() -> List[Dict[str, Any]]:
 
     eligible = []
     for user, conn, _last_drift in rows:
+        if str(conn.spotify_user_id or "").startswith("demo:"):
+            continue
         try:
             access_token = decrypt_token(conn.access_token)
             refresh_token = decrypt_token(conn.refresh_token)
