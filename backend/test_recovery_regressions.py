@@ -52,11 +52,15 @@ def test_idor_private_endpoints_require_valid_session_token(monkeypatch):
             ("POST", "/recommendations/playlist", {"name": "QA Playlist", "track_uris": []}),
             ("POST", "/leaderboard/user/location", {"city": "Tokyo", "country": "Japan"}),
             ("POST", "/user/update_email", {"email": "attacker@example.com"}),
+            ("POST", "/recommendations/generate", {"user_id": victim_uid, "mood": "chill"}),
+            ("DELETE", f"/recommendations/cache/{victim_uid}", None),
         ]
 
         for method, path, body in private_calls:
             if method == "GET":
                 resp = client.get(path)
+            elif method == "DELETE":
+                resp = client.delete(path)
             else:
                 resp = client.post(path, json=body)
             assert resp.status_code == 401, f"{method} {path} expected 401, got {resp.status_code}: {resp.text}"
@@ -253,6 +257,7 @@ def test_recommendations_and_flow_playlist_session_returns_at_least_10_tracks():
             "/recommendations/generate",
             json={
                 "user_id": uid,
+                "session_token": token,
                 "mood": "focus",
                 "intent": "discovery",
                 "use_cache": False,

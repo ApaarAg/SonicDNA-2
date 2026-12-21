@@ -6681,6 +6681,7 @@ in the songs."></h2>
   async function fetchRecommendations(clusterId) {
     try {
       const payload = {
+        session_token: sonicState.session_token,
         user_id: sonicState.user_id || "anonymous",
         mood: null,
         intent: "discovery",

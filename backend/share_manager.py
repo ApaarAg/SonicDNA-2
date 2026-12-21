@@ -55,36 +55,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, relationship
 
 # ---------------------------------------------------------------------------
-# Shared database objects  (adjust import path to match your project layout)
+# Shared database objects
 # ---------------------------------------------------------------------------
-try:
-    from app.database import Base, SessionLocal, get_db  # type: ignore
-    from app.models import User  # type: ignore
-except ImportError:
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import declarative_base, sessionmaker
-
-    _DB_URL = os.getenv("DATABASE_URL", "sqlite:///./sonic_dna_dev.db")
-    _engine = create_engine(
-        _DB_URL,
-        connect_args={"check_same_thread": False} if "sqlite" in _DB_URL else {},
-    )
-    Base = declarative_base()
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
-
-    def get_db():
-        db = SessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    class User(Base):  # type: ignore[no-redef]
-        __tablename__ = "users"
-        id = Column(Integer, primary_key=True, index=True)
-        username = Column(String(120), unique=True, nullable=False)
-        archetype = Column(String(80), nullable=True)
-        shadow_archetype = Column(String(80), nullable=True)
+from app_database import Base, SessionLocal, get_db, User, GUID
 
 
 USER_ID_TYPE = User.id.type

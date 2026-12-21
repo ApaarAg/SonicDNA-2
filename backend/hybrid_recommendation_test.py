@@ -71,6 +71,7 @@ def override_get_db():
 def setup_db():
     mp = pytest.MonkeyPatch()
     mp.setattr(recommendations, "get_user_spotify_tracks", lambda user_id: [])
+    mp.setattr(main, "get_user_by_id", lambda uid: {"id": uid} if uid == "test-user-id" else None)
     main.app.dependency_overrides[get_db] = override_get_db
     Base.metadata.create_all(bind=engine)
     
@@ -109,10 +110,12 @@ def setup_db():
 
 def test_generate_recommendations_workflow():
     client = TestClient(main.app)
+    token = main.make_session_token("test-user-id")
     
     # 1. Generate first time (cache miss)
     payload = {
         "user_id": "test-user-id",
+        "session_token": token,
         "mood": "chill",
         "intent": "discovery",
         "discovery_ratio": 0.7,
@@ -139,9 +142,11 @@ def test_generate_recommendations_workflow():
 
 def test_recommendation_cache_clear():
     client = TestClient(main.app)
+    token = main.make_session_token("test-user-id")
     
     payload = {
         "user_id": "test-user-id",
+        "session_token": token,
         "mood": "chill",
         "intent": "discovery",
         "use_cache": True
@@ -151,7 +156,10 @@ def test_recommendation_cache_clear():
     client.post("/recommendations/generate", json=payload)
     
     # Evict cache
-    clear_resp = client.delete("/recommendations/cache/test-user-id")
+    clear_resp = client.delete(
+        "/recommendations/cache/test-user-id",
+        params={"session_token": token},
+    )
     assert clear_resp.status_code == 200
     assert clear_resp.json()["deleted_count"] > 0
     
@@ -201,8 +209,10 @@ def test_spotify_search_cache_hits(monkeypatch):
     monkeypatch.setattr(RecommendationService, "__init__", mock_init)
     
     client = TestClient(main.app)
+    token = main.make_session_token("test-user-id")
     resp = client.post("/recommendations/generate", json={
         "user_id": "test-user-id",
+        "session_token": token,
         "mood": "deep-focus",
         "use_cache": False
     })

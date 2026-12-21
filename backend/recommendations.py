@@ -6,7 +6,7 @@ import datetime
 from typing import List, Optional, Dict, Any
 import requests
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,7 @@ router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
 
 class RecRequest(BaseModel):
     user_id: str
+    session_token: Optional[str] = None
     mood: Optional[str] = None
     intent: Optional[str] = "discovery"  # "discovery" | "familiarity" | "balanced"
     discovery_ratio: float = Field(0.5, ge=0.0, le=1.0)
@@ -498,25 +499,44 @@ class RecommendationService:
 # ── API Endpoint Declarations ────────────────────────────────────────────────
 
 @router.post("/generate", response_model=RecResponse, status_code=status.HTTP_200_OK)
-def generate_recommendations(payload: RecRequest, db: Session = Depends(get_db)):
+def generate_recommendations(payload: RecRequest, request: Request, db: Session = Depends(get_db)):
     """
     Main recommendation engine endpoint.
     Orchestrates local model generation, Spotify validation, and OpenRouter ranking.
     """
+    from main import _require_authenticated_user
+
+    _require_authenticated_user(
+        session_token=payload.session_token,
+        request=request,
+        expected_user_id=payload.user_id,
+    )
     service = RecommendationService(db)
     result = service.generate(payload)
     return result
 
 @router.delete("/cache/{user_id}", status_code=status.HTTP_200_OK)
-def clear_rec_cache(user_id: str, db: Session = Depends(get_db)):
+def clear_rec_cache(
+    user_id: str,
+    request: Request,
+    session_token: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
     """Evicts all cached recommendation sets for a specific user."""
+    from main import _require_authenticated_user
+
+    _require_authenticated_user(
+        session_token=session_token,
+        request=request,
+        expected_user_id=user_id,
+    )
     try:
         deleted = db.query(RecommendationCache).filter(RecommendationCache.user_id == user_id).delete()
         db.commit()
         return {"user_id": user_id, "deleted_count": deleted}
-    except Exception as e:
+    except Exception:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to clear cache: {e}"
+            detail="Failed to clear recommendation cache.",
         )
