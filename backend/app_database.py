@@ -864,6 +864,12 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
         if existing_user:
             # Merge current session user's artifacts into the existing registered account
             target_id = existing_user.id
+            try:
+                from models.recommendation_models import RecommendationCache
+                if inspect(db.get_bind()).has_table(RecommendationCache.__tablename__):
+                    db.query(RecommendationCache).filter(RecommendationCache.user_id == user_id).delete()
+            except Exception as exc:
+                print(f"[db.merge.recommendation_cache_warn] {exc}")
             db.query(GenomeSnapshot).filter(GenomeSnapshot.user_id == user_id).update({"user_id": target_id})
             db.query(SpotifyConnection).filter(SpotifyConnection.user_id == user_id).delete()
             db.query(SpotifyTrack).filter(SpotifyTrack.user_id == user_id).update({"user_id": target_id})

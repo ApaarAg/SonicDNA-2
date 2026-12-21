@@ -2518,9 +2518,14 @@ def get_adaptive_question(payload: AdaptiveQuestionPayload):
 @app.post("/user/login")
 def login_or_register(payload: UserPayload):
     """Get or create a user by email."""
+    email = (payload.email or "").strip().lower()
+    if not _is_valid_email(email):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
     try:
-        user = get_or_create_user(payload.email, payload.display_name)
+        user = get_or_create_user(email, payload.display_name)
         return issue_public_session(user)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("User operation failed", e))
 
@@ -2529,12 +2534,17 @@ def login_or_register(payload: UserPayload):
 def session_user(payload: SessionUserPayload):
     """Create or reuse a browser/session-scoped user identity."""
     try:
+        normalized_email = (payload.email or "").strip().lower()
+        if normalized_email and not _is_valid_email(normalized_email):
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
         user_id = resolve_session_token(payload.session_token)
         user = get_or_create_session_user(user_id, payload.display_name)
-        if payload.email:
+        if normalized_email:
             # Always use the resolved user ID to prevent duplicate user creation
-            user = attach_email_to_session_user(user["id"], payload.email, payload.display_name)
+            user = attach_email_to_session_user(user["id"], normalized_email, payload.display_name)
         return issue_public_session(user)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Session user operation failed", e))
 
@@ -2551,9 +2561,12 @@ def update_user_email(payload: SessionUserPayload, request: Request):
         
         if not payload.email:
             raise HTTPException(status_code=400, detail="Email is required for this endpoint.")
+        normalized_email = payload.email.strip().lower()
+        if not _is_valid_email(normalized_email):
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
         
         # Attach email to the existing session user - never creates duplicate
-        user = attach_email_to_session_user(user_id, payload.email, payload.display_name)
+        user = attach_email_to_session_user(user_id, normalized_email, payload.display_name)
         return issue_public_session(user)
     except HTTPException:
         raise
@@ -2800,6 +2813,17 @@ def _find_user_by_email_strict(email: str) -> Optional[dict]:
         return None
 
 
+def _is_valid_email(email: str) -> bool:
+    """Validate basic email structure matching User.validate_email domain requirements."""
+    if not email or "@" not in email:
+        return False
+    local, domain = email.split("@", 1)
+    if not local or "." not in domain:
+        return False
+    host, tld = domain.rsplit(".", 1)
+    return bool(host) and bool(tld)
+
+
 @app.post("/auth/register")
 def auth_register(payload: AuthRegisterPayload):
     """
@@ -2808,27 +2832,27 @@ def auth_register(payload: AuthRegisterPayload):
     and its genome snapshots are preserved.
     """
     email = (payload.email or "").strip().lower()
-    if not email or "@" not in email:
+    if not _is_valid_email(email):
         raise HTTPException(status_code=400, detail="A valid email address is required.")
     if not payload.password or len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
 
-    # Reject if email already has a password (i.e. real account exists)
+    session_user_id = resolve_session_token(payload.session_token)
     existing = _find_user_by_email_strict(email)
     if existing:
         existing_hash = _get_user_password_hash(existing["id"])
-        if existing_hash:
-            raise HTTPException(status_code=409, detail="An account with this email already exists. Please log in.")
+        # Only allow setting a password on a passwordless account when the authenticated caller owns it.
+        if existing_hash or not session_user_id or str(session_user_id) != str(existing["id"]):
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in or reset your password.",
+            )
 
     try:
         password_hash = _hash_password(payload.password)
-        # Elevate anonymous session if present
-        session_user_id = resolve_session_token(payload.session_token)
+        # Elevate anonymous session if present (or update authenticated owner's display name)
         if session_user_id:
             user = attach_email_to_session_user(session_user_id, email, payload.display_name)
-        elif existing:
-            # Email row exists but no password — attach password
-            user = existing
         else:
             user = get_or_create_user(email, payload.display_name or email.split("@")[0])
         _set_user_password_hash(user["id"], password_hash)
@@ -2863,6 +2887,8 @@ def auth_email_login(payload: AuthLoginPayload):
 def auth_reset_request(payload: AuthResetRequestPayload):
     """Send password reset email (token returned in dev; email in prod)."""
     email = (payload.email or "").strip().lower()
+    if not _is_valid_email(email):
+        raise HTTPException(status_code=400, detail="A valid email address is required.")
     user = _find_user_by_email_strict(email)
     # Always return 200 to prevent email enumeration
     if not user:
