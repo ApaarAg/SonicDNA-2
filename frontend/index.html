@@ -994,6 +994,13 @@ You."></h2>
         .replace(/'/g, '&#39;');
     };
 
+    window.resolveAudioUrl = function resolveAudioUrl(url) {
+      if (!url || typeof url !== 'string') return '';
+      const trimmed = url.trim();
+      if (!/^(\/audio\/|https?:\/\/)/i.test(trimmed)) return '';
+      return trimmed.startsWith('/audio/') ? (window.SONIC_API_BASE + trimmed) : trimmed;
+    };
+
     (function(){
       const API_URL = window.SONIC_API_BASE;
 
@@ -1179,23 +1186,78 @@ You."></h2>
         }
       }
 
+      async function fetchAuthMe(token) {
+        const res = await fetch(`${API_URL}/auth/me?session_token=${encodeURIComponent(token)}`, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+        });
+        if (!res.ok) {
+          throw new Error(`auth/me failed (${res.status})`);
+        }
+        return await res.json();
+      }
+
       async function ensureSessionToken() {
         let token = localStorage.getItem('sonic_session') || window.sonicState?.session_token;
-        if (token) return token;
-        const sess = await apiCall('POST', '/user/session', {});
-        if (sess && sess.session_token) {
-          localStorage.setItem('sonic_session', sess.session_token);
-          if (window.sonicState) {
-            window.sonicState.session_token = sess.session_token;
-            if (sess.display_name) window.sonicState.display_name = sess.display_name;
-            if (sess.profile_code) window.sonicState.profile_code = sess.profile_code;
-            window.sonicState.is_anonymous = sess.is_anonymous !== false;
+        if (!token) {
+          const sess = await apiCall('POST', '/user/session', {});
+          if (sess && sess.session_token) {
+            token = sess.session_token;
+            localStorage.setItem('sonic_session', token);
+            if (window.sonicState) {
+              window.sonicState.session_token = token;
+              if (sess.user_id) window.sonicState.user_id = sess.user_id;
+              if (sess.display_name) window.sonicState.display_name = sess.display_name;
+              if (sess.profile_code) window.sonicState.profile_code = sess.profile_code;
+              window.sonicState.is_anonymous = sess.is_anonymous !== false;
+            }
           }
-          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
-          return sess.session_token;
         }
-        return null;
+        if (token && (!window.sonicState?.user_id || !window.sonicState?.session_token)) {
+          try {
+            const me = await fetchAuthMe(token);
+            localStorage.setItem('sonic_session', token);
+            if (window.sonicState) {
+              window.sonicState.session_token = token;
+              if (me.user_id) window.sonicState.user_id = me.user_id;
+              if (me.display_name) window.sonicState.display_name = me.display_name;
+              if (me.profile_code) window.sonicState.profile_code = me.profile_code;
+              if (me.has_password !== undefined) window.sonicState.has_password = Boolean(me.has_password);
+              window.sonicState.is_anonymous = me.is_anonymous !== false && !window.sonicState.has_password;
+            }
+          } catch (meErr) {
+            // Stale/expired token — issue a fresh session and hydrate via /auth/me
+            localStorage.removeItem('sonic_session');
+            const fresh = await apiCall('POST', '/user/session', {});
+            if (fresh && fresh.session_token) {
+              token = fresh.session_token;
+              localStorage.setItem('sonic_session', token);
+              if (window.sonicState) {
+                window.sonicState.session_token = token;
+                if (fresh.display_name) window.sonicState.display_name = fresh.display_name;
+                if (fresh.profile_code) window.sonicState.profile_code = fresh.profile_code;
+                window.sonicState.is_anonymous = fresh.is_anonymous !== false;
+              }
+              try {
+                const me = await fetchAuthMe(token);
+                if (window.sonicState && me.user_id) {
+                  window.sonicState.user_id = me.user_id;
+                  if (me.display_name) window.sonicState.display_name = me.display_name;
+                  if (me.profile_code) window.sonicState.profile_code = me.profile_code;
+                }
+              } catch (e2) {
+                console.warn('Fresh session /auth/me lookup failed', e2);
+              }
+            }
+          }
+        }
+        if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
+        return token || null;
       }
+      window.ensureSessionToken = ensureSessionToken;
 
       async function fetchSpotifyCapabilities(force = false) {
         if (!force && window.journeyState.oauthConfigured !== null) {
@@ -1905,7 +1967,7 @@ You."></h2>
 
         try {
           const state = window.journeyState;
-          const token = localStorage.getItem('sonic_session');
+          const token = await ensureSessionToken();
           const result = await apiCall('POST', '/analyze_adaptive', {
             answers: state.quizAnswers,
             clip_ratings: state.clipRatings,
@@ -2013,7 +2075,7 @@ You."></h2>
           if (state.spotifyConnected && prof) {
             const artists = Array.isArray(prof.top_artists) ? prof.top_artists : [];
             const genres = Array.isArray(prof.top_genres) ? prof.top_genres : [];
-            const tracks = Array.isArray(prof.sample_tracks) ? prof.sample_tracks : (Array.isArray(prof.tracks) ? prof.tracks : []);
+            const tracks = Array.isArray(prof.top_tracks) ? prof.top_tracks : (Array.isArray(prof.sample_tracks) ? prof.sample_tracks : (Array.isArray(prof.tracks) ? prof.tracks : []));
             const isDemo = Boolean(state.demoMode || prof.demo_mode);
             const presetInfo = DEMO_PRESETS.find(p => p.id === (prof.preset || state.demoPreset));
 
@@ -2248,6 +2310,7 @@ You."></h2>
           });
 
           document.getElementById('btn-spotify-bypass').addEventListener('click', () => {
+            ensureSessionToken().catch(() => null);
             state.step = 'region';
             renderStep();
           });
@@ -3299,7 +3362,7 @@ as you."></h2>
             <option value="calm">Calm</option>
             <option value="energetic">Energetic</option>
             <option value="melancholic">Melancholic</option>
-            <option value="uplifting">Uplifting</option>
+            <option value="happy">Happy</option>
           </select>
         </div>
         <button id="rec-refresh-btn" type="button" class="ml-auto inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-4 py-1.5 text-xs text-white/85 hover:bg-white/[0.12] transition">
@@ -3393,14 +3456,15 @@ as you."></h2>
         window.playlistAudio = new Audio();
       }
       window.playPlaylistPreview = function(url, el) {
-        if (!url) return;
-        if (window.playlistAudio.src === url && !window.playlistAudio.paused) {
+        const resolved = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(url) : url) || '';
+        if (!resolved) return;
+        if (window.playlistAudio.src === resolved && !window.playlistAudio.paused) {
           window.playlistAudio.pause();
           el.innerHTML = '▶';
           return;
         }
         document.querySelectorAll('.pl-play-btn').forEach(b => b.innerHTML = '▶');
-        window.playlistAudio.src = url;
+        window.playlistAudio.src = resolved;
         window.playlistAudio.play().then(() => {
           el.innerHTML = '⏸';
         }).catch(err => console.warn("Audio play blocked", err));
@@ -5194,7 +5258,7 @@ listen with you."></h2>
             </button>
             <button data-share="download" class="share-btn magnetic col-span-2 flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-              <span class="label">Download all formats (.zip)</span>
+              <span class="label">Download Genome Card (.png)</span>
             </button>
           </div>
 
@@ -6311,6 +6375,7 @@ in the songs."></h2>
     snapshot_saved: false,
     recommendations: [],
     dislikedTracks: [],
+    dislikedTrackKeys: [],
     playlistTracks: [],
     playlistName: null,
     savedPlaylists: [],
@@ -6376,6 +6441,7 @@ in the songs."></h2>
       snapshot_saved: false,
       recommendations: [],
       dislikedTracks: [],
+      dislikedTrackKeys: [],
       playlistTracks: [],
       playlistName: null,
       savedPlaylists: [],
@@ -6625,6 +6691,9 @@ in the songs."></h2>
   });
 
   async function analyzeWithBackend(clientReading) {
+    if ((!sonicState.session_token || !sonicState.user_id) && typeof window.ensureSessionToken === 'function') {
+      await window.ensureSessionToken().catch(() => null);
+    }
     if (!sonicState.session_token) return;
 
     // If result was already calculated dynamically by the onboarding quiz flow, reuse it directly
@@ -6840,7 +6909,7 @@ in the songs."></h2>
     // Archetype name on the card
     const cardTitle = document.querySelector('#id-card .serif.text-\\[2\\.6rem\\]');
     if (cardTitle && reading.primary) {
-      cardTitle.innerHTML = reading.primary.replace('The ', 'The<br/>');
+      cardTitle.innerHTML = esc(reading.primary).replace('The ', 'The<br/>');
     }
 
     // Shadow label
@@ -6854,7 +6923,8 @@ in the songs."></h2>
     const cardQuote = document.querySelector('#id-card .serif.italic');
     if (cardQuote && reading.primary) {
       const q = pickQuoteForArchetype(reading.primary);
-      cardQuote.innerHTML = `"${q.split(' ').slice(0, 8).join(' ')}<br/>${q.split(' ').slice(8).join(' ')}"`;
+      const qWords = q.split(' ');
+      cardQuote.innerHTML = `"${esc(qWords.slice(0, 8).join(' '))}<br/>${esc(qWords.slice(8).join(' '))}"`;
     }
   }
 
@@ -6947,7 +7017,8 @@ in the songs."></h2>
   let currentPlayingTrack = null;
 
   function toggleRecPreview(track, card) {
-    if (!track.preview_url) {
+    const previewUrl = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(track?.preview_url) : track?.preview_url) || '';
+    if (!previewUrl) {
       showToast('No preview available for this track. Click card to open in Spotify.');
       return;
     }
@@ -6980,7 +7051,7 @@ in the songs."></h2>
     currentPlayingTrack = track;
     currentPlayingCard = card;
     
-    recAudio.src = track.preview_url;
+    recAudio.src = previewUrl;
     recAudio.load();
     recAudio.play().then(() => {
       updateRecPlayUI(card, true);
@@ -7111,9 +7182,13 @@ in the songs."></h2>
         narrativeEl.textContent = data.narrative;
       }
 
-      const dislikedSet = new Set(disliked);
+      const dislikedNames = new Set((Array.isArray(disliked) ? disliked : []).map(n => String(n).trim().toLowerCase()));
+      const dislikedKeys = new Set(Array.isArray(sonicState.dislikedTrackKeys) ? sonicState.dislikedTrackKeys : []);
       const rawTracks = Array.isArray(data.tracks) ? data.tracks : [];
-      const filteredTracks = rawTracks.filter(t => !dislikedSet.has(getTrackKey(t)));
+      const filteredTracks = rawTracks.filter(t => {
+        const tName = (t.track_name || t.name || t.t || '').trim().toLowerCase();
+        return !dislikedKeys.has(getTrackKey(t)) && !(tName && dislikedNames.has(tName));
+      });
 
       if (filteredTracks.length > 0) {
         sonicState.recommendations = filteredTracks;
@@ -7174,7 +7249,8 @@ in the songs."></h2>
       const genreLabel = esc(t.genre || t.g || gFamily);
       const reason = esc(t.reason || 'Aligned with your tastes');
       const albumImg = (t.album_image && /^https?:\/\//i.test(t.album_image)) ? esc(t.album_image) : '';
-      const hasPreview = Boolean(t.preview_url && /^https?:\/\//i.test(t.preview_url));
+      const resolvedPreview = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(t.preview_url) : t.preview_url) || '';
+      const hasPreview = Boolean(resolvedPreview);
 
       return `
       <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms" title="${reason}" data-index="${i}">
@@ -7235,9 +7311,15 @@ in the songs."></h2>
       if (dislikeBtn) {
         dislikeBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          const trackName = (track.track_name || track.name || track.t || '').trim();
           const key = getTrackKey(track);
-          if (key && !sonicState.dislikedTracks.includes(key)) {
-            sonicState.dislikedTracks.push(key);
+          if (!Array.isArray(sonicState.dislikedTracks)) sonicState.dislikedTracks = [];
+          if (!Array.isArray(sonicState.dislikedTrackKeys)) sonicState.dislikedTrackKeys = [];
+          if (trackName && !sonicState.dislikedTracks.includes(trackName)) {
+            sonicState.dislikedTracks.push(trackName);
+          }
+          if (key && !sonicState.dislikedTrackKeys.includes(key)) {
+            sonicState.dislikedTrackKeys.push(key);
           }
           showToast('Removed track — refreshing recommendations…');
           fetchRecommendations(sonicState.cluster_id, { useCache: false });
@@ -7280,7 +7362,8 @@ in the songs."></h2>
     const list = document.getElementById('pl-tracks');
     if (!list) return;
     list.innerHTML = tracks.slice(0, 12).map((t, i) => {
-      const safePreview = (t.preview_url && /^https?:\/\//i.test(t.preview_url)) ? esc(t.preview_url) : '';
+      const resolvedPreview = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(t.preview_url) : t.preview_url) || '';
+      const safePreview = resolvedPreview ? esc(resolvedPreview) : '';
       return `
         <li class="flex items-center gap-3 text-sm">
           <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
@@ -7533,7 +7616,8 @@ in the songs."></h2>
           let savedCount = 0;
           for (const t of tracks) {
             const id = t.id || t.uri || t.spotify_uri;
-            if (!id || String(id).includes('mock_')) continue;
+            const idStr = String(id || '');
+            if (!idStr || idStr.includes('mock_') || idStr.startsWith('spotify:track:fallback_') || idStr.startsWith('fallback_')) continue;
             try {
               await api('POST', '/spotify/save_track', {
                 session_token: sonicState.session_token,
@@ -7565,8 +7649,7 @@ in the songs."></h2>
         if (k === 'copy') {
           await handleCopyLink(copyLabel);
         } else if (k === 'download') {
-          showToast('Preparing your genome card package…');
-          setTimeout(() => showToast('Download ready — genome card exported.'), 1200);
+          downloadIdentityCardPng();
         } else {
           // Social share — animate card + toast
           btn.querySelector('.label')?.animate
