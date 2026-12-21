@@ -12,12 +12,15 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request,
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app_database import get_db, User
+from app_database import (
+    get_db,
+    User as AppUser,
+    GenomeSnapshot as AppGenomeSnapshot,
+    get_user_spotify_tracks,
+)
 from models.recommendation_models import SpotifySearchCache, RecommendationCache
-from genome_evolution import GenomeSnapshot
 from gemini_service import GeminiService as LocalLLMClient
 from spotify_service_fixed import SpotifyService
-from app_database import get_user_spotify_tracks
 from playlist_generator import PlaylistGenerator
 from dynamic_clips import CURATED_FALLBACK_PREVIEWS
 
@@ -158,6 +161,35 @@ class RecommendationService:
         "cinematic", "pop", "rock", "jazz", "classical",
         "hip-hop", "acoustic", "latin", "blues", "reggae",
     )
+
+    @staticmethod
+    def _resolve_region_pool_key(region: Optional[str]) -> str:
+        """Map saved region labels or demonyms to PlaylistGenerator seed pool keys."""
+        key = str(region or "global_english").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "japanese": "japan",
+            "jp": "japan",
+            "korean": "south_korea",
+            "korea": "south_korea",
+            "kr": "south_korea",
+            "brazilian": "brazil",
+            "br": "brazil",
+            "french": "france",
+            "fr": "france",
+            "hindi": "india_hindi",
+            "bollywood": "india_hindi",
+            "tamil": "india_tamil",
+            "punjabi": "india_punjabi",
+            "nigerian": "nigeria",
+            "afrobeats": "nigeria",
+            "arabic": "arab_world",
+            "arab": "arab_world",
+            "spanish": "global_spanish",
+            "latin": "latin_america",
+            "english": "global_english",
+            "global": "global_english",
+        }
+        return aliases.get(key, key or "global_english")
 
     def _resolve_track_genre(self, raw_genre: Optional[str], default_genre: str = "indie", region: str = "global_english") -> str:
         g = str(raw_genre or "").strip().lower()
@@ -403,11 +435,20 @@ class RecommendationService:
 
     @staticmethod
     def _is_disliked(track: Dict[str, Any], disliked_tracks: set, disliked_artists: set) -> bool:
-        t_name = str(track.get("name", "")).strip().lower()
-        if t_name and t_name in disliked_tracks:
-            return True
-        raw_artist = str(track.get("artist", "")).strip().lower()
-        if raw_artist in disliked_artists:
+        track_identifiers = (
+            track.get("name"),
+            track.get("track_name"),
+            track.get("uri"),
+            track.get("spotify_uri"),
+            track.get("id"),
+        )
+        for ident in track_identifiers:
+            norm = str(ident or "").strip().lower()
+            if norm and norm in disliked_tracks:
+                return True
+
+        raw_artist = str(track.get("artist") or track.get("artist_name") or "").strip().lower()
+        if raw_artist and raw_artist in disliked_artists:
             return True
         artist_tokens = {a.strip().lower() for a in raw_artist.split(",") if a.strip()}
         return bool(artist_tokens & disliked_artists)
@@ -855,10 +896,13 @@ class RecommendationService:
 
     def generate(self, req: RecRequest) -> Dict[str, Any]:
         """Orchestrate the hybrid recommendation pipeline."""
-        # 1. Fetch latest user genome snapshot via ORM
-        snap = self.db.query(GenomeSnapshot).filter(
-            GenomeSnapshot.user_id == req.user_id
-        ).order_by(GenomeSnapshot.timestamp.desc()).first()
+        # 1. Fetch latest user genome snapshot via canonical app_database ORM model
+        snap = (
+            self.db.query(AppGenomeSnapshot)
+            .filter(AppGenomeSnapshot.user_id == req.user_id)
+            .order_by(AppGenomeSnapshot.taken_at.desc())
+            .first()
+        )
 
         if not snap:
             raise HTTPException(
@@ -867,10 +911,21 @@ class RecommendationService:
             )
 
         # Parse genome features and cultural region
-        genome = snap.genome_json
+        raw_genome = snap.genome_json
+        if isinstance(raw_genome, str):
+            try:
+                genome = json.loads(raw_genome)
+            except Exception:
+                genome = {}
+        elif isinstance(raw_genome, dict):
+            genome = raw_genome
+        else:
+            genome = {}
+
         archetype = snap.archetype or "Unknown"
         shadow = snap.shadow_archetype or "Unknown"
-        region = getattr(snap, "region", None) or "global_english"
+        region = (getattr(snap, "region", None) or "").strip() or "global_english"
+        pool_region = self._resolve_region_pool_key(region)
 
         # 2. Check Recommendation Cache
         context_key = self._get_context_key(req, region=region)
@@ -896,7 +951,7 @@ class RecommendationService:
 
         default_genre = "indie"
         for g in adjacent_genres:
-            resolved = self._resolve_track_genre(g, default_genre="", region=region)
+            resolved = self._resolve_track_genre(g, default_genre="", region=pool_region)
             if resolved:
                 default_genre = resolved
                 break
@@ -910,14 +965,14 @@ class RecommendationService:
         is_constrained_test_mock = (
             not isinstance(self.local_llm, LocalLLMClient)
             and len(llm_candidates) <= 1
-            and region == "global_english"
+            and pool_region == "global_english"
         )
 
         regional_candidates: List[Dict[str, Any]] = []
         if not is_constrained_test_mock:
             pg = PlaylistGenerator()
-            familiar_pool = pg._curated_familiar_seed_tracks(region, req.mood)
-            discovery_pool = pg._internal_discovery_tracks(region, req.mood)
+            familiar_pool = pg._curated_familiar_seed_tracks(pool_region, req.mood)
+            discovery_pool = pg._internal_discovery_tracks(pool_region, req.mood)
             ordered_regional = (
                 familiar_pool + discovery_pool
                 if str(req.intent or "").lower() == "familiarity"
@@ -933,9 +988,9 @@ class RecommendationService:
                     "duration_ms": rt.get("duration_ms"),
                     "preview_url": rt.get("preview_url"),
                     "source": rt.get("source", "discovery"),
-                    "genre": self._resolve_track_genre(rt.get("genre"), default_genre=default_genre, region=region),
+                    "genre": self._resolve_track_genre(rt.get("genre"), default_genre=default_genre, region=pool_region),
                     "is_regional_seed": True,
-                    "seed_region": region,
+                    "seed_region": pool_region,
                     "audio_features": {
                         k: rt.get(k)
                         for k in ("danceability", "energy", "valence", "acousticness", "instrumentalness", "speechiness", "tempo")
@@ -947,7 +1002,7 @@ class RecommendationService:
         merged_raw: List[Dict[str, Any]] = []
         max_len = max(len(llm_candidates), len(regional_candidates))
         for i in range(max_len):
-            if region != "global_english":
+            if pool_region != "global_english":
                 if i < len(regional_candidates):
                     merged_raw.append(regional_candidates[i])
                 if i < len(llm_candidates):
@@ -972,7 +1027,7 @@ class RecommendationService:
             candidates.append(c)
 
         # 6. Validate existence / enrich audio features + playable fallback previews
-        validated_candidates = self._validate_candidates(candidates, region=region, default_genre=default_genre)
+        validated_candidates = self._validate_candidates(candidates, region=pool_region, default_genre=default_genre)
 
         # 7. Ranking: OpenRouter or local profile/mood/intent/dislike/diversity ranker
         ranked_tracks = self._rank_via_openrouter(
@@ -984,12 +1039,13 @@ class RecommendationService:
             intent=req.intent,
             disliked_tracks=req.disliked_tracks,
             disliked_artists=req.disliked_artists,
-            region=region,
+            region=pool_region,
             seed_tracks=seed_tracks,
         )
 
-        # 8. Narrative description (pass region/mood cleanly when supported)
-        username = snap.user.username if snap.user else "Listener"
+        # 8. Narrative description (look up user directly since app_database.GenomeSnapshot has no .user)
+        user_row = self.db.query(AppUser).filter(AppUser.id == req.user_id).first()
+        username = user_row.username if user_row and user_row.username else "Listener"
         try:
             narrative = self.local_llm.generate_narrative(
                 username, archetype, ranked_tracks, genome, region=region, mood=req.mood
@@ -1003,8 +1059,8 @@ class RecommendationService:
         for t in ranked_tracks:
             feat = t.get("audio_features") or {}
             bpm = t.get("bpm") or int(round(float(feat.get("tempo") or 120.0)))
-            track_genre = self._resolve_track_genre(t.get("genre"), default_genre=default_genre, region=region)
-            preview_url = t.get("preview_url") or self._fallback_preview_for_track(t, track_genre, region)
+            track_genre = self._resolve_track_genre(t.get("genre"), default_genre=default_genre, region=pool_region)
+            preview_url = t.get("preview_url") or self._fallback_preview_for_track(t, track_genre, pool_region)
             tracks_out.append({
                 "spotify_uri": t["uri"],
                 "track_name": t["name"],
