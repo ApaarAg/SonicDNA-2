@@ -126,7 +126,7 @@ def select_adaptive_clip_ids(
 
     feature_keys = ["danceability", "energy", "valence", "acousticness", "instrumentalness", "speechiness"]
     weighted = {key: 0.0 for key in feature_keys}
-    total_weight = 0.0
+    abs_weight = 0.0
     used_categories = set()
     for rating in existing_ratings:
         clip_id = rating.get("clip_id")
@@ -134,15 +134,15 @@ def select_adaptive_clip_ids(
         if not clip:
             continue
         used_categories.add(_clip_category(clip_id, clip))
-        weight = max(1.0, float(rating.get("rating") or 3))
+        weight = float(rating.get("rating") if rating.get("rating") is not None else 3) - 3.0
         for key in feature_keys:
-            weighted[key] += float((clip.get("features") or {}).get(key, 0.5)) * weight
-        total_weight += weight
+            weighted[key] += (float((clip.get("features") or {}).get(key, 0.5)) - 0.5) * weight
+        abs_weight += abs(weight)
 
-    if total_weight <= 0:
+    if abs_weight <= 0:
         return select_round_clip_ids(features, count, session_key=session_key, exclude_ids=excluded)
 
-    target = {key: weighted[key] / total_weight for key in feature_keys}
+    target = {key: max(0.0, min(1.0, 0.5 + (weighted[key] / abs_weight))) for key in feature_keys}
 
     def score(clip_id: str) -> tuple[float, int, str]:
         clip = features[clip_id]
@@ -299,9 +299,9 @@ class DynamicClipRotator:
         )
 
     def response_for(self, clip_id: str, session_key: str = "", play_index: int = 0) -> Optional[dict]:
-        """Resolve clip response: checks dynamic clips first, then static features."""
-        from dynamic_clips import fetch_genre_previews, GENRE_FEATURE_PROFILES
-        # 1. If static feature exists in features dict and local files exist, support legacy
+        """Resolve clip response: checks static clip_features.json local assets first, then dynamic clips."""
+        from dynamic_clips import CURATED_FALLBACK_PREVIEWS, GENRE_FEATURE_PROFILES, fetch_genre_previews
+
         clip_data = self.features.get(clip_id) if self.features else None
         if clip_data and self.clips_dir and self.clips_dir.exists():
             folder_name = clip_data.get("folder") or ""
@@ -322,9 +322,49 @@ class DynamicClipRotator:
                     "asset_count": len(files),
                     "audio_url": audio_url,
                     "preview_url": audio_url,
+                    "features": dict(clip_data.get("features") or {}),
+                    "tags": list(clip_data.get("tags") or []),
                 }
 
-        # 2. Dynamic Spotify preview resolution
+        # If static clip_id exists without local files, resolve preview by its own tags/genre_hint
+        if clip_data:
+            tags = clip_data.get("tags") or []
+            genre = str(tags[0] if tags else clip_data.get("genre_hint") or "electronic").split("/")[0].strip().lower()
+            tracks = fetch_genre_previews(genre, limit=5)
+            preview_url = tracks[0]["preview_url"] if tracks else None
+            return {
+                "clip_id": clip_id,
+                "title": clip_data.get("title", clip_id),
+                "description": clip_data.get("description", "Rate your gut reaction"),
+                "genre_hint": clip_data.get("genre_hint", ""),
+                "category": clip_data.get("folder") or genre,
+                "audio_url": preview_url,
+                "preview_url": preview_url,
+                "features": dict(clip_data.get("features") or {}),
+                "tags": list(tags),
+            }
+
+        # Dynamic clip resolution: match exact spotify_id if clip_id is dyn_<spotify_id>
+        if str(clip_id).startswith("dyn_"):
+            target_id = str(clip_id)[4:]
+            for genre, fb_list in CURATED_FALLBACK_PREVIEWS.items():
+                for fb in fb_list:
+                    if fb.get("spotify_id") == target_id:
+                        return {
+                            "clip_id": clip_id,
+                            "title": fb["name"],
+                            "artist": fb["artist"],
+                            "description": f"Rate your reaction: {genre.replace('_', ' ').title()}",
+                            "genre_hint": genre.replace("_", " ").title(),
+                            "category": genre,
+                            "album_art": fb.get("album_art"),
+                            "audio_url": fb["preview_url"],
+                            "preview_url": fb["preview_url"],
+                            "spotify_url": fb.get("spotify_url"),
+                            "features": dict(GENRE_FEATURE_PROFILES.get(genre, {})),
+                        }
+
+        # Fallback dynamic Spotify preview resolution
         genre = self.genres[play_index % len(self.genres)]
         tracks = fetch_genre_previews(genre, limit=5)
         if not tracks:
