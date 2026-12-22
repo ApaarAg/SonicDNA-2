@@ -59,6 +59,57 @@
   .display { font-family: 'Fraunces', 'Instrument Serif', serif; font-feature-settings: "ss01","ss02"; letter-spacing: -0.04em; }
   .mono { font-family: 'Geist Mono', ui-monospace, monospace; }
 
+  @media (max-width: 640px) {
+    #header-bar {
+      padding: 10px 14px !important;
+      gap: 8px;
+    }
+    #header-brand {
+      gap: 8px;
+    }
+    #header-brand-orb {
+      width: 24px;
+      height: 24px;
+    }
+    #header-brand-text {
+      font-size: 16px;
+      white-space: nowrap;
+    }
+    #header-right {
+      gap: 6px;
+      min-width: 0;
+    }
+    #header-account-pill {
+      max-width: 170px;
+      padding: 4px 8px;
+      gap: 5px;
+      font-size: 10px;
+    }
+    #header-music-chip {
+      display: none !important;
+    }
+    #header-user-name {
+      max-width: 62px;
+      font-size: 11px;
+    }
+    #header-auth-link,
+    #btn-signout {
+      font-size: 9px;
+      letter-spacing: 0.08em;
+      padding: 2px 5px;
+      white-space: nowrap;
+    }
+    #btn-signout {
+      padding-left: 5px;
+    }
+    #header-begin-cta {
+      padding: 6px 10px;
+      font-size: 12px;
+      gap: 6px;
+      white-space: nowrap;
+    }
+  }
+
   /* Cinematic noise overlay */
   .grain::before {
     content: "";
@@ -575,10 +626,10 @@
 
 <!-- NAV -->
 <header class="fixed top-0 inset-x-0 z-40">
-  <div class="mx-auto max-w-[1400px] px-6 md:px-10 pt-6 flex items-center justify-between">
-    <a href="#scene-1" class="flex items-center gap-3 group">
-      <span class="w-8 h-8 rounded-full bg-gradient-to-br from-indigo via-violet to-pink shadow-[0_0_30px_rgba(139,92,246,0.6)]"></span>
-      <span class="serif text-xl tracking-tight">Sonic DNA</span>
+  <div id="header-bar" class="mx-auto max-w-[1400px] px-6 md:px-10 pt-6 flex items-center justify-between gap-2">
+    <a id="header-brand" href="#scene-1" class="flex items-center gap-3 group shrink-0 whitespace-nowrap">
+      <span id="header-brand-orb" class="w-8 h-8 rounded-full bg-gradient-to-br from-indigo via-violet to-pink shadow-[0_0_30px_rgba(139,92,246,0.6)] shrink-0"></span>
+      <span id="header-brand-text" class="serif text-xl tracking-tight whitespace-nowrap">Sonic DNA</span>
     </a>
     <nav class="hidden md:flex items-center gap-8 text-sm text-white/60">
       <a href="#scene-quiz" class="hover:text-white transition">Calibrate</a>
@@ -588,19 +639,19 @@
       <a href="#scene-6" class="hover:text-white transition">Compatibility</a>
       <a href="#scene-share" class="hover:text-white transition">Share</a>
     </nav>
-    <div class="flex items-center gap-2.5 shrink-0">
-      <div id="header-account-pill" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] backdrop-blur-md px-3 py-1.5 text-xs">
+    <div id="header-right" class="flex items-center gap-2.5 shrink-0">
+      <div id="header-account-pill" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] backdrop-blur-md px-3 py-1.5 text-xs min-w-0">
         <span id="header-music-chip" class="hidden sm:inline-flex items-center gap-1.5 mono text-[10px] tracking-[0.15em] text-white/55 pr-2 border-r border-white/15">
           <span id="header-music-dot" class="w-1.5 h-1.5 rounded-full bg-white/35"></span>
           <span id="header-music-label">No Music Link</span>
         </span>
         <span id="header-user-name" class="text-white/85 font-medium max-w-[100px] truncate">Guest</span>
-        <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14]">Sign In</a>
-        <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15">Sign Out</button>
+        <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap">Sign In</a>
+        <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15 whitespace-nowrap">Sign Out</button>
       </div>
-      <a href="#scene-quiz" class="magnetic group relative inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition">
+      <a id="header-begin-cta" href="#scene-quiz" class="magnetic group relative inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition shrink-0 whitespace-nowrap">
         <span class="label">Begin</span>
-        <span class="w-1.5 h-1.5 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
+        <span class="w-1.5 h-1.5 rounded-full bg-pink shadow-[0_0_12px_#EC4899] shrink-0"></span>
       </a>
     </div>
   </div>
@@ -6511,15 +6562,17 @@ in the songs."></h2>
   }
 
   async function updateUserLocation(userId) {
-    if (!userId) return;
+    if (!userId || !sonicState.session_token || !sonicState.user_id) return;
     try {
       const geoResp = await fetch('https://ipapi.co/json/');
+      if (!sonicState.session_token || !sonicState.user_id) return;
       if (geoResp.ok) {
         const geo = await geoResp.json();
+        if (!sonicState.session_token || !sonicState.user_id) return;
         if (geo.city) {
           await api('POST', '/leaderboard/user/location', {
             session_token: sonicState.session_token,
-            user_id: userId,
+            user_id: sonicState.user_id,
             city: geo.city,
             country: geo.country_name || geo.country || null,
             region: geo.region || null,
