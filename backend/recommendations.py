@@ -258,6 +258,7 @@ class TrackRecommendation(BaseModel):
     source: Optional[str] = None
     provenance: Optional[str] = None
     explanation_features: List[str] = Field(default_factory=list)
+    track_features: Optional[Dict[str, Any]] = None
     preview_url: Optional[str] = None
     album_image: Optional[str] = None
     spotify_url: Optional[str] = None
@@ -519,7 +520,7 @@ class RecommendationService:
                 if non_spotify:
                     non_spotify.sort(
                         key=lambda r: (
-                            int(getattr(r, "version", 0) or 0),
+                            int(getattr(r, "version_number", getattr(r, "version", 0)) or 0),
                             str(getattr(r, "created_at", "") or ""),
                         ),
                         reverse=True,
@@ -537,13 +538,24 @@ class RecommendationService:
         # Parse profile payload
         raw_profile_dict: Dict[str, Any] = {}
         context_profiles: Dict[str, Dict[str, float]] = {}
+        context_profile_models: Dict[str, Any] = {}
         archetype = "Unknown"
         shadow = "Unknown"
         saved_region = "global_english"
         profile_version_id: Optional[str] = None
+        pv_created_at = getattr(pv_row, "created_at", None) if pv_row is not None else None
+        pv_source = str(getattr(pv_row, "source", "") or "").strip().lower() if pv_row is not None else ""
 
         if pv_row is not None:
-            profile_version_id = str(getattr(pv_row, "id", "") or getattr(pv_row, "version", "") or "") or None
+            profile_version_id = (
+                str(
+                    getattr(pv_row, "id", "")
+                    or getattr(pv_row, "version_number", "")
+                    or getattr(pv_row, "version", "")
+                    or ""
+                )
+                or None
+            )
             for attr in ("profile_json", "dimensions_json", "dimensions", "genome_json", "genome"):
                 parsed = _parse_json_obj(getattr(pv_row, attr, None))
                 if parsed:
@@ -554,14 +566,23 @@ class RecommendationService:
                 or getattr(pv_row, "context_profiles", None)
                 or raw_profile_dict.get("context_profiles")
             )
+            from preference_schema import ContextPreferenceProfile
             for k, v in raw_ctx.items():
                 if isinstance(v, Mapping):
+                    ctx_key = str(k).strip().lower()
                     overrides = v.get("dimension_overrides") if isinstance(v.get("dimension_overrides"), Mapping) else v
-                    context_profiles[str(k).strip().lower()] = {
+                    clean_overrides = {
                         dim: _clamp01(overrides[dim])
                         for dim in DIMENSION_NAMES
                         if dim in overrides and overrides[dim] is not None
                     }
+                    context_profiles[ctx_key] = clean_overrides
+                    context_profile_models[ctx_key] = ContextPreferenceProfile(
+                        context_name=str(v.get("context_name") or ctx_key),
+                        dimension_overrides=clean_overrides,
+                        evidence_count=int(v.get("evidence_count") or 0),
+                        summary=str(v.get("summary") or ""),
+                    )
             archetype = (
                 getattr(pv_row, "archetype_name", None)
                 or getattr(pv_row, "archetype", None)
@@ -570,7 +591,8 @@ class RecommendationService:
                 or "Unknown"
             )
             shadow = (
-                getattr(pv_row, "shadow_archetype", None)
+                getattr(pv_row, "secondary_archetype", None)
+                or getattr(pv_row, "shadow_archetype", None)
                 or getattr(pv_row, "secondary_name", None)
                 or (raw_profile_dict.get("secondary_archetype") or {}).get("archetype_name")
                 or (snap.shadow_archetype if snap else None)
@@ -613,18 +635,7 @@ class RecommendationService:
                     evidence_count=1,
                 )
 
-        profile_v2 = build_profile_v2(dimensions=dims_est)
-
-        # Apply context_tag conditioning
-        context_key_norm = str(req.context_tag or "").strip().lower()
-        if context_key_norm:
-            saved_overrides = context_profiles.get(context_key_norm)
-            if saved_overrides:
-                for dim, val in saved_overrides.items():
-                    dims_16d[dim] = _clamp01(0.75 * val + 0.25 * dims_16d.get(dim, 0.5))
-            elif context_key_norm in _CANONICAL_CONTEXT_PRIORS:
-                for dim, val in _CANONICAL_CONTEXT_PRIORS[context_key_norm].items():
-                    dims_16d[dim] = _clamp01(0.45 * val + 0.55 * dims_16d.get(dim, 0.5))
+        profile_v2 = build_profile_v2(dimensions=dims_est, context_profiles=context_profile_models)
 
         # Collect explicit feedback events from DB + inline request
         feedback_events = self._load_feedback_events(req)
@@ -632,6 +643,16 @@ class RecommendationService:
         disliked_artists_extra: Set[str] = set()
         liked_genres: Set[str] = set()
         disliked_genres: Set[str] = set()
+
+        def _is_strictly_after(ev_dt: Any, pv_dt: Any) -> bool:
+            if ev_dt is None or pv_dt is None:
+                return False
+            try:
+                e_cmp = ev_dt.replace(tzinfo=None) if getattr(ev_dt, "tzinfo", None) else ev_dt
+                p_cmp = pv_dt.replace(tzinfo=None) if getattr(pv_dt, "tzinfo", None) else pv_dt
+                return e_cmp > p_cmp
+            except Exception:
+                return False
 
         for ev in feedback_events:
             signal = str(ev.get("signal_kind") or "").strip().lower()
@@ -651,7 +672,15 @@ class RecommendationService:
             elif signal in _POSITIVE_SIGNALS and genre_hint:
                 liked_genres.add(genre_hint)
 
-            if signal in {"like", "dislike", "save", "more_like_this", "less_like_this", "too_familiar", "too_experimental"}:
+            should_replay_onto_profile = (
+                bool(ev.get("is_inline"))
+                or pv_row is None
+                or pv_source != "feedback_update"
+                or _is_strictly_after(ev.get("created_at"), pv_created_at)
+            )
+            if should_replay_onto_profile and signal in {
+                "like", "dislike", "save", "more_like_this", "less_like_this", "too_familiar", "too_experimental"
+            }:
                 try:
                     profile_v2 = apply_explicit_feedback_signal(
                         profile_v2,
@@ -659,11 +688,31 @@ class RecommendationService:
                         track_features=t_feats,
                         context_tag=ev.get("context_tag") or req.context_tag,
                     )
-                    # Blend updated Beta posterior shifts onto active dims_16d
                     for dim in DIMENSION_NAMES:
                         dims_16d[dim] = _clamp01(profile_v2.dimensions[dim].value)
                 except Exception:
                     continue
+
+        # Apply context_tag conditioning AFTER feedback updates so context overrides are preserved
+        context_key_norm = str(req.context_tag or "").strip().lower()
+        if context_key_norm:
+            updated_ctx_map = {
+                str(k).strip().lower(): v
+                for k, v in (profile_v2.context_profiles or {}).items()
+            }
+            ctx_entry = updated_ctx_map.get(context_key_norm)
+            ctx_overrides = (
+                dict(ctx_entry.dimension_overrides)
+                if ctx_entry is not None and getattr(ctx_entry, "dimension_overrides", None)
+                else context_profiles.get(context_key_norm)
+            )
+            if ctx_overrides:
+                for dim, val in ctx_overrides.items():
+                    if dim in dims_16d:
+                        dims_16d[dim] = _clamp01(0.75 * float(val) + 0.25 * dims_16d.get(dim, 0.5))
+            elif context_key_norm in _CANONICAL_CONTEXT_PRIORS:
+                for dim, val in _CANONICAL_CONTEXT_PRIORS[context_key_norm].items():
+                    dims_16d[dim] = _clamp01(0.45 * val + 0.55 * dims_16d.get(dim, 0.5))
 
         # Effective region: explicit request override wins when non-empty/non-all
         req_region = (req.region or "").strip()
@@ -731,7 +780,8 @@ class RecommendationService:
                         or getattr(row, "action", None)
                     )
                     feats = _parse_json_obj(
-                        getattr(row, "track_features", None)
+                        getattr(row, "track_features_json", None)
+                        or getattr(row, "track_features", None)
                         or getattr(row, "features_json", None)
                         or getattr(row, "metadata_json", None)
                     )
@@ -743,6 +793,8 @@ class RecommendationService:
                         "genre": getattr(row, "genre", None),
                         "context_tag": getattr(row, "context_tag", None),
                         "track_features": feats,
+                        "created_at": getattr(row, "created_at", None),
+                        "is_inline": False,
                     })
             except Exception:
                 pass
@@ -767,6 +819,8 @@ class RecommendationService:
                 "genre": item.get("genre"),
                 "context_tag": item.get("context_tag"),
                 "track_features": dict(feats) if isinstance(feats, Mapping) else {},
+                "created_at": None,
+                "is_inline": True,
             })
         return events
 
@@ -1656,6 +1710,27 @@ class RecommendationService:
             track_region = str(t.get("region") or region)
             preview_url = self._fallback_preview_for_track(t, track_genre, track_region)
             track_id = str(t.get("track_id") or t.get("id") or "")
+            t_16d = t.get("dimensions_16d") or {}
+            compact_features = {
+                "energy": round(_clamp01(t_16d.get("energy", feat.get("energy", 0.5))), 4),
+                "emotional_valence": round(_clamp01(t_16d.get("emotional_valence", feat.get("valence", 0.5))), 4),
+                "acoustic_vs_electronic": round(_clamp01(t_16d.get("acoustic_vs_electronic", 0.5)), 4),
+                "vocal_vs_instrumental": round(_clamp01(t_16d.get("vocal_vs_instrumental", 0.5)), 4),
+                "rhythmic_complexity": round(_clamp01(t_16d.get("rhythmic_complexity", 0.5)), 4),
+                "melodic_complexity": round(_clamp01(t_16d.get("melodic_complexity", 0.5)), 4),
+                "instrumentation": round(_clamp01(t_16d.get("instrumentation", 0.5)), 4),
+                "timbre": round(_clamp01(t_16d.get("timbre", 0.5)), 4),
+                "production_density": round(_clamp01(t_16d.get("production_density", 0.5)), 4),
+                "tempo_preference": round(_clamp01(t_16d.get("tempo_preference", 0.5)), 4),
+                "lyrical_importance": round(_clamp01(t_16d.get("lyrical_importance", 0.3)), 4),
+                "familiarity_preference": round(_clamp01(t_16d.get("familiarity_preference", 0.5)), 4),
+                "cultural_openness": round(_clamp01(t_16d.get("cultural_openness", 0.5)), 4),
+                "language_preference": round(_clamp01(t_16d.get("language_preference", 0.5)), 4),
+                "novelty_tolerance": round(_clamp01(t_16d.get("novelty_tolerance", t.get("novelty_score", 0.5))), 4),
+                "atmospheric_preference": round(_clamp01(t_16d.get("atmospheric_preference", 0.5)), 4),
+                "genre": track_genre,
+                "bpm": int(bpm),
+            }
             tracks_out.append({
                 "spotify_uri": t.get("uri") or f"sonicdna:track:{track_id}",
                 "track_id": track_id or None,
@@ -1673,6 +1748,7 @@ class RecommendationService:
                 "source": t.get("source", "discovery"),
                 "provenance": t.get("provenance", INDEPENDENT_PROVENANCE_TAG),
                 "explanation_features": list(t.get("explanation_features") or []),
+                "track_features": compact_features,
                 "preview_url": preview_url,
                 "album_image": t.get("album_image") or t.get("album_art"),
                 "spotify_url": None,
