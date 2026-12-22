@@ -118,9 +118,13 @@ FALLBACK_AUDIO_FEATURES = {
 MOOD_TERMS = {
     "happy": ["happy", "party", "dance", "upbeat", "feel good", "pop"],
     "sad": ["sad", "heartbreak", "lonely", "broken", "slow"],
+    "melancholic": ["melancholic", "sad", "heartbreak", "lonely", "introspective", "bittersweet", "slow"],
     "energetic": ["dance", "party", "hit", "banger", "upbeat", "pop", "bhangra"],
     "calm": ["calm", "soft", "chill", "lofi", "acoustic"],
-    "focused": ["smooth", "chill", "lofi", "deep", "soft", "study"],
+    "focused": ["smooth", "chill", "lofi", "deep", "soft", "study", "focus"],
+    "romantic": ["romantic", "love", "warm", "soft", "intimate", "slow"],
+    "dark": ["dark", "nocturnal", "night", "moody", "shadow", "midnight", "rage"],
+    "upbeat": ["upbeat", "happy", "party", "groove", "funk", "dance", "celebration"],
 }
 
 PARTY_REJECT_TERMS = [
@@ -771,6 +775,7 @@ class PlaylistGenerator:
         exploration_ratio: float = 0.0,
         include_explanations: bool = False,
         session_type: Optional[str] = None,
+        mode: Optional[str] = None,
     ) -> dict:
         requested_track_count = max(1, min(int(playlist_size), 50))
         playlist_size = requested_track_count
@@ -781,7 +786,14 @@ class PlaylistGenerator:
                 self._duration_candidate_track_budget(target_minutes),
             )
         discovery_ratio = max(0.0, min(float(discovery_ratio), 1.0))
-        exploration_ratio = max(0.0, min(float(exploration_ratio or 0.0), 0.20))
+        is_experimental_mode = str(mode or session_type or "").strip().lower() in {
+            "experimental_discovery",
+            "experimental",
+        }
+        max_exploration_cap = 0.85 if is_experimental_mode else 0.20
+        exploration_ratio = max(0.0, min(float(exploration_ratio or 0.0), max_exploration_cap))
+        if is_experimental_mode and exploration_ratio <= 0.0:
+            exploration_ratio = 0.45
 
         # ── Resolve session intent (influences retrieval, ranking, flow) ──
         _intent = None
@@ -792,8 +804,8 @@ class PlaylistGenerator:
             )
             if _resolution is not None:
                 _intent = _resolution.profile
-                # Override exploration ratio from intent profile
-                if exploration_ratio <= 0:
+                # Override exploration ratio from intent profile (unless explicit experimental_discovery)
+                if exploration_ratio <= 0 and not is_experimental_mode:
                     exploration_ratio = _intent.exploration_ratio
                 # Preserve explicit "seasonal" session_type for flow engine; otherwise use _intent.name
                 if str(session_type or "").strip().lower() != "seasonal":
@@ -876,7 +888,7 @@ class PlaylistGenerator:
                 pool_health=_lib_health,
                 fallback_history=_fallback_history,
             )
-            if _lib_health.relaxation_tier > 0:
+            if _lib_health.relaxation_tier > 0 and not is_experimental_mode:
                 exploration_ratio = _relaxed_exploration_ratio(_intent, _lib_health)
                 print(
                     f"[playlist.intent.gate] pool=library "
@@ -987,7 +999,7 @@ class PlaylistGenerator:
                     pool_health=_disc_health,
                     fallback_history=_fallback_history,
                 )
-                if _disc_health.relaxation_tier > 0:
+                if _disc_health.relaxation_tier > 0 and not is_experimental_mode:
                     # Use worst health between library and discovery for exploration
                     _worst_health = _disc_health
                     if _lib_health and _lib_health.relaxation_tier > _disc_health.relaxation_tier:
@@ -1265,13 +1277,56 @@ class PlaylistGenerator:
         user_embedding=None,
         exploration_ratio: float = 0.0,
     ) -> List[dict]:
-        if (
-            exploration_ratio <= 0
-            or user_embedding is None
-            or inject_exploration_tracks is None
-            or not playlist_tracks
-            or not candidate_pool
-        ):
+        if exploration_ratio <= 0 or not playlist_tracks or not candidate_pool:
+            return playlist_tracks
+
+        # Uncapped experimental_discovery path when exploration_ratio > 0.20
+        if exploration_ratio > 0.20:
+            target_size = len(playlist_tracks)
+            explore_count = max(1, min(target_size - 1, int(round(target_size * min(exploration_ratio, 0.85)))))
+            protected_count = max(1, target_size - explore_count)
+            protected = list(playlist_tracks[:protected_count])
+            existing_ids = {self._track_key(track) for track in protected}
+            artist_counts = {}
+            for track in protected:
+                artist = self._primary_artist(track)
+                if artist:
+                    artist_counts[artist] = artist_counts.get(artist, 0) + 1
+
+            unseen_candidates = [
+                c for c in candidate_pool
+                if self._track_key(c) not in existing_ids
+            ]
+            unseen_candidates.sort(
+                key=lambda c: (
+                    float(c.get("novelty_score") or (1.0 - max(0.0, min(float(c.get("popularity") or 50), 100.0)) / 100.0)),
+                    float(c.get("primary_score") or 0.0),
+                ),
+                reverse=True,
+            )
+            picks = []
+            for cand in unseen_candidates:
+                if len(picks) >= explore_count:
+                    break
+                key = self._track_key(cand)
+                artist = self._primary_artist(cand)
+                if key in existing_ids:
+                    continue
+                if artist and artist_counts.get(artist, 0) >= 2:
+                    continue
+                picked = dict(cand)
+                picked["source"] = picked.get("source") or "discovery"
+                picked["exploration"] = True
+                picks.append(picked)
+                existing_ids.add(key)
+                if artist:
+                    artist_counts[artist] = artist_counts.get(artist, 0) + 1
+
+            if picks:
+                tail = [t for t in playlist_tracks[protected_count:] if self._track_key(t) not in existing_ids]
+                return (protected + picks + tail)[:target_size]
+
+        if user_embedding is None or inject_exploration_tracks is None:
             return playlist_tracks
 
         ranker = getattr(getattr(self, "spotify_service", None), "embedding_ranker", None)
@@ -1715,9 +1770,13 @@ class PlaylistGenerator:
         mood_key = mood.lower().strip() if mood else ""
         mood_filters = {
             "happy": lambda t: t["track"].get("valence", 0.5) > 0.58 or self._lexical_mood_score(t["track"], mood) > 0.35,
+            "upbeat": lambda t: (t["track"].get("energy", 0.5) > 0.55 and t["track"].get("valence", 0.5) > 0.52) or self._lexical_mood_score(t["track"], mood) > 0.35,
             "sad": lambda t: t["track"].get("valence", 0.5) < 0.46 or self._lexical_mood_score(t["track"], mood) > 0.35,
+            "melancholic": lambda t: t["track"].get("valence", 0.5) < 0.48 or self._lexical_mood_score(t["track"], mood) > 0.35,
+            "dark": lambda t: t["track"].get("valence", 0.5) < 0.44 or t["track"].get("energy", 0.5) < 0.48 or self._lexical_mood_score(t["track"], mood) > 0.35,
             "energetic": lambda t: t["track"].get("energy", 0.5) > 0.58 or self._lexical_mood_score(t["track"], mood) > 0.35,
             "calm": lambda t: self._is_mood_compliant(t["track"], "calm"),
+            "romantic": lambda t: (t["track"].get("energy", 0.5) <= 0.65 and 0.35 <= t["track"].get("valence", 0.5) <= 0.78) or self._lexical_mood_score(t["track"], mood) > 0.35,
             "focused": lambda t: (
                 t["track"].get("instrumentalness", 0) > 0.25
                 or t["track"].get("energy", 0.5) < 0.62

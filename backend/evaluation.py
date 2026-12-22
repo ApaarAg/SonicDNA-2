@@ -1,20 +1,73 @@
 import math
-from typing import Callable, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 
-def _track_identity(track: dict) -> str:
-    return str(track.get("id") or f"{track.get('name', '')}:{track.get('artist', '')}").strip().lower()
+def _track_identity(track: Any) -> str:
+    if not isinstance(track, Mapping):
+        return str(track or "").strip().lower()
+    explicit = (
+        track.get("track_id")
+        or track.get("id")
+        or track.get("spotify_uri")
+        or track.get("uri")
+    )
+    if explicit:
+        return str(explicit).strip().lower()
+    name = str(track.get("track_name") or track.get("name") or "").strip().lower()
+    artist = str(track.get("artist_name") or track.get("artist") or "").strip().lower()
+    return f"{name}:{artist}" if (name or artist) else ""
 
 
-def _primary_artist(track: dict) -> str:
-    return str(track.get("artist", "")).split(",")[0].strip().lower()
+def _primary_artist(track: Any) -> str:
+    if not isinstance(track, Mapping):
+        return ""
+    raw = track.get("artist_name") or track.get("artist") or ""
+    return str(raw).split(",")[0].strip().lower()
 
 
 def _track_genres(track: dict) -> List[str]:
-    genres = track.get("artist_genres") or track.get("genres") or []
+    genres = track.get("artist_genres") or track.get("genres") or track.get("genre") or []
     if isinstance(genres, str):
         genres = genres.replace("[", "").replace("]", "").replace('"', "").split(",")
     return [str(genre).strip().lower() for genre in genres if str(genre).strip()]
+
+
+def _item_identifiers(item: Any) -> Set[str]:
+    """Collect all normalized lookup keys for a track dict or scalar identifier."""
+    if not isinstance(item, Mapping):
+        val = str(item or "").strip().lower()
+        return {val} if val else set()
+
+    keys: Set[str] = set()
+    for field in ("track_id", "id", "spotify_uri", "uri", "track_name", "name"):
+        val = str(item.get(field) or "").strip().lower()
+        if val:
+            keys.add(val)
+    name = str(item.get("track_name") or item.get("name") or "").strip().lower()
+    artist = str(item.get("artist_name") or item.get("artist") or "").strip().lower()
+    if name and artist:
+        keys.add(f"{name}:{artist}")
+        keys.add(f"{name}|{artist}")
+    return keys
+
+
+def _canonical_dedupe_keys(item: Any) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
+    """Return (id_key, (name, artist)_pair) for duplicate detection."""
+    if not isinstance(item, Mapping):
+        raw = str(item or "").strip().lower()
+        return (raw or None, None)
+
+    id_key = None
+    for field in ("track_id", "id", "spotify_uri", "uri"):
+        val = str(item.get(field) or "").strip().lower()
+        if val:
+            id_key = val
+            break
+
+    name = str(item.get("track_name") or item.get("name") or "").strip().lower()
+    artist = str(item.get("artist_name") or item.get("artist") or "").strip().lower()
+    pair = (name, artist) if (name and artist) else None
+    return id_key, pair
 
 
 def _as_vector(embedding) -> Optional[List[float]]:
@@ -176,4 +229,206 @@ def evaluate_playlist(
         "diversity": intra_list_diversity(tracks),
         "novelty": novelty(tracks),
         "semantic": semantic,
+    }
+
+
+# ── M6 Ranking & Quality Evaluation Metrics ──────────────────────────────────
+
+def _count_unique_relevant_hits(
+    recommended: Sequence[Any],
+    relevant_ids: Iterable[str],
+    k: int,
+) -> Tuple[int, int, int]:
+    """Return (unique_hits_in_top_k, top_k_len, total_relevant_count)."""
+    if k <= 0:
+        return 0, 0, 0
+    rel_set = {str(rid).strip().lower() for rid in (relevant_ids or []) if str(rid).strip()}
+    top_k = list(recommended or [])[:k]
+    if not top_k or not rel_set:
+        return 0, len(top_k), len(rel_set)
+
+    seen_ids: Set[str] = set()
+    seen_pairs: Set[Tuple[str, str]] = set()
+    matched_rel: Set[str] = set()
+    hits = 0
+
+    for item in top_k:
+        id_key, pair = _canonical_dedupe_keys(item)
+        if (id_key and id_key in seen_ids) or (pair and pair in seen_pairs):
+            continue
+        if id_key:
+            seen_ids.add(id_key)
+        if pair:
+            seen_pairs.add(pair)
+
+        overlap = _item_identifiers(item) & rel_set
+        unseen_matches = overlap - matched_rel
+        if unseen_matches:
+            hits += 1
+            matched_rel.update(unseen_matches)
+
+    return hits, len(top_k), len(rel_set)
+
+
+def compute_precision_at_k(
+    recommended: Sequence[Any],
+    relevant_ids: Iterable[str],
+    k: int = 10,
+) -> float:
+    """Compute Precision@k over top-k unique recommended items."""
+    hits, top_k_len, total_rel = _count_unique_relevant_hits(recommended, relevant_ids, k)
+    if top_k_len <= 0 or total_rel <= 0:
+        return 0.0
+    return round(hits / top_k_len, 4)
+
+
+def compute_recall_at_k(
+    recommended: Sequence[Any],
+    relevant_ids: Iterable[str],
+    k: int = 10,
+) -> float:
+    """Compute Recall@k over distinct relevant items surfaced in top-k."""
+    hits, top_k_len, total_rel = _count_unique_relevant_hits(recommended, relevant_ids, k)
+    if top_k_len <= 0 or total_rel <= 0:
+        return 0.0
+    return round(min(1.0, hits / total_rel), 4)
+
+
+def compute_ndcg_at_k(
+    recommended: Sequence[Any],
+    graded_relevance: Mapping[str, float],
+    k: int = 10,
+) -> float:
+    """Compute Normalized Discounted Cumulative Gain (NDCG@k) with graded relevance."""
+    if k <= 0 or not recommended or not graded_relevance:
+        return 0.0
+
+    rel_map: Dict[str, float] = {}
+    for key, val in graded_relevance.items():
+        norm_key = str(key).strip().lower()
+        if norm_key:
+            try:
+                score = float(val)
+                if math.isfinite(score) and score > 0.0:
+                    rel_map[norm_key] = score
+            except (TypeError, ValueError):
+                continue
+
+    if not rel_map:
+        return 0.0
+
+    top_k = list(recommended)[:k]
+    seen_ids: Set[str] = set()
+    seen_pairs: Set[Tuple[str, str]] = set()
+    used_rel_keys: Set[str] = set()
+    dcg = 0.0
+
+    for rank_idx, item in enumerate(top_k, start=1):
+        id_key, pair = _canonical_dedupe_keys(item)
+        if (id_key and id_key in seen_ids) or (pair and pair in seen_pairs):
+            continue
+        if id_key:
+            seen_ids.add(id_key)
+        if pair:
+            seen_pairs.add(pair)
+
+        matching_keys = [k_id for k_id in _item_identifiers(item) if k_id in rel_map and k_id not in used_rel_keys]
+        if not matching_keys:
+            continue
+        best_key = max(matching_keys, key=lambda key_id: rel_map[key_id])
+        used_rel_keys.add(best_key)
+        rel = rel_map[best_key]
+        dcg += ((2.0 ** rel) - 1.0) / math.log2(rank_idx + 1)
+
+    ideal_rels = sorted(rel_map.values(), reverse=True)[:k]
+    idcg = sum(((2.0 ** rel) - 1.0) / math.log2(idx + 1) for idx, rel in enumerate(ideal_rels, start=1))
+    if idcg <= 0.0:
+        return 0.0
+    return round(min(1.0, dcg / idcg), 4)
+
+
+def compute_duplicate_rate(recommended: Sequence[Any]) -> float:
+    """Return fraction of recommended items that duplicate an earlier item identity."""
+    items = list(recommended or [])
+    if not items:
+        return 0.0
+
+    seen_ids: Set[str] = set()
+    seen_pairs: Set[Tuple[str, str]] = set()
+    duplicates = 0
+
+    for item in items:
+        id_key, pair = _canonical_dedupe_keys(item)
+        is_dup = (id_key is not None and id_key in seen_ids) or (pair is not None and pair in seen_pairs)
+        if is_dup:
+            duplicates += 1
+        else:
+            if id_key:
+                seen_ids.add(id_key)
+            if pair:
+                seen_pairs.add(pair)
+
+    return round(duplicates / len(items), 4)
+
+
+def compute_negative_preference_violation_rate(
+    recommended: Sequence[Any],
+    disliked_tracks: Iterable[str] = (),
+    disliked_artists: Iterable[str] = (),
+) -> float:
+    """Return fraction of recommended items violating explicit disliked tracks or artists."""
+    items = list(recommended or [])
+    if not items:
+        return 0.0
+
+    disliked_t = {str(t).strip().lower() for t in (disliked_tracks or ()) if str(t).strip()}
+    disliked_a = {str(a).strip().lower() for a in (disliked_artists or ()) if str(a).strip()}
+    if not disliked_t and not disliked_a:
+        return 0.0
+
+    violations = 0
+    for item in items:
+        if _item_identifiers(item) & disliked_t:
+            violations += 1
+            continue
+        if isinstance(item, Mapping):
+            raw_artist = str(item.get("artist_name") or item.get("artist") or "").strip().lower()
+            if raw_artist:
+                if raw_artist in disliked_a:
+                    violations += 1
+                    continue
+                artist_tokens = {tok.strip().lower() for tok in raw_artist.split(",") if tok.strip()}
+                if artist_tokens & disliked_a:
+                    violations += 1
+                    continue
+
+    return round(violations / len(items), 4)
+
+
+def evaluate_recommendation_slate(
+    recommended: Sequence[Any],
+    *,
+    relevant_ids: Optional[Iterable[str]] = None,
+    graded_relevance: Optional[Mapping[str, float]] = None,
+    disliked_tracks: Iterable[str] = (),
+    disliked_artists: Iterable[str] = (),
+    k: int = 10,
+) -> Dict[str, Any]:
+    """Compute comprehensive M6 quality, diversity, novelty, and ranking metrics for a slate."""
+    items = list(recommended or [])
+    dict_items = [item for item in items if isinstance(item, Mapping)]
+    return {
+        "count": len(items),
+        "k": int(k),
+        "diversity": intra_list_diversity(dict_items),
+        "novelty": novelty(dict_items),
+        "duplicate_rate": compute_duplicate_rate(items),
+        "negative_preference_violation_rate": compute_negative_preference_violation_rate(
+            items,
+            disliked_tracks=disliked_tracks,
+            disliked_artists=disliked_artists,
+        ),
+        "precision_at_k": compute_precision_at_k(items, relevant_ids, k=k) if relevant_ids is not None else None,
+        "recall_at_k": compute_recall_at_k(items, relevant_ids, k=k) if relevant_ids is not None else None,
+        "ndcg_at_k": compute_ndcg_at_k(items, graded_relevance, k=k) if graded_relevance is not None else None,
     }
