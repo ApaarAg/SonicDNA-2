@@ -7,6 +7,7 @@ import pytest
 import main
 from adaptive_assessment import (
     AssessmentConfig,
+    VALIDATED_QUESTION_BANK,
     create_assessment_state,
     evaluate_stopping,
     load_assessment_catalog,
@@ -128,21 +129,52 @@ def _run_api_listener(
     return assessment_id, complete.json(), chosen_pairs, asked_qids
 
 
+_QUESTION_OPTIONS_BY_ID = {
+    q.question_id: {opt.option_id: opt for opt in q.options}
+    for q in VALIDATED_QUESTION_BANK
+}
+
+
 def _default_question_chooser(q: dict, target_prefs: Dict[str, float]) -> Tuple[Optional[str], Optional[str]]:
     options = q.get("options") or []
     if not options:
         return None, "I prefer balanced sound."
+    qid = q.get("question_id", "")
+    bank_opts = _QUESTION_OPTIONS_BY_ID.get(qid, {})
+
     best_opt = options[0]["option_id"]
     best_score = -1e9
     for opt in options:
-        deltas = opt.get("dimension_targets") or opt.get("deltas") or {}
+        oid = opt["option_id"]
+        bank_opt = bank_opts.get(oid)
+        stated = (
+            dict(bank_opt.stated_claim)
+            if bank_opt and bank_opt.stated_claim
+            else dict(opt.get("stated_claim") or {})
+        )
+        deltas = (
+            dict(bank_opt.dimension_deltas)
+            if bank_opt and bank_opt.dimension_deltas
+            else dict(opt.get("dimension_deltas") or opt.get("deltas") or {})
+        )
+
+        implied: Dict[str, float] = {}
+        for dim, delta in deltas.items():
+            implied[dim] = max(0.0, min(1.0, 0.5 + float(delta)))
+        for dim, val in stated.items():
+            implied[dim] = float(val)
+
         score = 0.0
-        for dim, val in deltas.items():
+        matched = 0
+        for dim, val in implied.items():
             if dim in target_prefs:
-                score -= abs(float(val) - target_prefs[dim])
+                score -= abs(val - target_prefs[dim])
+                matched += 1
+        if matched == 0:
+            continue
         if score > best_score:
             best_score = score
-            best_opt = opt["option_id"]
+            best_opt = oid
     return best_opt, None
 
 
@@ -184,10 +216,10 @@ def test_listener_01_strongly_consistent_converges_early_with_high_confidence():
 
 
 def test_listener_02_contradictory_listener_triggers_probes_and_exposes_contradictions():
-    # Audio choices strongly prefer high-energy electronic (acoustic_vs_electronic ~ 0.1, energy ~ 0.9),
-    # while question answers claim acoustic/calm preferences.
-    audio_target = {"energy": 0.90, "acoustic_vs_electronic": 0.10, "vocal_vs_instrumental": 0.20}
-    stated_target = {"energy": 0.10, "acoustic_vs_electronic": 0.95, "vocal_vs_instrumental": 0.90}
+    # Audio choices strongly prefer high-energy electronic (acoustic_vs_electronic=0.95, energy=0.90),
+    # while question answers claim acoustic/calm/vocal preferences (acoustic_vs_electronic=0.05, energy=0.10).
+    audio_target = {"energy": 0.90, "acoustic_vs_electronic": 0.95, "vocal_vs_instrumental": 0.20}
+    stated_target = {"energy": 0.10, "acoustic_vs_electronic": 0.05, "vocal_vs_instrumental": 0.90}
 
     with TestClient(main.app) as client:
         token, _ = _create_authed_user(client)
@@ -197,11 +229,13 @@ def test_listener_02_contradictory_listener_triggers_probes_and_exposes_contradi
             pair_chooser=lambda a, b, _i: "prefer_a" if _dot_utility(a, audio_target) >= _dot_utility(b, audio_target) else "prefer_b",
             question_chooser=lambda q: _default_question_chooser(q, stated_target),
             min_comparisons=8,
-            max_comparisons=14,
+            max_comparisons=16,
         )
         contradictions = completed.get("contradictions") or []
         assert len(contradictions) >= 1, "Contradictory listener must surface contradictions on final profile"
-        assert len(asked_qids) >= 1
+        assert any(qid.startswith("probe_contra_") for qid in asked_qids), (
+            f"Expected at least one contradiction probe question, got {asked_qids}"
+        )
 
 
 # ── Listener 3: Genre-Restricted Listener ───────────────────────────────────
@@ -295,8 +329,9 @@ def test_listener_05_instrumental_only_listener_low_vocal_and_instrumental_branc
         )
         dims = completed["dimensions"]
         assert dims["vocal_vs_instrumental"]["value"] < 0.35
-        # Ensure we didn't get trapped in vocal-only lyrical probes
-        assert "vocal_branch_lyrical_focus" not in asked_qids
+        # Ensure instrumental branch was triggered and vocal-only branch was avoided
+        assert not any(qid.startswith("vocal_") for qid in asked_qids), f"Unexpected vocal question in {asked_qids}"
+        assert any(qid.startswith("inst_") for qid in asked_qids), f"Expected inst_* branch question in {asked_qids}"
 
 
 # ── Listener 6: Multilingual / Global-Fusion Listener ───────────────────────
@@ -522,6 +557,7 @@ def test_replay_idempotency_on_compare_and_answer():
         aid = start["assessment_id"]
         pair = start["pair"]
 
+        # 1. Compare with explicit interaction_id -> replay via is_replay=True AND duplicate interaction_id
         r1 = client.post(
             "/assessment/compare",
             json={
@@ -531,10 +567,11 @@ def test_replay_idempotency_on_compare_and_answer():
                 "clip_b_id": pair["clip_b"]["clip_id"],
                 "response": "prefer_a",
                 "is_replay": False,
+                "interaction_id": "cmp-idemp-1",
             },
         ).json()
 
-        r2 = client.post(
+        r2_replay = client.post(
             "/assessment/compare",
             json={
                 "session_token": token,
@@ -546,8 +583,71 @@ def test_replay_idempotency_on_compare_and_answer():
             },
         ).json()
 
-        assert r2["progress"]["comparisons_completed"] == r1["progress"]["comparisons_completed"]
-        assert r2["dimensions"] == r1["dimensions"]
+        assert r2_replay["progress"]["comparisons_completed"] == r1["progress"]["comparisons_completed"]
+        assert r2_replay["dimensions"] == r1["dimensions"]
+
+        r2_dup = client.post(
+            "/assessment/compare",
+            json={
+                "session_token": token,
+                "assessment_id": aid,
+                "clip_a_id": pair["clip_a"]["clip_id"],
+                "clip_b_id": pair["clip_b"]["clip_id"],
+                "response": "prefer_b",
+                "is_replay": False,
+                "interaction_id": "cmp-idemp-1",
+            },
+        ).json()
+
+        assert r2_dup["progress"]["comparisons_completed"] == r1["progress"]["comparisons_completed"]
+        assert r2_dup["dimensions"] == r1["dimensions"]
+
+        # 2. Advance until a question is surfaced, then test duplicate interaction_id on /assessment/answer
+        step = r2_dup
+        steps = 0
+        while step["next_step"] != "question" and steps < 10:
+            steps += 1
+            p = step["pair"]
+            step = client.post(
+                "/assessment/compare",
+                json={
+                    "session_token": token,
+                    "assessment_id": aid,
+                    "clip_a_id": p["clip_a"]["clip_id"],
+                    "clip_b_id": p["clip_b"]["clip_id"],
+                    "response": "prefer_a",
+                },
+            ).json()
+
+        assert step["next_step"] == "question" and step.get("question")
+        q = step["question"]
+        opt_id = q["options"][0]["option_id"]
+        alt_opt_id = q["options"][-1]["option_id"]
+
+        ans1 = client.post(
+            "/assessment/answer",
+            json={
+                "session_token": token,
+                "assessment_id": aid,
+                "question_id": q["question_id"],
+                "option_id": opt_id,
+                "interaction_id": "ans-idemp-1",
+            },
+        ).json()
+
+        ans2_dup = client.post(
+            "/assessment/answer",
+            json={
+                "session_token": token,
+                "assessment_id": aid,
+                "question_id": q["question_id"],
+                "option_id": alt_opt_id,
+                "interaction_id": "ans-idemp-1",
+            },
+        ).json()
+
+        assert ans2_dup["progress"]["questions_answered"] == ans1["progress"]["questions_answered"]
+        assert ans2_dup["dimensions"] == ans1["dimensions"]
 
 
 def test_all_24_wav_assessment_audio_assets_stream_valid():
@@ -599,8 +699,9 @@ def test_gemini_adapter_validation_retries_logging_compliance_and_fallback(monke
                 raise _MockRateLimitError("429 Too Many Requests")
             payload = {
                 "summary": "You gravitate toward high-energy electronic textures with crisp rhythmic drive.",
-                "key_traits": ["high energy", "electronic", "crisp rhythm"],
+                "dimension_highlights": ["energy: 0.88", "acoustic_vs_electronic: 0.90"],
                 "listening_style": "Focused & kinetic",
+                "grounded_traits": ["energy", "acoustic_vs_electronic"],
             }
             return SimpleNamespace(
                 text=json.dumps(payload),
@@ -620,6 +721,8 @@ def test_gemini_adapter_validation_retries_logging_compliance_and_fallback(monke
     assert calls["n"] == 2
     assert isinstance(res, SonicDnaExplanationResponse)
     assert "high-energy" in res.summary
+    assert res.dimension_highlights == ["energy: 0.88", "acoustic_vs_electronic: 0.90"]
+    assert res.grounded_traits == ["energy", "acoustic_vs_electronic"]
 
     logs = online.get_usage_logs()
     assert len(logs) >= 1

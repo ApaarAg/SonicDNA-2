@@ -176,12 +176,13 @@ def test_m6_independent_catalog_provenance_and_zero_spotify_leakage():
             "user_id": "test-user-id",
             "session_token": token,
             "mood": "deep-focus",
-            "discovery_mode": "adjacent_discovery",
+            "mode": "adjacent_discovery",
             "use_cache": False,
         },
     )
     assert resp.status_code == 200
     data = resp.json()
+    assert data["mode"] == "adjacent_discovery"
     tracks = data["tracks"]
     assert len(tracks) >= 8
 
@@ -196,5 +197,6 @@ def test_m6_independent_catalog_provenance_and_zero_spotify_leakage():
         assert track.get("provenance") in allowed_provenances, f"Unexpected provenance: {track.get('provenance')}"
         serialized = str(track).lower()
         assert "spotify.com" not in serialized
-        assert "spotify:track:" not in str(track.get("spotify_url") or "").lower()
+        assert "spotify:track:" not in serialized
+        assert not str(track.get("spotify_uri") or "").lower().startswith("spotify:track:")
         assert track.get("spotify_url") is None
