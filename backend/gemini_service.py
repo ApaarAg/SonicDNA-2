@@ -1,19 +1,30 @@
 """
 gemini_service.py — Google GenAI (Gemini) Psychometric Music Engine for SonicDNA.
 
-Utilizes the google-genai SDK (Gemini 2.5 Flash / 2.0 Flash) to perform deep
-psychological analysis of music taste using the Big Five (OCEAN) model, enforce
-strict structured JSON schemas, and replace legacy Ollama / Groq components.
+Delegates provider execution, Spotify sanitization, timeout/retry handling,
+and privacy-safe usage logging to `gemini_adapter.GeminiProviderAdapter`, while
+preserving all M0–M5 public schemas, methods, and fallbacks.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+
+from gemini_adapter import (
+    CharacteristicsDescriptionResponse,
+    DiscoveryNarrativeResponse,
+    GeminiProviderAdapter,
+    RecommendationExplanationResponse,
+    RephrasedQuestionResponse,
+    SonicDnaExplanationResponse,
+)
 
 # Load backend environment variables
 ENV_PATH = Path(__file__).parent / ".ENV"
@@ -24,6 +35,8 @@ try:
     from google.genai import types
     _GENAI_AVAILABLE = True
 except ImportError:
+    genai = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
     _GENAI_AVAILABLE = False
 
 
@@ -342,18 +355,84 @@ def _dominant_genome_phrases(genome: Optional[dict], limit: int = 2) -> List[str
     return phrases or ["balanced sonic warmth"]
 
 
+def _strip_spotify_from_tracks_for_prompt(tracks: Optional[list]) -> List[Dict[str, str]]:
+    """Extract only safe non-Spotify display fields (title/artist/genre) for narrative prompts."""
+    safe_items: List[Dict[str, str]] = []
+    for t in (tracks or [])[:6]:
+        if not isinstance(t, dict):
+            continue
+        # Never forward Spotify URIs, IDs, URLs, or Spotify-sourced tracks directly
+        src = str(t.get("source") or "").lower()
+        if "spotify" in src:
+            continue
+        name = str(t.get("name") or t.get("track_name") or "").strip()
+        artist = str(t.get("artist") or t.get("artist_name") or "").strip()
+        if not name or not artist:
+            continue
+        item: Dict[str, str] = {"track_name": name, "artist_name": artist}
+        if t.get("genre"):
+            item["genre"] = str(t["genre"]).strip()
+        safe_items.append(item)
+    return safe_items
+
+
 # ── Gemini Service Implementation ─────────────────────────────────────────────
 
 class GeminiService:
-    def __init__(self, api_key: Optional[str] = None, model: str = "gemini-2.5-flash"):
-        self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        self.model = model
-        self.client = None
-        if _GENAI_AVAILABLE and self.api_key:
-            try:
-                self.client = genai.Client(api_key=self.api_key)
-            except Exception as e:
-                print(f"[gemini.init_warn] Could not initialize genai.Client: {e}")
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        adapter: Optional[GeminiProviderAdapter] = None,
+    ):
+        self.adapter = adapter or GeminiProviderAdapter(api_key=api_key, model=model)
+        self.api_key = self.adapter.api_key
+        self.model = self.adapter.model
+
+    @property
+    def client(self) -> Any:
+        return self.adapter.client
+
+    @client.setter
+    def client(self, value: Any) -> None:
+        self.adapter.client = value
+
+    # ── M6 Adapter Delegations ────────────────────────────────────────────────
+
+    def explain_sonic_dna(self, profile_v2_summary: Dict[str, Any]) -> SonicDnaExplanationResponse:
+        return self.adapter.explain_sonic_dna(profile_v2_summary)
+
+    def rephrase_question(
+        self,
+        base_question: str,
+        target_dimensions: List[str],
+        listener_context: Optional[Dict[str, Any]] = None,
+    ) -> RephrasedQuestionResponse:
+        return self.adapter.rephrase_question(base_question, target_dimensions, listener_context)
+
+    def explain_recommendation(
+        self,
+        track_meta: Dict[str, Any],
+        profile_summary: Dict[str, Any],
+        rank_factors: Optional[Dict[str, Any]] = None,
+    ) -> RecommendationExplanationResponse:
+        return self.adapter.explain_recommendation(track_meta, profile_summary, rank_factors)
+
+    def describe_characteristics(
+        self,
+        characteristics_dict: Dict[str, Any],
+    ) -> CharacteristicsDescriptionResponse:
+        return self.adapter.describe_characteristics(characteristics_dict)
+
+    def generate_discovery_narrative(
+        self,
+        profile_summary: Dict[str, Any],
+        mode: str = "discovery",
+        region: str = "global_english",
+    ) -> DiscoveryNarrativeResponse:
+        return self.adapter.generate_discovery_narrative(profile_summary, mode=mode, region=region)
+
+    # ── Existing M0–M5 Compatible Methods ─────────────────────────────────────
 
     def analyze_psychological_answers(
         self,
@@ -372,102 +451,88 @@ class GeminiService:
         if clip_ratings:
             user_content += f"\n\nRated audio clip impressions: {json.dumps(clip_ratings)}"
 
-        if self.client:
-            try:
-                config = types.GenerateContentConfig(
-                    system_instruction=MUSIC_PSYCHOLOGIST_PROMPT,
-                    temperature=0.3,
-                    response_mime_type="application/json",
-                    response_schema=MusicTasteProfileResponse,
-                )
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=user_content,
-                    config=config,
-                )
-                if response.text:
-                    if response.text.strip() == "INVALID_INPUT":
-                        raise ValueError("INVALID_INPUT")
-                    parsed = json.loads(response.text)
-                    return MusicTasteProfileResponse.model_validate(parsed)
-            except ValueError as ve:
-                if str(ve) == "INVALID_INPUT":
-                    raise ve
-                print(f"[gemini.analyze_error] Falling back to structured heuristic: {ve}")
-            except Exception as e:
-                print(f"[gemini.analyze_error] Falling back to structured heuristic: {e}")
+        def _fallback() -> MusicTasteProfileResponse:
+            text_lower = " ".join(answers).lower()
+            is_energetic = any(w in text_lower for w in ["fast", "energy", "hype", "dance", "beat", "party"])
+            is_instrumental = any(w in text_lower for w in ["instrumental", "sound", "texture", "ambient", "words don't matter"])
 
-        # Deterministic instant mock fallback (zero latency, offline/test safe)
-        text_lower = " ".join(answers).lower()
-        is_energetic = any(w in text_lower for w in ["fast", "energy", "hype", "dance", "beat", "party"])
-        is_instrumental = any(w in text_lower for w in ["instrumental", "sound", "texture", "ambient", "words don't matter"])
+            if is_instrumental:
+                arch = "The Architect of Silence"
+                shadow = "The Storm Chaser"
+                genome = {"danceability": -1.2, "energy": -0.8, "valence": -0.6, "acousticness": 0.8, "instrumentalness": 1.8, "speechiness": -1.5, "tempo": -0.5}
+            elif is_energetic:
+                arch = "The Storm Chaser"
+                shadow = "The Architect of Silence"
+                genome = {"danceability": 1.5, "energy": 1.7, "valence": 1.1, "acousticness": -1.4, "instrumentalness": 0.2, "speechiness": 0.8, "tempo": 1.4}
+            else:
+                arch = "The Midnight Drifter"
+                shadow = "The Eternal Optimist"
+                genome = {"danceability": 0.2, "energy": 0.1, "valence": 0.3, "acousticness": 0.6, "instrumentalness": 0.4, "speechiness": 0.1, "tempo": 0.0}
 
-        if is_instrumental:
-            arch = "The Architect of Silence"
-            shadow = "The Storm Chaser"
-            genome = {"danceability": -1.2, "energy": -0.8, "valence": -0.6, "acousticness": 0.8, "instrumentalness": 1.8, "speechiness": -1.5, "tempo": -0.5}
-        elif is_energetic:
-            arch = "The Storm Chaser"
-            shadow = "The Architect of Silence"
-            genome = {"danceability": 1.5, "energy": 1.7, "valence": 1.1, "acousticness": -1.4, "instrumentalness": 0.2, "speechiness": 0.8, "tempo": 1.4}
-        else:
-            arch = "The Midnight Drifter"
-            shadow = "The Eternal Optimist"
-            genome = {"danceability": 0.2, "energy": 0.1, "valence": 0.3, "acousticness": 0.6, "instrumentalness": 0.4, "speechiness": 0.1, "tempo": 0.0}
+            return MusicTasteProfileResponse.model_validate({
+                "archetype": arch,
+                "shadow_archetype": shadow,
+                "psychological_analysis": {
+                    "openness": 0.85,
+                    "conscientiousness": 0.55,
+                    "extraversion": 0.65 if is_energetic else 0.30,
+                    "agreeableness": 0.70,
+                    "neuroticism": 0.60,
+                    "core_motivation": "Affective modulation and aesthetic contemplation",
+                    "emotional_regulation": "Utilizes harmonic textures for cognitive refocusing",
+                },
+                "genome": genome,
+                "reasoning": f"Grounded in reflective listening patterns, mapped to {arch}.",
+            })
 
-        return MusicTasteProfileResponse.model_validate({
-            "archetype": arch,
-            "shadow_archetype": shadow,
-            "psychological_analysis": {
-                "openness": 0.85,
-                "conscientiousness": 0.55,
-                "extraversion": 0.65 if is_energetic else 0.30,
-                "agreeableness": 0.70,
-                "neuroticism": 0.60,
-                "core_motivation": "Affective modulation and aesthetic contemplation",
-                "emotional_regulation": "Utilizes harmonic textures for cognitive refocusing",
-            },
-            "genome": genome,
-            "reasoning": f"Grounded in reflective listening patterns, mapped to {arch}.",
-        })
+        payload = {
+            "answers": list(answers or []),
+            "clip_ratings": list(clip_ratings or []),
+        }
+        return self.adapter.generate_structured(
+            task="analyze_psychological_answers",
+            payload=payload,
+            prompt=user_content,
+            schema=MusicTasteProfileResponse,
+            fallback_fn=_fallback,
+            system_instruction=MUSIC_PSYCHOLOGIST_PROMPT,
+            temperature=0.3,
+        )
 
-    # Backward-compatible methods replacing local_llm.py
     def interpret_archetype(self, genome: dict, archetype: str, shadow_archetype: str) -> dict:
-        if self.client:
-            try:
-                prompt = (
-                    f"Interpret this SonicDNA listener profile.\n"
-                    f"Archetype: {archetype}\nShadow Archetype: {shadow_archetype}\n"
-                    f"Genome (z-scores -2 to +2): {json.dumps(genome or {})}\n"
-                    "Return concise archetype_analysis, 3-5 target_moods, and 3-6 adjacent_genres."
-                )
-                config = types.GenerateContentConfig(
-                    temperature=0.4,
-                    response_mime_type="application/json",
-                    response_schema=ArchetypeInterpretationResponse,
-                )
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                if response.text:
-                    parsed = json.loads(response.text)
-                    validated = ArchetypeInterpretationResponse.model_validate(parsed)
-                    return validated.model_dump()
-            except Exception as e:
-                print(f"[gemini.interpret_error] Falling back to archetype profile: {e}")
-
         resolved_archetype = _resolve_archetype_key(archetype)
         profile = _ARCHETYPE_FALLBACK_PROFILES.get(resolved_archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
-        return {
-            "archetype_analysis": (
-                f"Listener demonstrates affinity for {archetype} with secondary "
-                f"{shadow_archetype} impulses."
-            ),
-            "target_moods": list(profile["moods"]),
-            "adjacent_genres": list(profile["genres"]),
+
+        def _fallback() -> ArchetypeInterpretationResponse:
+            return ArchetypeInterpretationResponse(
+                archetype_analysis=(
+                    f"Listener demonstrates affinity for {archetype} with secondary "
+                    f"{shadow_archetype} impulses."
+                ),
+                target_moods=list(profile["moods"]),
+                adjacent_genres=list(profile["genres"]),
+            )
+
+        payload = {
+            "archetype": archetype,
+            "shadow_archetype": shadow_archetype,
+            "genome": genome or {},
         }
+        prompt = (
+            f"Interpret this SonicDNA listener profile.\n"
+            f"Archetype: {archetype}\nShadow Archetype: {shadow_archetype}\n"
+            f"Genome (z-scores -2 to +2): {json.dumps(genome or {})}\n"
+            "Return concise archetype_analysis, 3-5 target_moods, and 3-6 adjacent_genres."
+        )
+        validated = self.adapter.generate_structured(
+            task="interpret_archetype",
+            payload=payload,
+            prompt=prompt,
+            schema=ArchetypeInterpretationResponse,
+            fallback_fn=_fallback,
+            temperature=0.4,
+        )
+        return validated.model_dump()
 
     def generate_candidates(self, archetype: str, moods: list, genres: list, seed_tracks: list) -> list:
         resolved_archetype = _resolve_archetype_key(archetype)
@@ -477,46 +542,7 @@ class GeminiService:
             else _ARCHETYPE_CANONICAL_GENRE.get(resolved_archetype, "indie")
         )
 
-        if self.client:
-            try:
-                seed_summary = [
-                    f"{t.get('name', '')} - {t.get('artist', '')}"
-                    for t in (seed_tracks or [])[:8]
-                    if isinstance(t, dict)
-                ]
-                prompt = (
-                    f"Generate 16 diverse, real, well-known or critically acclaimed song recommendations "
-                    f"for a listener with SonicDNA archetype '{archetype}'.\n"
-                    f"Target moods: {moods}\nTarget genres: {genres}\n"
-                    f"Avoid repeating seed tracks: {seed_summary}\n"
-                    "Return a JSON object with a 'candidates' list of {track_name, artist_name, genre}."
-                )
-                config = types.GenerateContentConfig(
-                    temperature=0.6,
-                    response_mime_type="application/json",
-                    response_schema=CandidateListResponse,
-                )
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                if response.text:
-                    parsed = json.loads(response.text)
-                    validated = CandidateListResponse.model_validate(parsed)
-                    items = []
-                    for item in validated.candidates:
-                        if item.track_name and item.artist_name:
-                            d = item.model_dump()
-                            d["genre"] = (d.get("genre") or default_genre).strip().lower()
-                            items.append(d)
-                    if len(items) >= 12:
-                        return items
-            except Exception as e:
-                print(f"[gemini.candidates_error] Falling back to curated archetype pool: {e}")
-
-        import hashlib
-
+        # Build local exclusion/bonus sets ONLY in Python; NEVER forward Spotify seed_tracks to Gemini.
         seed_keys = set()
         seed_artists = set()
         seed_genres = []
@@ -531,6 +557,38 @@ class GeminiService:
                 seed_artists.add(t_artist.split(",")[0].strip())
             if t.get("genre"):
                 seed_genres.append(str(t["genre"]).lower())
+
+        if self.adapter.client:
+            prompt = (
+                f"Generate 16 diverse, real, well-known or critically acclaimed song recommendations "
+                f"for a listener with SonicDNA archetype '{archetype}'.\n"
+                f"Target moods: {moods}\nTarget genres: {genres}\n"
+                "Return a JSON object with a 'candidates' list of {track_name, artist_name, genre}."
+            )
+            payload = {
+                "archetype": archetype,
+                "moods": list(moods or []),
+                "genres": list(genres or []),
+            }
+            validated = self.adapter.generate_structured(
+                task="generate_candidates",
+                payload=payload,
+                prompt=prompt,
+                schema=CandidateListResponse,
+                fallback_fn=lambda: CandidateListResponse(candidates=[]),
+                temperature=0.6,
+            )
+            items = []
+            for item in validated.candidates:
+                if item.track_name and item.artist_name:
+                    key = (item.track_name.strip().lower(), item.artist_name.strip().lower())
+                    if key in seed_keys:
+                        continue
+                    d = item.model_dump()
+                    d["genre"] = (d.get("genre") or default_genre).strip().lower()
+                    items.append(d)
+            if len(items) >= 12:
+                return items
 
         mood_tokens = {
             tok
@@ -573,7 +631,6 @@ class GeminiService:
 
                 artist_primary = t_artist.lower().split(",")[0].strip()
                 seed_artist_bonus = 0.55 if artist_primary in seed_artists else 0.0
-                # Favor top archetype tracks slightly while allowing mood/genre-matched tracks to compete
                 rank_prior = max(0.0, 0.35 - idx * 0.02)
                 ctx_sig = f"{resolved_archetype}|{sorted(mood_tokens)}|{sorted(genre_tokens)}|{key}"
                 tie_break = (int(hashlib.sha1(ctx_sig.encode("utf-8")).hexdigest()[:6], 16) % 100) / 1000.0
@@ -636,38 +693,46 @@ class GeminiService:
         )
         mood_clean = mood.strip().lower() if mood and str(mood).strip() else None
 
-        if self.client:
-            try:
-                sample_tracks = [
-                    f"{t.get('name', t.get('track_name', ''))} by {t.get('artist', t.get('artist_name', ''))}"
-                    for t in (tracks or [])[:6]
-                    if isinstance(t, dict)
-                ]
-                prompt = (
-                    f"Write a concise, evocative 2-sentence musical narrative for {username or 'the listener'} "
-                    f"whose SonicDNA archetype is '{archetype}'.\n"
-                    f"Dominant genome traits: {traits_str}\n"
-                    f"Cultural region: {region_clean or 'Global'}\n"
-                    f"Session mood: {mood_clean or 'balanced'}\n"
-                    f"Sample recommended tracks: {sample_tracks}\n"
-                    f"Genome highlights: {json.dumps(genome or {})}"
-                )
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                )
-                if response.text and response.text.strip():
-                    return response.text.strip()
-            except Exception as e:
-                print(f"[gemini.narrative_error] Falling back to template narrative: {e}")
-
         resolved_archetype = _resolve_archetype_key(archetype)
         profile = _ARCHETYPE_FALLBACK_PROFILES.get(resolved_archetype) or _ARCHETYPE_FALLBACK_PROFILES["The Cartographer"]
-        mood_phrase = f"for a {mood_clean} mood" if mood_clean else f"around {profile['moods'][0]}"
-        region_phrase = f" from {region_clean}" if region_clean else ""
-        return (
-            f"Built for {username or 'you'} as {archetype}, this selection{region_phrase} leans into your "
-            f"{traits_str} {mood_phrase}."
+
+        def _fallback_narrative() -> str:
+            mood_phrase = f"for a {mood_clean} mood" if mood_clean else f"around {profile['moods'][0]}"
+            region_phrase = f" from {region_clean}" if region_clean else ""
+            return (
+                f"Built for {username or 'you'} as {archetype}, this selection{region_phrase} leans into your "
+                f"{traits_str} {mood_phrase}."
+            )
+
+        safe_tracks = _strip_spotify_from_tracks_for_prompt(tracks)
+        sample_tracks = [
+            f"{t['track_name']} by {t['artist_name']}"
+            for t in safe_tracks
+        ]
+        prompt = (
+            f"Write a concise, evocative 2-sentence musical narrative for {username or 'the listener'} "
+            f"whose SonicDNA archetype is '{archetype}'.\n"
+            f"Dominant genome traits: {traits_str}\n"
+            f"Cultural region: {region_clean or 'Global'}\n"
+            f"Session mood: {mood_clean or 'balanced'}\n"
+            f"Sample recommended tracks: {sample_tracks}\n"
+            f"Genome highlights: {json.dumps(genome or {})}"
+        )
+        payload = {
+            "username": username or "listener",
+            "archetype": archetype,
+            "dominant_traits": dominant_traits,
+            "region": region_clean or "Global",
+            "mood": mood_clean or "balanced",
+            "sample_tracks": safe_tracks,
+            "genome": genome or {},
+        }
+        return self.adapter.generate_text(
+            task="generate_narrative",
+            payload=payload,
+            prompt=prompt,
+            fallback_fn=_fallback_narrative,
+            temperature=0.45,
         )
 
 
