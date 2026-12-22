@@ -660,6 +660,16 @@ class RecommendationService:
                 # CRITICAL: NEVER penalize skips (or replays)
                 continue
 
+            is_pre_epoch_db_event = (
+                not ev.get("is_inline")
+                and pv_row is not None
+                and pv_created_at is not None
+                and not _is_strictly_after(ev.get("created_at"), pv_created_at)
+            )
+            if is_pre_epoch_db_event and pv_source == "reset":
+                # Profile Reset clears historical pre-reset feedback so the user gets a fresh slate
+                continue
+
             t_feats = ev.get("track_features") or {}
             genre_hint = str(ev.get("genre") or t_feats.get("genre") or "").strip().lower()
             if signal in _NEGATIVE_TRACK_SIGNALS:
@@ -672,13 +682,10 @@ class RecommendationService:
             elif signal in _POSITIVE_SIGNALS and genre_hint:
                 liked_genres.add(genre_hint)
 
-            should_replay_onto_profile = (
-                bool(ev.get("is_inline"))
-                or pv_row is None
-                or pv_source != "feedback_update"
-                or _is_strictly_after(ev.get("created_at"), pv_created_at)
-            )
-            if should_replay_onto_profile and signal in {
+            if is_pre_epoch_db_event:
+                continue
+
+            if signal in {
                 "like", "dislike", "save", "more_like_this", "less_like_this", "too_familiar", "too_experimental"
             }:
                 try:
