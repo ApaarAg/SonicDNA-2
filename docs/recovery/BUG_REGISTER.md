@@ -262,3 +262,51 @@ All defects below were verified by direct source inspection, test execution, or 
 - **Root Cause:** Incomplete `CURATED_FAMILIAR_SEEDS` / `INTERNAL_DISCOVERY_POOLS` keys.
 - **Proposed Remediation:** Populate authentic regional fallback seeds for every key in `REGIONS`.
 - **Regression Tests Required:** Parameterized test over all 13 `REGIONS` verifying non-empty region-matched fallback seeds.
+
+---
+
+## M5 Product Completion Defects Discovered & Resolved (`2ea0e20` .. `c0c4715`)
+
+*Primary M0–M4 P0/P1 findings in `main.py` and `recommendations.py` (`SD2-001`, primary `SD2-002` routes, `SD2-003` through `SD2-008`, `SD2-016` cluster 0, `SD2-025` regional pools) were resolved across M1–M4 (`00f8165`) and M5 (`c0c4715`). Note that secondary modular routers (`genome_evolution.py`, `share_manager.py`, `leaderboards.py`, `identity_narratives.py`, `social_constellation.py`, `music_atlas.py`) still accept raw `user_id` parameters and remain tracked in `docs/recovery/REMAINING_WORK.md` for pre-production auth hardening. The defects below were newly identified and resolved during M5 product engineering, independent code review, and live Chrome QA.*
+
+### M5-001 (Resolved in `b6ca279`)
+- **Severity:** P0 (Security)
+- **Title:** Unauthenticated Takeover of Passwordless Accounts via `POST /auth/register`
+- **Affected Files:** `backend/main.py` (`auth_register`)
+- **Root Cause:** Checking only `if existing_hash:` allowed unauthenticated callers or foreign sessions to claim passwordless rows (e.g., OAuth users with `password_hash=None`) and receive their `session_token`.
+- **Resolution:** Allowed password binding on existing passwordless users ONLY when `session_user_id == existing["id"]`; otherwise returns `409 Conflict`. Covered in `backend/test_m5_product_workflows.py`.
+
+### M5-002 (Resolved in `eb48a9b`)
+- **Severity:** P1 (Intelligence / Data Integrity)
+- **Title:** `RecommendationService.generate()` Silently Dropped Saved Snapshot `region`
+- **Affected Files:** `backend/recommendations.py`
+- **Root Cause:** Queried `genome_evolution.GenomeSnapshot` (which lacks a `region` column) instead of `app_database.GenomeSnapshot`, causing `getattr(snap, "region", None)` to always default to `"global_english"`.
+- **Resolution:** Switched to `app_database.GenomeSnapshot`, ordered by `taken_at.desc()`, added `_resolve_region_pool_key()`, and covered regional conditioning in `backend/test_recommendation_evaluation.py`.
+
+### M5-003 (Resolved in `4e64d27`)
+- **Severity:** P1 (Cross-Service Contract)
+- **Title:** Frontend Ignored Backend `top_tracks` Key, `/audio/` Relative Preview URLs, and URI Dislikes
+- **Affected Files:** `frontend/index.html`, `backend/recommendations.py` (`eb48a9b`)
+- **Root Cause:** Step 01 checked `sample_tracks`/`tracks` instead of `_spotify_status_payload().top_tracks`; audio preview regex rejected relative `/audio/...` paths and skipped `API` base resolution; `disliked_tracks` sent URIs while `_is_disliked` matched track names only.
+- **Resolution:** Read `prof.top_tracks` first, added `resolveAudioUrl()`, sent track names while also matching URIs/IDs in `_is_disliked()`, updated `#rec-mood` `"happy"`, wired `[data-share="download"]`, and filtered `fallback_` URIs before Spotify save.
+
+### M5-004 (Resolved in `4e64d27`)
+- **Severity:** P1 (Auth / Session Recovery)
+- **Title:** Post-Sign-Out Recalibration Failed with HTTP `401` (`sonicState.user_id` Unhydrated)
+- **Affected Files:** `frontend/index.html` (`ensureSessionToken`, `runAnalysis`, `analyzeWithBackend`)
+- **Root Cause:** Issuing a fresh anonymous token after Sign Out left `sonicState.user_id` unset or skipped token creation on guest continue, triggering HTTP `401` on `/recommendations/generate`.
+- **Resolution:** Hydrated `sonicState.user_id` via `GET /auth/me` inside `ensureSessionToken()` and awaited `ensureSessionToken()` in `runAnalysis()` & `analyzeWithBackend()`. Verified in Chrome guest workflow.
+
+### M5-005 (Resolved in `01ef8f9`)
+- **Severity:** P2 (Background Worker Hygiene)
+- **Title:** Taste Drift Background Scheduler Polled Demo Mode `demo:%` Connections
+- **Affected Files:** `backend/taste_evolution.py` (`_get_eligible_users`)
+- **Root Cause:** Eligible-user query did not filter out `spotify_user_id` prefixed with `"demo:"`.
+- **Resolution:** Excluded `demo:%` rows in both SQL query and loop guard; verified by `test_evolution_scheduler.py` + eligibility check.
+
+### M5-006 (Resolved in `bbdf299`)
+- **Severity:** P2 (Live Browser UX & Console Cleanliness)
+- **Title:** Post-Sign-Out `POST /leaderboard/user/location` 401 Race & `390px` Mobile Header Clipping
+- **Affected Files:** `frontend/index.html` (`updateUserLocation`, `@media (max-width: 640px)`)
+- **Root Cause:** Async `ipapi.co` callback fired location `POST` with `session_token: null` after `#btn-signout`; header flex items lacked mobile sizing/nowrap constraints on `390px` screens.
+- **Resolution:** Guarded `sonicState.session_token && sonicState.user_id` before/after geo fetch and added compact mobile header CSS (`0px` overflow at `390x844`, `0` console errors, `0` HTTP `>=400` responses).
