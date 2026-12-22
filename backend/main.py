@@ -8,14 +8,16 @@ import json
 import base64
 import hashlib
 import hmac
+import mimetypes
 import os,random
 import re
 import secrets
 import sys
 import time
 import traceback
+import uuid
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import Any, List, Optional, Dict
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager, contextmanager
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -55,6 +57,42 @@ from app_database import (
     save_generated_playlist, get_user_playlists,
     get_or_create_user_from_spotify, update_user_genome_profile,
     get_taste_drift_history, get_database_status,
+    create_assessment_session, get_assessment_session, save_assessment_session,
+    log_assessment_event, save_profile_version, get_active_profile_version,
+    get_profile_versions, record_preference_feedback, get_user_feedback_summary,
+)
+
+from adaptive_assessment import (
+    AdaptiveQuestion,
+    AssessmentConfig,
+    AssessmentState,
+    AudioClip,
+    PairSelection,
+    VALIDATED_QUESTION_BANK,
+    build_assessment_profile,
+    create_assessment_state,
+    evaluate_stopping,
+    load_assessment_catalog as aa_load_assessment_catalog,
+    process_comparison_response,
+    process_question_answer,
+    score_pair,
+    select_next_pair,
+    select_next_question,
+    step_back,
+)
+from assessment_audio import load_assessment_catalog as load_audio_catalog
+from gemini_adapter import GeminiProviderAdapter, SonicDnaExplanationResponse
+from preference_schema import (
+    ContradictionRecord,
+    DIMENSION_METADATA,
+    DIMENSION_NAMES,
+    DimensionEstimate,
+    EXPLICIT_FEEDBACK_SIGNALS,
+    SonicDNAProfileV2,
+    apply_explicit_feedback_signal,
+    apply_user_correction,
+    profile_to_legacy_7d_genome,
+    reset_profile_version,
 )
 
 from engine import (
@@ -518,10 +556,10 @@ async def production_safety_headers(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     path = request.url.path
-    if path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready")):
-        response.headers.setdefault("Cache-Control", "no-store")
-    elif path.startswith(("/audio", "/static")):
+    if path.startswith(("/audio", "/assessment-audio", "/static")):
         response.headers.setdefault("Cache-Control", "public, max-age=86400")
+    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile")):
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -535,6 +573,11 @@ app.add_middleware(
 )
 
 # Static file mounts
+mimetypes.add_type("audio/wav", ".wav")
+ASSESSMENT_AUDIO_DIR = DATA_DIR / "assessment_audio"
+ASSESSMENT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/assessment-audio", StaticFiles(directory=str(ASSESSMENT_AUDIO_DIR)), name="assessment-audio")
+
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -609,6 +652,7 @@ except Exception as e:
 compatibility_engine = CompatibilityEngine()
 playlist_generator = PlaylistGenerator(spotify_service=spotify) if spotify else PlaylistGenerator()
 adaptive_question_service = AdaptiveQuestionService.from_env()
+gemini_adapter = GeminiProviderAdapter()
 
 print("[startup.ok] All engines initialized")
 
@@ -1741,41 +1785,6 @@ def _spotify_status_payload(user_id: str, connected: bool = True) -> dict:
     return payload
 
 
-def _blend_spotify_taste_into_result(result: dict, user_id: Optional[str]) -> dict:
-    if not result or result.get("spotify_taste_influence") or not user_id:
-        return result
-    profile = _load_spotify_taste_profile(user_id)
-    if not profile:
-        return result
-
-    current = dict(result.get("genome_features") or {})
-    if not current:
-        return result
-    spotify_genome = {
-        "energy": (float(profile.get("energy_preference", 0.5)) - 0.5) * 4,
-        "valence": (float(profile.get("mood_preference", 0.5)) - 0.5) * 4,
-        "danceability": (float(profile.get("danceability_preference", 0.5)) - 0.5) * 4,
-    }
-    blended = dict(current)
-    for feature, spotify_value in spotify_genome.items():
-        blended[feature] = round(float(current.get(feature, 0.0)) * 0.88 + spotify_value * 0.12, 3)
-
-    preserved = {
-        key: value for key, value in result.items()
-        if key not in {"cluster_id", "cluster_size", "archetype_scores", "archetype", "radar", "genre_affinities", "genome_features", "dual_identity"}
-    }
-    preserved["spotify_taste_influence"] = {
-        "applied": True,
-        "blend_weight": 0.12,
-        "top_artists": profile.get("artists", [])[:5],
-        "top_genres": profile.get("genres", [])[:6],
-        "regional_affinity": profile.get("regional_affinity"),
-        "music_diversity": profile.get("music_diversity"),
-    }
-    source = result.get("source") or "analysis"
-    return _build_profile_from_genome(blended, source, preserved)
-
-
 def sanitized_timeline(user_id: str) -> List[dict]:
     clean = []
     for snap in get_user_timeline(user_id):
@@ -2240,7 +2249,7 @@ def analyze_adaptive(payload: AdaptiveOpenPayload, request: Request):
                 }
                 result = _build_profile_from_genome(final_genome, "adaptive_blend", extra)
                 print(f"[analysis.adaptive.ok] source=adaptive_blend cluster={result.get('cluster_id')}")
-                return _blend_spotify_taste_into_result(result, user_id)
+                return result
             except Exception as blend_err:
                 print(f"[analysis.adaptive.blend_error] {blend_err}")
 
@@ -2300,7 +2309,7 @@ No markdown, no extra text. Just the JSON."""
                 }
                 result = _build_profile_from_genome(final_genome, "adaptive_blend", extra)
                 print(f"[analysis.adaptive.ok] source=adaptive_blend cluster={result.get('cluster_id')}")
-                return _blend_spotify_taste_into_result(result, user_id)
+                return result
             except Exception as provider_error:
                 print(f"[analysis.adaptive.provider_fallback] error={_redact_for_log(provider_error)}")
                 if clip_genome:
@@ -2312,7 +2321,7 @@ No markdown, no extra text. Just the JSON."""
                     }
                     result = _build_profile_from_genome(clip_genome, "adaptive_clip_fallback", extra)
                     print(f"[analysis.adaptive.ok] source=adaptive_clip_fallback cluster={result.get('cluster_id')}")
-                    return _blend_spotify_taste_into_result(result, user_id)
+                    return result
                 raise
 
         if gemini_profile and not payload.clip_ratings:
@@ -2327,7 +2336,7 @@ No markdown, no extra text. Just the JSON."""
             }
             result = _build_profile_from_genome(text_genome, "adaptive_gemini", extra)
             print(f"[analysis.adaptive.ok] source=adaptive_gemini cluster={result.get('cluster_id')}")
-            return _blend_spotify_taste_into_result(result, user_id)
+            return result
 
         if clip_genome:
             extra = {
@@ -2338,12 +2347,12 @@ No markdown, no extra text. Just the JSON."""
             }
             result = _build_profile_from_genome(clip_genome, "adaptive_clip_fallback", extra)
             print(f"[analysis.adaptive.ok] source=adaptive_clip_fallback cluster={result.get('cluster_id')}")
-            return _blend_spotify_taste_into_result(result, user_id)
+            return result
 
         # Text-only analysis fallback
         result = analyze_open_questions(q1, q2, q3)
         print(f"[analysis.adaptive.ok] source={result.get('source')} cluster={result.get('cluster_id')}")
-        return _blend_spotify_taste_into_result(result, user_id)
+        return result
 
     except Exception as e:
         print(f"[error] analyze_adaptive: {_redact_for_log(e)}")
@@ -2355,9 +2364,7 @@ No markdown, no extra text. Just the JSON."""
 def submit_clips(payload: ClipRatingsPayload, request: Request):
     """Submit clip ratings and get genome analysis."""
     try:
-        result = analyze_clips_ratings(payload.ratings)
-        user_id = resolve_session_token(_extract_session_token(payload.session_token, request))
-        return _blend_spotify_taste_into_result(result, user_id)
+        return analyze_clips_ratings(payload.ratings)
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Clip analysis failed", e))
 
@@ -2579,10 +2586,9 @@ def save_snapshot(payload: SaveSnapshotPayload, background_tasks: BackgroundTask
     """Save quiz result snapshot for a user."""
     try:
         user_id = _require_authenticated_user(payload.session_token, request)
-        result = _blend_spotify_taste_into_result(payload.result, user_id)
         snapshot_id = save_genome_snapshot(
             user_id,
-            result,
+            payload.result,
             payload.region
         )
 
@@ -2982,6 +2988,7 @@ def auth_me(request: Request, session_token: Optional[str] = None):
         if (conn and str(conn.get("spotify_user_id", "")).startswith("demo:"))
         else ("live" if conn else "none")
     )
+    active_v2 = get_active_profile_version(user_id)
     return {
         **public_user(user),
         "user_id": user_id,
@@ -2990,6 +2997,18 @@ def auth_me(request: Request, session_token: Optional[str] = None):
         "has_password": bool(_get_user_password_hash(user_id)),
         "spotify_connected": bool(conn),
         "spotify_mode": spotify_mode,
+        "profile_v2": active_v2.get("profile") if active_v2 else None,
+        "profile_version": {
+            "id": active_v2["id"],
+            "version_number": active_v2["version_number"],
+            "schema_version": active_v2["schema_version"],
+            "source": active_v2["source"],
+            "archetype_id": active_v2["archetype_id"],
+            "archetype_name": active_v2["archetype_name"],
+            "secondary_archetype": active_v2["secondary_archetype"],
+            "region": active_v2["region"],
+            "created_at": active_v2["created_at"],
+        } if active_v2 else None,
     }
 
 
@@ -3493,12 +3512,6 @@ def get_archetypes():
 def get_regions():
     """Get all available music regions."""
     return {"regions": REGIONS}
-
-
-@app.get("/profile/{user_id}")
-def get_profile(user_id: str):
-    """Get dataset profile for a user (if using pre-computed genomes)."""
-    raise HTTPException(status_code=410, detail="Raw profile lookup is disabled.")
 
 
 # ════════════════════════════════════════════
@@ -4169,6 +4182,806 @@ def create_playlist(payload: PlaylistRequest, request: Request):
     except Exception as e:
         print(f"[playlist] Error: {_redact_for_log(e)}")
         raise HTTPException(status_code=500, detail=_production_safe_detail("Failed to create playlist", e))
+
+
+# ════════════════════════════════════════════
+# M6 ADAPTIVE ASSESSMENT, PROFILE v2 & FEEDBACK ROUTES
+# ════════════════════════════════════════════
+
+class AssessmentStartPayload(BaseModel):
+    session_token: Optional[str] = None
+    user_id: Optional[str] = None
+    region: str = "global_english"
+    mode: str = "standard"
+    min_comparisons: int = 8
+    max_comparisons: int = 30
+
+
+class AssessmentComparePayload(BaseModel):
+    session_token: Optional[str] = None
+    assessment_id: str
+    clip_a_id: str
+    clip_b_id: str
+    response: str
+    is_replay: bool = False
+    response_time_ms: Optional[int] = None
+    interaction_id: Optional[str] = None
+
+
+class AssessmentAnswerPayload(BaseModel):
+    session_token: Optional[str] = None
+    assessment_id: str
+    question_id: str
+    option_id: Optional[str] = None
+    free_text: Optional[str] = None
+    is_replay: bool = False
+    interaction_id: Optional[str] = None
+
+
+class AssessmentBackPayload(BaseModel):
+    session_token: Optional[str] = None
+    assessment_id: str
+
+
+class AssessmentCompletePayload(BaseModel):
+    session_token: Optional[str] = None
+    assessment_id: str
+    force_complete: bool = False
+    region: str = "global_english"
+
+
+class ProfileCorrectPayload(BaseModel):
+    session_token: Optional[str] = None
+    dimension: str
+    corrected_value: float
+    reason: Optional[str] = None
+
+
+class ProfileResetPayload(BaseModel):
+    session_token: Optional[str] = None
+    region: Optional[str] = None
+
+
+class FeedbackSignalPayload(BaseModel):
+    session_token: Optional[str] = None
+    track_id: str
+    track_name: str = ""
+    artist_name: str = ""
+    signal_kind: str
+    context_tag: Optional[str] = None
+    track_features: Optional[Dict[str, Any]] = None
+
+
+def serialize_assessment_state(state: AssessmentState) -> str:
+    """Serialize AssessmentState cleanly into JSON preserving all nested models and history_stack."""
+    return json.dumps(state.model_dump(mode="json"))
+
+
+def deserialize_assessment_state(raw_state: Any) -> AssessmentState:
+    """Reconstruct AssessmentState with DimensionEstimate, ContradictionRecord, and AssessmentConfig models."""
+    if isinstance(raw_state, AssessmentState):
+        return raw_state
+    data = json.loads(raw_state) if isinstance(raw_state, str) else dict(raw_state or {})
+    if isinstance(data.get("dimensions"), dict):
+        data["dimensions"] = {
+            k: (v if isinstance(v, DimensionEstimate) else DimensionEstimate(**v))
+            for k, v in data["dimensions"].items()
+        }
+    if isinstance(data.get("contradictions"), list):
+        data["contradictions"] = [
+            c if isinstance(c, ContradictionRecord) else ContradictionRecord(**c)
+            for c in data["contradictions"]
+        ]
+    if isinstance(data.get("config"), dict):
+        data["config"] = AssessmentConfig(**data["config"])
+    return AssessmentState.model_validate(data)
+
+
+def _serialize_pair(pair_sel: PairSelection) -> dict:
+    return {
+        "clip_a": pair_sel.clip_a.model_dump(mode="json"),
+        "clip_b": pair_sel.clip_b.model_dump(mode="json"),
+        "selection_reason": pair_sel.selection_reason,
+        "target_dimensions": list(pair_sel.target_dimensions),
+    }
+
+
+def _serialize_question(q: AdaptiveQuestion, state: AssessmentState) -> dict:
+    q_dict = q.model_dump(mode="json")
+    rephrased_prompt = q.prompt
+    hint = None
+    if gemini_adapter is not None:
+        try:
+            valid_dims = [d for d in q.target_dimensions if d in DIMENSION_NAMES] or ["energy"]
+            rephrased = gemini_adapter.rephrase_question(
+                base_question=q.prompt,
+                target_dimensions=valid_dims,
+                listener_context={"comparisons_completed": state.comparisons_completed},
+            )
+            rephrased_prompt = rephrased.question
+            hint = rephrased.hint
+        except Exception as exc:
+            print(f"[assessment.rephrase.fallback] {_redact_for_log(exc)}")
+    q_dict["rephrased_prompt"] = rephrased_prompt
+    if hint:
+        q_dict["hint"] = hint
+    return q_dict
+
+
+def _serialize_dimensions(state: AssessmentState) -> dict:
+    return {dim: state.dimensions[dim].model_dump(mode="json") for dim in DIMENSION_NAMES}
+
+
+def _build_assessment_progress(state: AssessmentState, user_finished: bool = False) -> dict:
+    stopping = evaluate_stopping(state, user_finished=user_finished)
+    prog = stopping.model_dump(mode="json")
+    prog["questions_answered"] = len(state.asked_question_ids)
+    prog["skipped_count"] = state.skipped_count
+    prog["replay_count"] = state.replay_count
+    prog["min_comparisons"] = state.config.min_comparisons
+    prog["max_comparisons"] = state.config.max_comparisons
+    return prog
+
+
+def _load_owned_assessment(assessment_id: str, user_id: str, *, allow_completed: bool = False) -> dict:
+    row = get_assessment_session(assessment_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Assessment session not found.")
+    if str(row["user_id"]) != str(user_id):
+        raise HTTPException(status_code=403, detail="Assessment session belongs to another user.")
+    if not allow_completed and row.get("status") == "completed":
+        raise HTTPException(status_code=409, detail="Assessment session is already completed.")
+    return row
+
+
+def _resolve_clip_from_catalog(clip_id: str, catalog: List[AudioClip]) -> Optional[AudioClip]:
+    for c in catalog:
+        if c.clip_id == clip_id or c.asset_id == clip_id:
+            return c
+    return None
+
+
+def _generate_dna_explanation(profile_v2: SonicDNAProfileV2, region: str) -> SonicDnaExplanationResponse:
+    primary_arch = dict(profile_v2.primary_archetype or {})
+    secondary_arch = dict(profile_v2.secondary_archetype or {})
+    dim_values = {dim: round(profile_v2.dimensions[dim].value, 4) for dim in DIMENSION_NAMES}
+    summary_payload = {
+        "archetype": primary_arch.get("archetype_name") or "Sonic Explorer",
+        "shadow_archetype": secondary_arch.get("archetype_name") or "Balanced Listener",
+        "dimensions": dim_values,
+        "dominant_characteristics": profile_v2.dominant_characteristics,
+        "secondary_preferences": profile_v2.secondary_preferences,
+        "genre_affinities": profile_v2.genre_affinities,
+        "region": region,
+    }
+    return gemini_adapter.explain_sonic_dna(summary_payload)
+
+
+def _sync_legacy_snapshot_from_v2(user_id: str, profile_v2: SonicDNAProfileV2, region: str) -> str:
+    genome_7d = profile_to_legacy_7d_genome(profile_v2)
+    primary_arch = dict(profile_v2.primary_archetype or {})
+    secondary_arch = dict(profile_v2.secondary_archetype or {})
+    primary_id = primary_arch.get("archetype_id")
+    if primary_id is None:
+        primary_id = 0
+    primary_id = int(primary_id)
+    primary_name = primary_arch.get("archetype_name") or ARCHETYPES.get(primary_id, {}).get("name", "")
+    secondary_name = secondary_arch.get("archetype_name") or "Balanced Listener"
+    primary_pct = round(float(primary_arch.get("weight", 0.5) or 0.5) * 100.0, 1)
+    secondary_pct = round(float(secondary_arch.get("weight", 0.2) or 0.2) * 100.0, 1)
+
+    snapshot_payload = {
+        "source": "adaptive_assessment_v2",
+        "cluster_id": primary_id,
+        "archetype": {
+            "id": primary_id,
+            "cluster_id": primary_id,
+            "name": primary_name,
+        },
+        "archetype_name": primary_name,
+        "genome_features": genome_7d,
+        "dual_identity": {
+            "primary_pct": primary_pct,
+            "secondary_pct": secondary_pct,
+            "secondary_archetype": {"name": secondary_name},
+        },
+    }
+    return save_genome_snapshot(user_id, snapshot_payload, region=region or "global_english")
+
+
+def _build_unified_profile_response(
+    profile_v2: SonicDNAProfileV2,
+    *,
+    profile_version_id: str,
+    version_number: int,
+    region: str,
+    assessment_id: Optional[str] = None,
+    source: str = "adaptive_assessment",
+    dna_explanation: Optional[SonicDnaExplanationResponse] = None,
+    stopping: Optional[Any] = None,
+) -> dict:
+    p_dict = profile_v2.model_dump(mode="json")
+    primary_arch = dict(profile_v2.primary_archetype or {})
+    secondary_arch = dict(profile_v2.secondary_archetype or {})
+
+    primary_id = primary_arch.get("archetype_id")
+    if primary_id is None:
+        primary_id = 0
+    primary_id = int(primary_id)
+
+    arch_meta = ARCHETYPES.get(primary_id, {})
+    primary_name = primary_arch.get("archetype_name") or arch_meta.get("name", "Sonic Explorer")
+    secondary_name = secondary_arch.get("archetype_name") or "Balanced Listener"
+    primary_pct = round(float(primary_arch.get("weight", 0.5) or 0.5) * 100.0, 1)
+    secondary_pct = round(float(secondary_arch.get("weight", 0.2) or 0.2) * 100.0, 1)
+
+    explanation = dna_explanation or _generate_dna_explanation(profile_v2, region)
+    genome_7d = profile_to_legacy_7d_genome(profile_v2)
+
+    archetype_obj = {
+        "id": primary_id,
+        "cluster_id": primary_id,
+        "name": primary_name,
+        "emoji": primary_arch.get("emoji") or arch_meta.get("emoji", ""),
+        "color": primary_arch.get("color") or arch_meta.get("color", ""),
+        "tagline": primary_arch.get("tagline") or arch_meta.get("tagline", ""),
+        "description": primary_arch.get("description") or arch_meta.get("description", ""),
+        "traits": primary_arch.get("traits") or arch_meta.get("traits", []),
+        "frontier": primary_arch.get("frontier") or arch_meta.get("frontier", ""),
+        "frontier_reason": primary_arch.get("frontier_reason") or arch_meta.get("frontier_reason", ""),
+    }
+
+    reading = {
+        "primary": primary_arch.get("description") or explanation.summary,
+        "shadow": f"{secondary_name}: {secondary_arch.get('tagline') or explanation.listening_style}",
+        "quote": primary_arch.get("tagline") or explanation.summary,
+    }
+
+    dna_narrative = {
+        "summary": explanation.summary,
+        "dimension_highlights": list(explanation.dimension_highlights),
+        "listening_style": explanation.listening_style,
+        "grounded_traits": list(explanation.grounded_traits),
+    }
+
+    response = {
+        **p_dict,
+        "cluster_id": primary_id,
+        "archetype_id": primary_id,
+        "archetype": archetype_obj,
+        "archetype_name": primary_name,
+        "primary_archetype": primary_arch,
+        "secondary_archetype": secondary_arch,
+        "archetype_blend": p_dict.get("archetype_blend", []),
+        "primary_pct": primary_pct,
+        "secondary_pct": secondary_pct,
+        "genome_7d": genome_7d,
+        "genome_features": genome_7d,
+        "profile_version_id": profile_version_id,
+        "version_number": version_number,
+        "source": source,
+        "region": region,
+        "assessment_id": assessment_id,
+        "reading": reading,
+        "dna_narrative": dna_narrative,
+    }
+    if stopping is not None:
+        response["stopping"] = stopping.model_dump(mode="json") if hasattr(stopping, "model_dump") else stopping
+    return response
+
+
+@app.get("/assessment/audio-catalog")
+def get_assessment_audio_catalog(request: Request, session_token: Optional[str] = None):
+    """Return the synthesized lossless assessment audio catalog metadata."""
+    _require_authenticated_user(session_token, request)
+    catalog = load_audio_catalog()
+    clips = catalog.get("clips", [])
+    return {
+        **catalog,
+        "clips": clips,
+        "count": len(clips),
+        "schema_version": catalog.get("schema_version", "1.0.0"),
+    }
+
+
+@app.post("/assessment/start")
+def assessment_start(payload: AssessmentStartPayload, request: Request):
+    """Start a new adaptive pairwise assessment session."""
+    user_id = _require_authenticated_user(
+        payload.session_token,
+        request,
+        expected_user_id=(payload.user_id or None),
+    )
+    min_c = max(1, min(int(payload.min_comparisons or 8), 30))
+    max_c = max(min_c, min(int(payload.max_comparisons or 30), 60))
+    assessment_id = str(uuid.uuid4())
+    config = AssessmentConfig(min_comparisons=min_c, max_comparisons=max_c)
+    state = create_assessment_state(session_id=assessment_id, config=config)
+
+    catalog = aa_load_assessment_catalog()
+    pair_sel = select_next_pair(state, catalog)
+    create_assessment_session(
+        user_id=user_id,
+        state_json=serialize_assessment_state(state),
+        region=payload.region or "global_english",
+        mode=payload.mode or "standard",
+        assessment_id=assessment_id,
+    )
+
+    return {
+        "assessment_id": assessment_id,
+        "next_step": "compare",
+        "pair": _serialize_pair(pair_sel),
+        "question": None,
+        "progress": _build_assessment_progress(state),
+        "dimensions": _serialize_dimensions(state),
+        "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
+        "can_go_back": bool(state.history_stack),
+    }
+
+
+@app.post("/assessment/compare")
+def assessment_compare(payload: AssessmentComparePayload, request: Request):
+    """Process a pairwise clip comparison response and advance the adaptive engine."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    session_row = _load_owned_assessment(payload.assessment_id, user_id)
+    state = deserialize_assessment_state(session_row["state_json"])
+    catalog = aa_load_assessment_catalog()
+
+    try:
+        result = process_comparison_response(
+            state=state,
+            clip_a=payload.clip_a_id,
+            clip_b=payload.clip_b_id,
+            response=payload.response,
+            is_replay=payload.is_replay,
+            response_time_ms=payload.response_time_ms,
+            interaction_id=payload.interaction_id,
+            catalog=catalog,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    is_replay_event = bool(result.get("is_replay"))
+    log_assessment_event(
+        assessment_id=payload.assessment_id,
+        user_id=user_id,
+        event_kind="replay" if is_replay_event else "pairwise_clip",
+        item_id=f"{payload.clip_a_id}__vs__{payload.clip_b_id}",
+        pair_a_id=payload.clip_a_id,
+        pair_b_id=payload.clip_b_id,
+        response_value=payload.response,
+        is_replay=is_replay_event,
+        payload=result,
+    )
+
+    stopping = evaluate_stopping(state)
+    pair_out = None
+    question_out = None
+    if stopping.ready_to_stop:
+        next_step = "ready_to_complete"
+    else:
+        next_q = select_next_question(state)
+        has_high_contradiction = any(
+            (not c.resolved) and c.severity >= 0.35
+            for c in state.contradictions
+        )
+        contradiction_trigger = (
+            next_q is not None
+            and has_high_contradiction
+            and next_q.category == "contradiction_probe"
+        )
+        periodic_trigger = (
+            next_q is not None
+            and bool(result.get("mutated"))
+            and not bool(result.get("skipped"))
+            and state.comparisons_completed > 0
+            and state.comparisons_completed % 3 == 0
+        )
+        branch_trigger = (
+            next_q is not None
+            and bool(result.get("mutated"))
+            and not bool(result.get("skipped"))
+            and state.comparisons_completed >= 2
+            and next_q.category in ("vocal_branch", "instrumental_branch", "context_probe")
+            and len(state.question_history) < max(1, state.comparisons_completed // 2)
+        )
+        if contradiction_trigger or periodic_trigger or branch_trigger:
+            next_step = "question"
+            question_out = _serialize_question(next_q, state)
+        else:
+            next_step = "compare"
+            pair_out = _serialize_pair(select_next_pair(state, catalog))
+
+    save_assessment_session(
+        payload.assessment_id,
+        state_json=serialize_assessment_state(state),
+        total_comparisons=state.comparisons_completed,
+        total_questions=len(state.question_history),
+        skipped_count=state.skipped_count,
+    )
+
+    return {
+        "assessment_id": payload.assessment_id,
+        "next_step": next_step,
+        "pair": pair_out,
+        "question": question_out,
+        "progress": _build_assessment_progress(state),
+        "dimensions": _serialize_dimensions(state),
+        "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
+        "can_go_back": bool(state.history_stack),
+        "is_replay": is_replay_event,
+    }
+
+
+@app.post("/assessment/answer")
+def assessment_answer(payload: AssessmentAnswerPayload, request: Request):
+    """Process an adaptive follow-up question answer and select next step."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    session_row = _load_owned_assessment(payload.assessment_id, user_id)
+    state = deserialize_assessment_state(session_row["state_json"])
+    catalog = aa_load_assessment_catalog()
+
+    try:
+        result = process_question_answer(
+            state=state,
+            question_id=payload.question_id,
+            option_id=payload.option_id,
+            free_text=payload.free_text,
+            is_replay=payload.is_replay,
+            interaction_id=payload.interaction_id,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    is_replay_event = bool(result.get("is_replay"))
+    log_assessment_event(
+        assessment_id=payload.assessment_id,
+        user_id=user_id,
+        event_kind="replay" if is_replay_event else "adaptive_question",
+        item_id=payload.question_id,
+        response_value=str(payload.option_id or payload.free_text or ""),
+        is_replay=is_replay_event,
+        payload=result,
+    )
+
+    stopping = evaluate_stopping(state)
+    pair_out = None
+    question_out = None
+    if stopping.ready_to_stop:
+        next_step = "ready_to_complete"
+    elif stopping.stop_reason == "continue_resolve_contradiction":
+        next_q = select_next_question(state)
+        if next_q is not None and next_q.category == "contradiction_probe":
+            next_step = "question"
+            question_out = _serialize_question(next_q, state)
+        else:
+            next_step = "compare"
+            pair_out = _serialize_pair(select_next_pair(state, catalog))
+    else:
+        next_step = "compare"
+        pair_out = _serialize_pair(select_next_pair(state, catalog))
+
+    save_assessment_session(
+        payload.assessment_id,
+        state_json=serialize_assessment_state(state),
+        total_comparisons=state.comparisons_completed,
+        total_questions=len(state.question_history),
+        skipped_count=state.skipped_count,
+    )
+
+    return {
+        "assessment_id": payload.assessment_id,
+        "next_step": next_step,
+        "pair": pair_out,
+        "question": question_out,
+        "progress": _build_assessment_progress(state),
+        "dimensions": _serialize_dimensions(state),
+        "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
+        "can_go_back": bool(state.history_stack),
+        "is_replay": is_replay_event,
+    }
+
+
+@app.post("/assessment/back")
+def assessment_back(payload: AssessmentBackPayload, request: Request):
+    """Undo the most recent comparison or question and restore the prior prompt & answer."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    session_row = _load_owned_assessment(payload.assessment_id, user_id)
+    state = deserialize_assessment_state(session_row["state_json"])
+    catalog = aa_load_assessment_catalog()
+
+    back_result = step_back(state, preserve_answer=True)
+    preserved = back_result.get("preserved_answer")
+
+    item_id = "none"
+    resp_val = ""
+    if isinstance(preserved, dict):
+        if preserved.get("type") == "question":
+            item_id = str(preserved.get("question_id") or "question")
+            resp_val = str(preserved.get("option_id") or preserved.get("free_text") or "")
+        elif preserved.get("type") == "comparison":
+            item_id = f"{preserved.get('clip_a_id', '')}__vs__{preserved.get('clip_b_id', '')}"
+            resp_val = str(preserved.get("response") or "")
+
+    log_assessment_event(
+        assessment_id=payload.assessment_id,
+        user_id=user_id,
+        event_kind="step_back",
+        item_id=item_id,
+        pair_a_id=preserved.get("clip_a_id") if isinstance(preserved, dict) else None,
+        pair_b_id=preserved.get("clip_b_id") if isinstance(preserved, dict) else None,
+        response_value=resp_val,
+        is_replay=False,
+        payload=back_result,
+    )
+
+    pair_out = None
+    question_out = None
+    next_step = "compare"
+
+    if back_result.get("restored") and isinstance(preserved, dict):
+        if preserved.get("type") == "question":
+            qid = preserved.get("question_id")
+            q_obj = next((q for q in VALIDATED_QUESTION_BANK if q.question_id == qid), None)
+            if q_obj is not None:
+                next_step = "question"
+                question_out = _serialize_question(q_obj, state)
+        elif preserved.get("type") == "comparison":
+            clip_a = _resolve_clip_from_catalog(str(preserved.get("clip_a_id") or ""), catalog)
+            clip_b = _resolve_clip_from_catalog(str(preserved.get("clip_b_id") or ""), catalog)
+            if clip_a is not None and clip_b is not None:
+                _, target_dims = score_pair(state, clip_a, clip_b)
+                labels = [DIMENSION_METADATA[d]["label"] for d in target_dims]
+                pair_out = _serialize_pair(
+                    PairSelection(
+                        clip_a=clip_a,
+                        clip_b=clip_b,
+                        selection_reason=(
+                            f"Restored comparison focusing on {', '.join(labels)}."
+                        ),
+                        target_dimensions=target_dims,
+                    )
+                )
+
+    if next_step == "compare" and pair_out is None:
+        pair_out = _serialize_pair(select_next_pair(state, catalog))
+
+    save_assessment_session(
+        payload.assessment_id,
+        state_json=serialize_assessment_state(state),
+        total_comparisons=state.comparisons_completed,
+        total_questions=len(state.question_history),
+        skipped_count=state.skipped_count,
+    )
+
+    preserved_response = None
+    if isinstance(preserved, dict):
+        preserved_response = (
+            preserved.get("response")
+            or preserved.get("option_id")
+            or preserved.get("free_text")
+        )
+
+    return {
+        "assessment_id": payload.assessment_id,
+        "restored": bool(back_result.get("restored")),
+        "next_step": next_step,
+        "pair": pair_out,
+        "question": question_out,
+        "progress": _build_assessment_progress(state),
+        "dimensions": _serialize_dimensions(state),
+        "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
+        "can_go_back": bool(state.history_stack),
+        "preserved_answer": preserved,
+        "preserved_response": preserved_response,
+    }
+
+
+@app.post("/assessment/complete")
+def assessment_complete(payload: AssessmentCompletePayload, request: Request):
+    """Finalize an adaptive assessment into an immutable ProfileVersion, GenomeSnapshot, and Gemini explanation."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    session_row = _load_owned_assessment(payload.assessment_id, user_id, allow_completed=True)
+    state = deserialize_assessment_state(session_row["state_json"])
+    if payload.force_complete:
+        state.user_finished = True
+
+    stopping = evaluate_stopping(state, user_finished=bool(payload.force_complete))
+    region = payload.region or session_row.get("region") or "global_english"
+    profile_v2 = build_assessment_profile(state)
+    dna_explanation = _generate_dna_explanation(profile_v2, region)
+
+    saved_version = save_profile_version(
+        user_id=user_id,
+        profile=profile_v2,
+        source="adaptive_assessment",
+        region=region,
+        assessment_id=payload.assessment_id,
+    )
+    _sync_legacy_snapshot_from_v2(user_id, profile_v2, region)
+
+    save_assessment_session(
+        payload.assessment_id,
+        state_json=serialize_assessment_state(state),
+        status="completed",
+        total_comparisons=state.comparisons_completed,
+        total_questions=len(state.question_history),
+        skipped_count=state.skipped_count,
+    )
+
+    return _build_unified_profile_response(
+        profile_v2,
+        profile_version_id=saved_version["id"],
+        version_number=saved_version["version_number"],
+        region=region,
+        assessment_id=payload.assessment_id,
+        source="adaptive_assessment",
+        dna_explanation=dna_explanation,
+        stopping=stopping,
+    )
+
+
+@app.get("/profile/versions")
+def profile_versions_list(request: Request, session_token: Optional[str] = None, limit: int = 50):
+    """List immutable SonicDNA v2 profile versions and the active profile for the authenticated user."""
+    user_id = _require_authenticated_user(session_token, request)
+    versions = get_profile_versions(user_id, limit=max(1, min(int(limit or 50), 200)))
+    active = get_active_profile_version(user_id)
+    return {
+        "versions": versions,
+        "active_profile": active,
+        "count": len(versions),
+    }
+
+
+@app.post("/profile/correct")
+def profile_correct(payload: ProfileCorrectPayload, request: Request):
+    """Apply an explicit user correction to a 16D dimension and create a new ProfileVersion."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    active = get_active_profile_version(user_id)
+    if not active:
+        raise HTTPException(status_code=404, detail="No active SonicDNA profile version found.")
+
+    profile_v2 = SonicDNAProfileV2.model_validate(active["profile"])
+    try:
+        updated_profile = apply_user_correction(
+            profile_v2,
+            dimension=payload.dimension,
+            corrected_value=payload.corrected_value,
+            reason=payload.reason,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    region = active.get("region") or "global_english"
+    saved_version = save_profile_version(
+        user_id=user_id,
+        profile=updated_profile,
+        source="user_correction",
+        region=region,
+        assessment_id=active.get("assessment_id"),
+    )
+    _sync_legacy_snapshot_from_v2(user_id, updated_profile, region)
+
+    response = _build_unified_profile_response(
+        updated_profile,
+        profile_version_id=saved_version["id"],
+        version_number=saved_version["version_number"],
+        region=region,
+        assessment_id=active.get("assessment_id"),
+        source="user_correction",
+    )
+    response["corrected_dimension"] = payload.dimension
+    return response
+
+
+@app.post("/profile/reset")
+def profile_reset(payload: ProfileResetPayload, request: Request):
+    """Reset the user's SonicDNA v2 profile to a clean prior baseline and record a new ProfileVersion."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    active = get_active_profile_version(user_id)
+    region = (payload.region or "").strip() or (active.get("region") if active else None) or "global_english"
+    existing_model = SonicDNAProfileV2.model_validate(active["profile"]) if active else None
+    fresh_profile = reset_profile_version(existing_model)
+
+    saved_version = save_profile_version(
+        user_id=user_id,
+        profile=fresh_profile,
+        source="reset",
+        region=region,
+    )
+    _sync_legacy_snapshot_from_v2(user_id, fresh_profile, region)
+
+    response = _build_unified_profile_response(
+        fresh_profile,
+        profile_version_id=saved_version["id"],
+        version_number=saved_version["version_number"],
+        region=region,
+        assessment_id=None,
+        source="reset",
+    )
+    response["reset"] = True
+    return response
+
+
+@app.get("/profile/{user_id}")
+def get_profile(user_id: str):
+    """Get dataset profile for a user (if using pre-computed genomes)."""
+    raise HTTPException(status_code=410, detail="Raw profile lookup is disabled.")
+
+
+@app.post("/feedback/signal")
+def feedback_signal(payload: FeedbackSignalPayload, request: Request):
+    """Record explicit/implicit track feedback while isolating skips/replays from preference weights."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    if payload.signal_kind not in EXPLICIT_FEEDBACK_SIGNALS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid signal_kind '{payload.signal_kind}'. Expected one of {EXPLICIT_FEEDBACK_SIGNALS}",
+        )
+
+    is_explicit = payload.signal_kind not in ("skip", "replay")
+    event = record_preference_feedback(
+        user_id=user_id,
+        track_id=payload.track_id,
+        track_name=payload.track_name,
+        artist_name=payload.artist_name,
+        signal_kind=payload.signal_kind,
+        is_explicit=is_explicit,
+        context_tag=payload.context_tag,
+        track_features=payload.track_features,
+    )
+
+    active = get_active_profile_version(user_id)
+    saved_version = None
+    updated_profile = None
+    if active is not None:
+        profile_v2 = SonicDNAProfileV2.model_validate(active["profile"])
+        updated_profile = apply_explicit_feedback_signal(
+            profile_v2,
+            signal_kind=payload.signal_kind,
+            track_features=payload.track_features or {},
+            context_tag=payload.context_tag,
+        )
+        if is_explicit:
+            region = active.get("region") or "global_english"
+            saved_version = save_profile_version(
+                user_id=user_id,
+                profile=updated_profile,
+                source="feedback_update",
+                region=region,
+                assessment_id=active.get("assessment_id"),
+            )
+            _sync_legacy_snapshot_from_v2(user_id, updated_profile, region)
+
+    summary = get_user_feedback_summary(user_id)
+    implicit_counts = {
+        "skip": summary["counts_by_signal"].get("skip", 0),
+        "replay": summary["counts_by_signal"].get("replay", 0),
+    }
+    profile_updated = bool(is_explicit and saved_version is not None)
+    effective_version = saved_version if saved_version is not None else active
+    response_payload = {
+        "ok": True,
+        "recorded": True,
+        "event": event,
+        "signal_kind": payload.signal_kind,
+        "is_explicit": is_explicit,
+        "profile_updated": profile_updated,
+        "profile_version_id": effective_version["id"] if effective_version else None,
+        "version_number": effective_version["version_number"] if effective_version else None,
+        "implicit_counts": implicit_counts,
+        "feedback_summary": summary,
+    }
+    if updated_profile is not None:
+        response_payload["profile_v2"] = (
+            updated_profile.model_dump(mode="json")
+            if hasattr(updated_profile, "model_dump")
+            else updated_profile
+        )
+        response_payload["profile_version"] = effective_version
+    return response_payload
 
 
 # ════════════════════════════════════════════

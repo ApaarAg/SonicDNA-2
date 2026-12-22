@@ -601,21 +601,112 @@ class PasswordResetToken(Base):  # type: ignore[misc]
     created_at = Column(DateTime, default=_utcnow, nullable=False)
 
 
+class AssessmentSession(Base):  # type: ignore[misc]
+    """Persisted adaptive assessment session holding serialized AssessmentState."""
+    __tablename__ = "assessment_sessions"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    status = Column(String(32), nullable=False, default="active")
+    region = Column(String(100), nullable=False, default="global_english")
+    mode = Column(String(50), nullable=False, default="standard")
+    state_json = Column(Text, nullable=False)
+    total_comparisons = Column(Integer, nullable=False, default=0)
+    total_questions = Column(Integer, nullable=False, default=0)
+    skipped_count = Column(Integer, nullable=False, default=0)
+    started_at = Column(DateTime, nullable=False, default=_utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class AssessmentEvent(Base):  # type: ignore[misc]
+    """Immutable audit log of assessment interactions (comparisons, questions, replays, step-backs)."""
+    __tablename__ = "assessment_events"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
+    assessment_id = Column(GUID(), ForeignKey("assessment_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_kind = Column(String(50), nullable=False)
+    item_id = Column(String(255), nullable=False)
+    pair_a_id = Column(String(255), nullable=True)
+    pair_b_id = Column(String(255), nullable=True)
+    response_value = Column(String(255), nullable=False, default="")
+    is_replay = Column(Boolean, nullable=False, default=False)
+    payload_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class ProfileVersion(Base):  # type: ignore[misc]
+    """Versioned immutable SonicDNA v2.0 profile history for a user."""
+    __tablename__ = "profile_versions"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    assessment_id = Column(GUID(), nullable=True)
+    version_number = Column(Integer, nullable=False, default=1)
+    schema_version = Column(String(20), nullable=False, default="2.0")
+    archetype_id = Column(Integer, nullable=False, default=0)
+    archetype_name = Column(String(255), nullable=False, default="")
+    secondary_archetype = Column(String(255), nullable=False, default="")
+    region = Column(String(100), nullable=False, default="global_english")
+    dimensions_json = Column(Text, nullable=False)
+    profile_json = Column(Text, nullable=False)
+    source = Column(String(50), nullable=False, default="adaptive_assessment")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class PreferenceFeedbackEvent(Base):  # type: ignore[misc]
+    """Explicit & implicit track preference feedback events separated from Spotify history."""
+    __tablename__ = "preference_feedback_events"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(GUID(), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    track_id = Column(String(255), nullable=False)
+    track_name = Column(String(255), nullable=False)
+    artist_name = Column(String(255), nullable=False)
+    signal_kind = Column(String(50), nullable=False)
+    is_explicit = Column(Boolean, nullable=False, default=True)
+    context_tag = Column(String(100), nullable=True)
+    track_features_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
 # ── Table Migration & Schema Creation ─────────────────────────────────────────
 
-def migrate_database() -> None:
-    """Create and verify all database tables via SQLAlchemy metadata."""
+def init_db() -> None:
+    """Create all registered ORM tables cleanly without dropping or breaking existing data."""
     create_new_module_tables()
+
+
+def _ensure_column(inspector: Any, table_name: str, column_name: str, ddl_type: str) -> None:
+    if not inspector.has_table(table_name):
+        return
+    cols = {c["name"] for c in inspector.get_columns(table_name)}
+    if column_name not in cols:
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {ddl_type}"))
+        print(f"[startup.ok] Added {column_name} column to {table_name} table.")
+
+
+def migrate_database() -> None:
+    """Create and verify all database tables via SQLAlchemy metadata and run safe column migrations."""
+    init_db()
     try:
         inspector = inspect(engine)
-        if inspector.has_table("users"):
-            cols = {c["name"] for c in inspector.get_columns("users")}
-            if "password_hash" not in cols:
-                with engine.begin() as conn:
-                    conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
-                print("[startup.ok] Added password_hash column to users table.")
+        _ensure_column(inspector, "users", "password_hash", "VARCHAR(255)")
+        _ensure_column(inspector, "assessment_sessions", "skipped_count", "INTEGER DEFAULT 0")
+        _ensure_column(inspector, "assessment_sessions", "completed_at", "TIMESTAMP")
+        _ensure_column(inspector, "assessment_events", "is_replay", "BOOLEAN DEFAULT FALSE")
+        _ensure_column(inspector, "profile_versions", "region", "VARCHAR(100) DEFAULT 'global_english'")
+        _ensure_column(inspector, "profile_versions", "is_active", "BOOLEAN DEFAULT TRUE")
+        _ensure_column(inspector, "preference_feedback_events", "context_tag", "VARCHAR(100)")
+        _ensure_column(inspector, "preference_feedback_events", "track_features_json", "TEXT")
     except Exception as exc:
-        print(f"[startup.warn] Users column migration check failed: {exc}")
+        print(f"[startup.warn] Column migration check failed: {exc}")
 
 
 def create_new_module_tables() -> None:
@@ -864,12 +955,45 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
         if existing_user:
             # Merge current session user's artifacts into the existing registered account
             target_id = existing_user.id
+            db_inspector = inspect(db.get_bind())
             try:
                 from models.recommendation_models import RecommendationCache
-                if inspect(db.get_bind()).has_table(RecommendationCache.__tablename__):
+                if db_inspector.has_table(RecommendationCache.__tablename__):
                     db.query(RecommendationCache).filter(RecommendationCache.user_id == user_id).delete()
             except Exception as exc:
                 print(f"[db.merge.recommendation_cache_warn] {exc}")
+
+            if db_inspector.has_table(AssessmentSession.__tablename__):
+                db.query(AssessmentSession).filter(AssessmentSession.user_id == user_id).update({"user_id": target_id})
+            if db_inspector.has_table(AssessmentEvent.__tablename__):
+                db.query(AssessmentEvent).filter(AssessmentEvent.user_id == user_id).update({"user_id": target_id})
+            if db_inspector.has_table(PreferenceFeedbackEvent.__tablename__):
+                db.query(PreferenceFeedbackEvent).filter(PreferenceFeedbackEvent.user_id == user_id).update({"user_id": target_id})
+            if db_inspector.has_table(ProfileVersion.__tablename__):
+                target_has_active = (
+                    db.query(ProfileVersion)
+                    .filter(ProfileVersion.user_id == target_id, ProfileVersion.is_active == True)  # noqa: E712
+                    .first()
+                    is not None
+                )
+                max_target_ver = int(
+                    db.query(func.max(ProfileVersion.version_number))
+                    .filter(ProfileVersion.user_id == target_id)
+                    .scalar()
+                    or 0
+                )
+                incoming_versions = (
+                    db.query(ProfileVersion)
+                    .filter(ProfileVersion.user_id == user_id)
+                    .order_by(ProfileVersion.version_number.asc(), ProfileVersion.created_at.asc())
+                    .all()
+                )
+                for offset, pv in enumerate(incoming_versions, start=1):
+                    pv.user_id = target_id
+                    pv.version_number = max_target_ver + offset
+                    if target_has_active:
+                        pv.is_active = False
+
             db.query(GenomeSnapshot).filter(GenomeSnapshot.user_id == user_id).update({"user_id": target_id})
             db.query(SpotifyConnection).filter(SpotifyConnection.user_id == user_id).delete()
             db.query(SpotifyTrack).filter(SpotifyTrack.user_id == user_id).update({"user_id": target_id})
@@ -1586,3 +1710,383 @@ def get_user_share_links(user_id: str) -> List[dict]:
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             })
         return links
+
+
+# ── M6 Adaptive Assessment, Profile Versioning & Feedback Helpers ─────────────
+
+def _serialize_json_text(value: Any, default_str: str = "{}") -> str:
+    if value is None:
+        return default_str
+    if isinstance(value, str):
+        return value
+    if hasattr(value, "model_dump"):
+        return json.dumps(value.model_dump(mode="json"))
+    return json.dumps(value, default=str)
+
+
+def _assessment_session_to_dict(row: AssessmentSession) -> dict:
+    return {
+        "id": str(row.id),
+        "user_id": str(row.user_id),
+        "status": row.status,
+        "region": row.region,
+        "mode": row.mode,
+        "state_json": row.state_json,
+        "total_comparisons": int(row.total_comparisons or 0),
+        "total_questions": int(row.total_questions or 0),
+        "skipped_count": int(row.skipped_count or 0),
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+    }
+
+
+def create_assessment_session(
+    user_id: str,
+    state_json: Any,
+    region: str = "global_english",
+    mode: str = "standard",
+    assessment_id: Optional[str] = None,
+) -> dict:
+    """Create and persist a new AssessmentSession row."""
+    session_id = str(assessment_id or uuid.uuid4())
+    serialized_state = _serialize_json_text(state_json, "{}")
+    now = _utcnow()
+    with SessionLocal() as db:
+        row = AssessmentSession(
+            id=session_id,
+            user_id=user_id,
+            status="active",
+            region=region or "global_english",
+            mode=mode or "standard",
+            state_json=serialized_state,
+            total_comparisons=0,
+            total_questions=0,
+            skipped_count=0,
+            started_at=now,
+            completed_at=None,
+        )
+        db.add(row)
+        db.commit()
+        return _assessment_session_to_dict(row)
+
+
+def get_assessment_session(assessment_id: str, user_id: Optional[str] = None) -> Optional[dict]:
+    """Fetch an AssessmentSession by id (optionally scoped to user_id)."""
+    with SessionLocal() as db:
+        q = db.query(AssessmentSession).filter(AssessmentSession.id == assessment_id)
+        if user_id is not None:
+            q = q.filter(AssessmentSession.user_id == user_id)
+        row = q.first()
+        if not row:
+            return None
+        return _assessment_session_to_dict(row)
+
+
+def save_assessment_session(
+    assessment_id: str,
+    state_json: Any,
+    status: Optional[str] = None,
+    total_comparisons: Optional[int] = None,
+    total_questions: Optional[int] = None,
+    skipped_count: Optional[int] = None,
+    completed_at: Optional[datetime] = None,
+) -> Optional[dict]:
+    """Update persisted state and counters for an AssessmentSession."""
+    serialized_state = _serialize_json_text(state_json, "{}")
+    with SessionLocal() as db:
+        row = db.query(AssessmentSession).filter(AssessmentSession.id == assessment_id).first()
+        if not row:
+            return None
+        row.state_json = serialized_state
+        if status is not None:
+            row.status = status
+            if status == "completed" and row.completed_at is None:
+                row.completed_at = completed_at or _utcnow()
+        elif completed_at is not None:
+            row.completed_at = completed_at
+        if total_comparisons is not None:
+            row.total_comparisons = int(total_comparisons)
+        if total_questions is not None:
+            row.total_questions = int(total_questions)
+        if skipped_count is not None:
+            row.skipped_count = int(skipped_count)
+        db.commit()
+        return _assessment_session_to_dict(row)
+
+
+def log_assessment_event(
+    assessment_id: str,
+    user_id: str,
+    event_kind: str,
+    item_id: str,
+    response_value: str = "",
+    pair_a_id: Optional[str] = None,
+    pair_b_id: Optional[str] = None,
+    is_replay: bool = False,
+    payload: Optional[Any] = None,
+) -> str:
+    """Append an immutable AssessmentEvent row and return its ID."""
+    event_id = str(uuid.uuid4())
+    payload_str = _serialize_json_text(payload, "{}") if payload is not None else None
+    with SessionLocal() as db:
+        row = AssessmentEvent(
+            id=event_id,
+            assessment_id=assessment_id,
+            user_id=user_id,
+            event_kind=event_kind,
+            item_id=str(item_id),
+            pair_a_id=str(pair_a_id) if pair_a_id is not None else None,
+            pair_b_id=str(pair_b_id) if pair_b_id is not None else None,
+            response_value=str(response_value or ""),
+            is_replay=bool(is_replay),
+            payload_json=payload_str,
+            created_at=_utcnow(),
+        )
+        db.add(row)
+        db.commit()
+    return event_id
+
+
+def _profile_version_to_dict(row: ProfileVersion) -> dict:
+    try:
+        dimensions = json.loads(row.dimensions_json) if row.dimensions_json else {}
+    except Exception:
+        dimensions = {}
+    try:
+        profile = json.loads(row.profile_json) if row.profile_json else {}
+    except Exception:
+        profile = {}
+    return {
+        "id": str(row.id),
+        "user_id": str(row.user_id),
+        "assessment_id": str(row.assessment_id) if row.assessment_id else None,
+        "version_number": int(row.version_number),
+        "schema_version": row.schema_version,
+        "archetype_id": int(row.archetype_id) if row.archetype_id is not None else 0,
+        "archetype_name": row.archetype_name,
+        "secondary_archetype": row.secondary_archetype,
+        "region": row.region,
+        "dimensions": dimensions,
+        "profile": profile,
+        "source": row.source,
+        "is_active": bool(row.is_active),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def save_profile_version(
+    user_id: str,
+    profile: Any,
+    source: str = "adaptive_assessment",
+    region: str = "global_english",
+    assessment_id: Optional[str] = None,
+    schema_version: Optional[str] = None,
+) -> dict:
+    """Save an immutable ProfileVersion row and mark it as the user's active profile."""
+    if hasattr(profile, "model_dump"):
+        profile_dict = profile.model_dump(mode="json")
+    elif isinstance(profile, dict):
+        profile_dict = json.loads(json.dumps(profile, default=str))
+    else:
+        raise ValueError("profile must be a dict or Pydantic model")
+
+    primary_arch = profile_dict.get("primary_archetype") or {}
+    secondary_arch = profile_dict.get("secondary_archetype") or {}
+    archetype_id = primary_arch.get("archetype_id")
+    if archetype_id is None:
+        archetype_id = profile_dict.get("archetype_id")
+    if archetype_id is None:
+        archetype_id = 0
+    archetype_id = int(archetype_id)
+
+    archetype_name = str(
+        primary_arch.get("archetype_name")
+        or primary_arch.get("name")
+        or profile_dict.get("archetype_name")
+        or ""
+    )
+    secondary_name = str(
+        secondary_arch.get("archetype_name")
+        or secondary_arch.get("name")
+        or profile_dict.get("secondary_archetype_name")
+        or ""
+    )
+    resolved_schema = str(schema_version or profile_dict.get("schema_version") or "2.0")
+    dimensions_dict = profile_dict.get("dimensions") or {}
+    version_id = str(uuid.uuid4())
+    now = _utcnow()
+
+    with SessionLocal() as db:
+        max_ver = (
+            db.query(func.max(ProfileVersion.version_number))
+            .filter(ProfileVersion.user_id == user_id)
+            .scalar()
+        )
+        next_ver = int(max_ver or 0) + 1
+
+        db.query(ProfileVersion).filter(
+            ProfileVersion.user_id == user_id,
+            ProfileVersion.is_active == True,  # noqa: E712
+        ).update({"is_active": False})
+
+        row = ProfileVersion(
+            id=version_id,
+            user_id=user_id,
+            assessment_id=assessment_id,
+            version_number=next_ver,
+            schema_version=resolved_schema,
+            archetype_id=archetype_id,
+            archetype_name=archetype_name,
+            secondary_archetype=secondary_name,
+            region=region or "global_english",
+            dimensions_json=json.dumps(dimensions_dict),
+            profile_json=json.dumps(profile_dict),
+            source=source,
+            is_active=True,
+            created_at=now,
+        )
+        db.add(row)
+
+        user = db.query(User).filter(User.id == user_id).first()
+        if user:
+            if archetype_name:
+                user.archetype = archetype_name
+            if secondary_name:
+                user.shadow_archetype = secondary_name
+            user.last_seen = now
+
+        db.commit()
+        return _profile_version_to_dict(row)
+
+
+def get_active_profile_version(user_id: str) -> Optional[dict]:
+    """Return the active ProfileVersion for a user, or None if none exists."""
+    with SessionLocal() as db:
+        row = (
+            db.query(ProfileVersion)
+            .filter(ProfileVersion.user_id == user_id, ProfileVersion.is_active == True)  # noqa: E712
+            .order_by(desc(ProfileVersion.version_number), desc(ProfileVersion.created_at))
+            .first()
+        )
+        if not row:
+            return None
+        return _profile_version_to_dict(row)
+
+
+def get_profile_versions(user_id: str, limit: int = 50) -> List[dict]:
+    """Return all ProfileVersion records for a user ordered newest-first."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(ProfileVersion)
+            .filter(ProfileVersion.user_id == user_id)
+            .order_by(desc(ProfileVersion.version_number), desc(ProfileVersion.created_at))
+            .limit(limit)
+            .all()
+        )
+        return [_profile_version_to_dict(r) for r in rows]
+
+
+def record_preference_feedback(
+    user_id: str,
+    track_id: str,
+    track_name: str,
+    artist_name: str,
+    signal_kind: str,
+    is_explicit: bool = True,
+    context_tag: Optional[str] = None,
+    track_features: Optional[Any] = None,
+) -> dict:
+    """Persist a PreferenceFeedbackEvent row and return its serialized dict."""
+    event_id = str(uuid.uuid4())
+    now = _utcnow()
+    features_str = _serialize_json_text(track_features, "{}") if track_features is not None else None
+    with SessionLocal() as db:
+        row = PreferenceFeedbackEvent(
+            id=event_id,
+            user_id=user_id,
+            track_id=str(track_id),
+            track_name=str(track_name or "Unknown Track"),
+            artist_name=str(artist_name or "Unknown Artist"),
+            signal_kind=str(signal_kind),
+            is_explicit=bool(is_explicit),
+            context_tag=context_tag,
+            track_features_json=features_str,
+            created_at=now,
+        )
+        db.add(row)
+        db.commit()
+        return {
+            "id": event_id,
+            "user_id": str(user_id),
+            "track_id": row.track_id,
+            "track_name": row.track_name,
+            "artist_name": row.artist_name,
+            "signal_kind": row.signal_kind,
+            "is_explicit": bool(row.is_explicit),
+            "context_tag": row.context_tag,
+            "track_features": json.loads(features_str) if features_str else None,
+            "created_at": now.isoformat(),
+        }
+
+
+def get_user_feedback_summary(user_id: str, recent_limit: int = 20) -> dict:
+    """Aggregate preference feedback events for a user without treating skips as dislikes."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(PreferenceFeedbackEvent)
+            .filter(PreferenceFeedbackEvent.user_id == user_id)
+            .order_by(desc(PreferenceFeedbackEvent.created_at))
+            .all()
+        )
+        counts_by_signal: Dict[str, int] = {}
+        explicit_count = 0
+        implicit_count = 0
+        liked_track_ids: List[str] = []
+        disliked_track_ids: List[str] = []
+        saved_track_ids: List[str] = []
+        skipped_track_ids: List[str] = []
+        replayed_track_ids: List[str] = []
+
+        for r in rows:
+            sig = str(r.signal_kind)
+            counts_by_signal[sig] = counts_by_signal.get(sig, 0) + 1
+            if r.is_explicit:
+                explicit_count += 1
+            else:
+                implicit_count += 1
+            if sig in ("like", "more_like_this") and r.track_id not in liked_track_ids:
+                liked_track_ids.append(r.track_id)
+            elif sig in ("dislike", "less_like_this") and r.track_id not in disliked_track_ids:
+                disliked_track_ids.append(r.track_id)
+            elif sig == "save" and r.track_id not in saved_track_ids:
+                saved_track_ids.append(r.track_id)
+            elif sig == "skip" and r.track_id not in skipped_track_ids:
+                skipped_track_ids.append(r.track_id)
+            elif sig == "replay" and r.track_id not in replayed_track_ids:
+                replayed_track_ids.append(r.track_id)
+
+        recent_events = []
+        for r in rows[:recent_limit]:
+            recent_events.append({
+                "id": str(r.id),
+                "track_id": r.track_id,
+                "track_name": r.track_name,
+                "artist_name": r.artist_name,
+                "signal_kind": r.signal_kind,
+                "is_explicit": bool(r.is_explicit),
+                "context_tag": r.context_tag,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            })
+
+        return {
+            "total_events": len(rows),
+            "explicit_count": explicit_count,
+            "implicit_count": implicit_count,
+            "counts_by_signal": counts_by_signal,
+            "liked_track_ids": liked_track_ids,
+            "disliked_track_ids": disliked_track_ids,
+            "saved_track_ids": saved_track_ids,
+            "skipped_track_ids": skipped_track_ids,
+            "replayed_track_ids": replayed_track_ids,
+            "recent_events": recent_events,
+        }
