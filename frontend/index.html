@@ -1862,6 +1862,15 @@ One genome."></h2>
           recAudio.pause();
           recAudio.currentTime = 0;
         }
+        if (window.recAudio && window.recAudio !== recAudio) {
+          window.recAudio.pause();
+          window.recAudio.currentTime = 0;
+        }
+        if (window.playlistAudio) {
+          window.playlistAudio.pause();
+          window.playlistAudio.currentTime = 0;
+          document.querySelectorAll('.pl-play-btn').forEach(b => { b.innerHTML = '▶'; });
+        }
       }
       window.stopAllAudio = stopAllAudio;
 
@@ -7406,8 +7415,11 @@ in the songs."></h2>
       const result = clientReading.result;
       applyAnalysisResult(result, clientReading);
 
-      // Save snapshot to backend before fetching recommendations
-      if (!sonicState.snapshot_saved) {
+      if (result.assessment_id || result.source === 'adaptive_assessment') {
+        // POST /assessment/complete already persists a synced GenomeSnapshot on the server
+        sonicState.snapshot_saved = true;
+        loadTimeline().catch(console.warn);
+      } else if (!sonicState.snapshot_saved) {
         sonicState.snapshot_saved = true;
         try {
           await api('POST', '/user/save_snapshot', {
@@ -7644,8 +7656,7 @@ in the songs."></h2>
           const res = await api('POST', '/profile/correct', {
             session_token: sonicState.session_token,
             dimension: dim,
-            value: targetVal,
-            target_value: targetVal,
+            corrected_value: targetVal,
             reason: 'User manual adjustment in SonicDNA 16D view',
           });
           if (res && (res.profile_v2 || res.dimensions)) {
@@ -7728,6 +7739,7 @@ in the songs."></h2>
         try {
           const res = await api('POST', '/profile/reset', {
             session_token: sonicState.session_token,
+            region: window.journeyState?.selectedRegion || sonicState.result?.region || 'global_english',
             reason: 'User baseline reset',
           });
           if (res && (res.profile_v2 || res.dimensions)) {
@@ -7963,17 +7975,19 @@ in the songs."></h2>
 
   /* Preview Audio State for Recommendations */
   let recAudio = new Audio();
+  window.recAudio = recAudio;
   let currentPlayingCard = null;
   let currentPlayingTrack = null;
 
   function toggleRecPreview(track, card) {
-    const previewUrl = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(track?.preview_url) : track?.preview_url) || '';
+    const rawPreview = track?.preview_url || track?.audio_url;
+    const previewUrl = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(rawPreview) : rawPreview) || '';
     if (!previewUrl) {
-      showToast('No preview available for this track. Click card to open in Spotify.');
+      showToast('No preview available for this track.');
       return;
     }
     
-    if (currentPlayingTrack && currentPlayingTrack.spotify_uri === track.spotify_uri) {
+    if (currentPlayingTrack && getTrackKey(currentPlayingTrack) === getTrackKey(track)) {
       if (recAudio.paused) {
         recAudio.play().then(() => {
           updateRecPlayUI(card, true);
@@ -8107,7 +8121,11 @@ in the songs."></h2>
     const trackId = track.track_id || track.id || track.spotify_uri || getTrackKey(track);
     const trackName = (track.track_name || track.name || track.t || 'Unknown').trim();
     const artistName = (track.artist_name || track.artist || track.a || 'Unknown Artist').trim();
-    const trackFeatures = track.track_features || track.dimensions || track.audio_features || {};
+    const trackFeatures = track.track_features || {
+      bpm: track.bpm ?? track.tempo_bpm ?? track.tempo,
+      genre: track.genre || track.g,
+      popularity: track.popularity,
+    };
 
     try {
       const res = await api('POST', '/feedback/signal', {
@@ -8122,6 +8140,14 @@ in the songs."></h2>
       sonicState.trackFeedback[trackId] = signalKind;
       if (res && (res.profile_v2 || res.dimensions)) {
         applyAnalysisResult(res);
+      } else if (res && res.profile_updated) {
+        loadProfileVersions();
+        api('GET', `/auth/me?session_token=${encodeURIComponent(sonicState.session_token)}`)
+          .then(me => {
+            const p = me?.profile_v2 || me?.latest_profile_v2 || me?.sonic_dna_v2;
+            if (p) applyAnalysisResult({ ...me, profile_v2: p });
+          })
+          .catch(() => {});
       }
       return res;
     } catch (e) {
@@ -8385,9 +8411,13 @@ in the songs."></h2>
       });
 
       card.addEventListener('click', () => {
-        const url = track.spotify_url || track.spotify_uri || track.external_url;
-        if (url) {
-          window.open(url.startsWith('spotify:') ? `https://open.spotify.com/track/${url.split(':')[2]}` : url, '_blank');
+        const url = String(track.spotify_url || track.spotify_uri || track.external_url || '').trim();
+        if (url.startsWith('spotify:track:')) {
+          const tid = url.split(':')[2];
+          if (tid) window.open(`https://open.spotify.com/track/${encodeURIComponent(tid)}`, '_blank', 'noopener,noreferrer');
+          else showToast('Independent SonicDNA catalog track — use Play or feedback controls.');
+        } else if (/^https?:\/\//i.test(url)) {
+          window.open(url, '_blank', 'noopener,noreferrer');
         } else {
           showToast('Independent SonicDNA catalog track — use Play or feedback controls.');
         }
@@ -8670,12 +8700,23 @@ in the songs."></h2>
             return;
           }
 
+          const spotifyTracks = tracks.filter(t => {
+            const rawId = String(t.track_id || t.id || t.uri || t.spotify_uri || '').trim();
+            if (!rawId) return false;
+            if (/^(sonicdna:track:|ind_|pool_|demo_|mock_|fallback_|spotify:track:fallback_)/i.test(rawId)) return false;
+            if (rawId.includes('mock_')) return false;
+            return true;
+          });
+
+          if (spotifyTracks.length === 0) {
+            showToast('These tracks are from the independent SonicDNA catalog — use Export .M3U instead of Spotify Liked Songs.');
+            return;
+          }
+
           showToast('Saving tracks to your Spotify Liked Songs…');
           let savedCount = 0;
-          for (const t of tracks) {
-            const id = t.id || t.uri || t.spotify_uri;
-            const idStr = String(id || '');
-            if (!idStr || idStr.includes('mock_') || idStr.startsWith('spotify:track:fallback_') || idStr.startsWith('fallback_')) continue;
+          for (const t of spotifyTracks) {
+            const id = t.track_id || t.id || t.uri || t.spotify_uri;
             try {
               await api('POST', '/spotify/save_track', {
                 session_token: sonicState.session_token,
