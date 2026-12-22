@@ -107,12 +107,23 @@ class AssessmentConfig(BaseModel):
 
 class AudioClip(BaseModel):
     clip_id: str
+    asset_id: Optional[str] = None
     title: str
     description: str = ""
     genre_hint: str = ""
     tags: list[str] = Field(default_factory=list)
     region: str = "global"
     language: str = "english"
+    audio_url: Optional[str] = None
+    file_path: Optional[str] = None
+    contrast_group: Optional[str] = None
+    contrast_pair_id: Optional[str] = None
+    relevant_dimensions: list[str] = Field(default_factory=list)
+    provenance: Optional[Any] = None
+    usage_rights: Optional[Any] = None
+    integrated_dbfs: Optional[float] = None
+    duration_sec: Optional[float] = None
+    tempo_bpm: Optional[float] = None
     features: dict[str, float]
 
 
@@ -210,21 +221,28 @@ def _make_clip(
     base = {dim: 0.50 for dim in DIMENSION_NAMES}
     base.update(feats)
     norm = {dim: round(_clamp(base[dim], 0.0, 1.0), 4) for dim in DIMENSION_NAMES}
+    tempo_bpm = round(55.0 + norm["tempo_preference"] * 115.0, 1)
     return AudioClip(
         clip_id=clip_id,
+        asset_id=clip_id,
         title=title,
         description=description,
         genre_hint=genre_hint,
         tags=tags,
         region=region,
         language=language,
+        audio_url=f"/assessment-audio/{clip_id}.wav",
+        file_path=f"data/clips/{clip_id}.wav",
+        duration_sec=12.0,
+        integrated_dbfs=-14.0,
+        tempo_bpm=tempo_bpm,
         features=norm,
     )
 
 
 DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
     _make_clip(
-        "clip_01", "Dark Orchestral Elegy", "Slow cinematic strings, deep brass, wordless",
+        "clip_a01", "Dark Orchestral Elegy", "Slow cinematic strings, deep brass, wordless",
         "Ambient / Cinematic", "europe", "instrumental", ["cinematic", "dark_instrumental"],
         energy=0.32, emotional_valence=0.14, acoustic_vs_electronic=0.28, vocal_vs_instrumental=0.06,
         rhythmic_complexity=0.22, melodic_complexity=0.68, instrumentation=0.86, timbre=0.24,
@@ -232,7 +250,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.55, language_preference=0.50, novelty_tolerance=0.62, atmospheric_preference=0.90,
     ),
     _make_clip(
-        "clip_02", "Solar Afrobeats Pulse", "Warm brass, syncopated percussion, uplifting chorus",
+        "clip_a02", "Solar Afrobeats Pulse", "Warm brass, syncopated percussion, uplifting chorus",
         "Afrobeats / Latin", "west_africa", "yoruba_english", ["afrobeats", "latin", "dance_pop"],
         energy=0.82, emotional_valence=0.88, acoustic_vs_electronic=0.46, vocal_vs_instrumental=0.78,
         rhythmic_complexity=0.84, melodic_complexity=0.54, instrumentation=0.68, timbre=0.48,
@@ -240,7 +258,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.90, language_preference=0.86, novelty_tolerance=0.58, atmospheric_preference=0.24,
     ),
     _make_clip(
-        "clip_03", "Cedar Acoustic Confession", "Intimate fingerpicked guitar, hushed storytelling voice",
+        "clip_a03", "Cedar Acoustic Confession", "Intimate fingerpicked guitar, hushed storytelling voice",
         "Folk / Singer-Songwriter", "north_america", "english", ["folk", "acoustic_sad"],
         energy=0.18, emotional_valence=0.32, acoustic_vs_electronic=0.06, vocal_vs_instrumental=0.82,
         rhythmic_complexity=0.22, melodic_complexity=0.48, instrumentation=0.16, timbre=0.18,
@@ -248,7 +266,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.34, language_preference=0.22, novelty_tolerance=0.28, atmospheric_preference=0.44,
     ),
     _make_clip(
-        "clip_04", "High-Voltage Acid Peak", "Relentless synth arpeggio, sharp kick, euphoric drop",
+        "clip_a04", "High-Voltage Acid Peak", "Relentless synth arpeggio, sharp kick, euphoric drop",
         "EDM / Techno", "europe", "instrumental", ["edm", "electronic", "intense"],
         energy=0.95, emotional_valence=0.48, acoustic_vs_electronic=0.96, vocal_vs_instrumental=0.14,
         rhythmic_complexity=0.66, melodic_complexity=0.42, instrumentation=0.62, timbre=0.88,
@@ -256,7 +274,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.50, language_preference=0.50, novelty_tolerance=0.66, atmospheric_preference=0.42,
     ),
     _make_clip(
-        "clip_05", "Hazy Shoegaze Drift", "Reverb guitars, dreamy buried vocals, bittersweet swirl",
+        "clip_a05", "Hazy Shoegaze Drift", "Reverb guitars, dreamy buried vocals, bittersweet swirl",
         "Indie / Shoegaze", "uk", "english", ["indie", "shoegaze", "alt"],
         energy=0.54, emotional_valence=0.26, acoustic_vs_electronic=0.40, vocal_vs_instrumental=0.54,
         rhythmic_complexity=0.42, melodic_complexity=0.56, instrumentation=0.64, timbre=0.44,
@@ -264,7 +282,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.52, language_preference=0.40, novelty_tolerance=0.70, atmospheric_preference=0.92,
     ),
     _make_clip(
-        "clip_06", "Cipher Boom-Bap Story", "Crisp drums, dense poetic bars, punchy dry mix",
+        "clip_a06", "Cipher Boom-Bap Story", "Crisp drums, dense poetic bars, punchy dry mix",
         "Hip-Hop / Rap", "north_america", "english", ["rap", "spoken_word", "rhythmic"],
         energy=0.70, emotional_valence=0.52, acoustic_vs_electronic=0.66, vocal_vs_instrumental=0.94,
         rhythmic_complexity=0.80, melodic_complexity=0.30, instrumentation=0.40, timbre=0.68,
@@ -272,7 +290,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.44, language_preference=0.24, novelty_tolerance=0.40, atmospheric_preference=0.14,
     ),
     _make_clip(
-        "clip_07", "Sub-Zero Ambient Horizon", "Beatless analog pads, cavernous space, meditative",
+        "clip_a07", "Sub-Zero Ambient Horizon", "Beatless analog pads, cavernous space, meditative",
         "Ambient / Drone", "nordic", "instrumental", ["ambient", "dark_instrumental"],
         energy=0.10, emotional_valence=0.24, acoustic_vs_electronic=0.78, vocal_vs_instrumental=0.05,
         rhythmic_complexity=0.10, melodic_complexity=0.34, instrumentation=0.30, timbre=0.26,
@@ -280,7 +298,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.60, language_preference=0.50, novelty_tolerance=0.80, atmospheric_preference=0.96,
     ),
     _make_clip(
-        "clip_08", "Velvet Nu-Funk Groove", "Snap bass, bright horns, sunny vocal hooks",
+        "clip_a08", "Velvet Nu-Funk Groove", "Snap bass, bright horns, sunny vocal hooks",
         "Pop / Funk", "north_america", "english", ["dance_pop", "funk", "feel_good"],
         energy=0.78, emotional_valence=0.92, acoustic_vs_electronic=0.54, vocal_vs_instrumental=0.82,
         rhythmic_complexity=0.72, melodic_complexity=0.46, instrumentation=0.64, timbre=0.62,
@@ -288,7 +306,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.44, language_preference=0.26, novelty_tolerance=0.24, atmospheric_preference=0.18,
     ),
     _make_clip(
-        "clip_09", "Acoustic Chamber Jazz Trio", "Upright bass, brushed snare, intricate piano counterpoint",
+        "clip_a09", "Acoustic Chamber Jazz Trio", "Upright bass, brushed snare, intricate piano counterpoint",
         "Jazz / Acoustic", "europe", "instrumental", ["jazz", "acoustic"],
         energy=0.38, emotional_valence=0.52, acoustic_vs_electronic=0.08, vocal_vs_instrumental=0.08,
         rhythmic_complexity=0.84, melodic_complexity=0.90, instrumentation=0.46, timbre=0.24,
@@ -296,7 +314,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.72, language_preference=0.50, novelty_tolerance=0.76, atmospheric_preference=0.48,
     ),
     _make_clip(
-        "clip_10", "Modular Synth Poly-Study", "Clean electronic pulses, complex polyrhythm, wordless",
+        "clip_a10", "Modular Synth Poly-Study", "Clean electronic pulses, complex polyrhythm, wordless",
         "IDM / Electronic", "europe", "instrumental", ["electronic", "idm"],
         energy=0.44, emotional_valence=0.50, acoustic_vs_electronic=0.94, vocal_vs_instrumental=0.08,
         rhythmic_complexity=0.86, melodic_complexity=0.84, instrumentation=0.48, timbre=0.78,
@@ -304,7 +322,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.68, language_preference=0.50, novelty_tolerance=0.88, atmospheric_preference=0.50,
     ),
     _make_clip(
-        "clip_11", "Slow Heavy Half-Time Bass", "Crushing sub-bass, slow 70 BPM weight, dark industrial",
+        "clip_a11", "Slow Heavy Half-Time Bass", "Crushing sub-bass, slow 70 BPM weight, dark industrial",
         "Dubstep / Doom Electronic", "uk", "instrumental", ["intense", "electronic"],
         energy=0.90, emotional_valence=0.18, acoustic_vs_electronic=0.90, vocal_vs_instrumental=0.12,
         rhythmic_complexity=0.52, melodic_complexity=0.30, instrumentation=0.56, timbre=0.92,
@@ -312,7 +330,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.52, language_preference=0.50, novelty_tolerance=0.74, atmospheric_preference=0.60,
     ),
     _make_clip(
-        "clip_12", "Brisk Acoustic Reel", "Fast nimble acoustic picking, light playful bounce, warm",
+        "clip_a12", "Brisk Acoustic Reel", "Fast nimble acoustic picking, light playful bounce, warm",
         "Acoustic / Celtic Folk", "ireland", "instrumental", ["folk", "acoustic"],
         energy=0.44, emotional_valence=0.78, acoustic_vs_electronic=0.06, vocal_vs_instrumental=0.12,
         rhythmic_complexity=0.64, melodic_complexity=0.72, instrumentation=0.38, timbre=0.26,
@@ -320,7 +338,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.74, language_preference=0.52, novelty_tolerance=0.40, atmospheric_preference=0.26,
     ),
     _make_clip(
-        "clip_13", "Solo Nocturne Piano", "Sparse felt piano, delicate rubato, raw room quiet",
+        "clip_a13", "Solo Nocturne Piano", "Sparse felt piano, delicate rubato, raw room quiet",
         "Neo-Classical Solo", "japan", "instrumental", ["classical", "acoustic"],
         energy=0.16, emotional_valence=0.38, acoustic_vs_electronic=0.06, vocal_vs_instrumental=0.05,
         rhythmic_complexity=0.24, melodic_complexity=0.74, instrumentation=0.10, timbre=0.16,
@@ -328,7 +346,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.62, language_preference=0.50, novelty_tolerance=0.46, atmospheric_preference=0.68,
     ),
     _make_clip(
-        "clip_14", "Dense Symphonic Wall", "Huge layered orchestra + choir textures, dramatic surge",
+        "clip_a14", "Dense Symphonic Wall", "Huge layered orchestra + choir textures, dramatic surge",
         "Orchestral / Post-Classical", "europe", "instrumental", ["classical", "cinematic"],
         energy=0.76, emotional_valence=0.36, acoustic_vs_electronic=0.22, vocal_vs_instrumental=0.22,
         rhythmic_complexity=0.44, melodic_complexity=0.86, instrumentation=0.96, timbre=0.46,
@@ -336,7 +354,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.56, language_preference=0.46, novelty_tolerance=0.52, atmospheric_preference=0.84,
     ),
     _make_clip(
-        "clip_15", "Andean Cumbia Electro", "Spanish vocals, accordion + synth bass, sunny groove",
+        "clip_a15", "Andean Cumbia Electro", "Spanish vocals, accordion + synth bass, sunny groove",
         "Latin Cumbia Fusion", "latin_america", "spanish", ["latin", "world"],
         energy=0.74, emotional_valence=0.84, acoustic_vs_electronic=0.48, vocal_vs_instrumental=0.76,
         rhythmic_complexity=0.76, melodic_complexity=0.52, instrumentation=0.64, timbre=0.48,
@@ -344,7 +362,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.92, language_preference=0.92, novelty_tolerance=0.64, atmospheric_preference=0.24,
     ),
     _make_clip(
-        "clip_16", "Tokyo Midnight City Pop", "Glossy Rhodes, Japanese vocals, warm nostalgic groove",
+        "clip_a16", "Tokyo Midnight City Pop", "Glossy Rhodes, Japanese vocals, warm nostalgic groove",
         "City Pop / Retro Funk", "east_asia", "japanese", ["funk", "world"],
         energy=0.62, emotional_valence=0.72, acoustic_vs_electronic=0.60, vocal_vs_instrumental=0.80,
         rhythmic_complexity=0.58, melodic_complexity=0.66, instrumentation=0.66, timbre=0.46,
@@ -352,7 +370,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.88, language_preference=0.90, novelty_tolerance=0.56, atmospheric_preference=0.46,
     ),
     _make_clip(
-        "clip_17", "Sufi Qawwali Acoustic", "Handclaps, harmonium, soaring Urdu vocal improvisation",
+        "clip_a17", "Sufi Qawwali Acoustic", "Handclaps, harmonium, soaring Urdu vocal improvisation",
         "South Asian Devotional", "south_asia", "urdu_hindi", ["world", "acoustic"],
         energy=0.66, emotional_valence=0.62, acoustic_vs_electronic=0.08, vocal_vs_instrumental=0.88,
         rhythmic_complexity=0.82, melodic_complexity=0.88, instrumentation=0.56, timbre=0.32,
@@ -360,7 +378,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.96, language_preference=0.94, novelty_tolerance=0.72, atmospheric_preference=0.42,
     ),
     _make_clip(
-        "clip_18", "Vocal-Chop Club Minimal", "Syllabic vocal chops as percussion, crisp bass, no lyrics",
+        "clip_a18", "Vocal-Chop Club Minimal", "Syllabic vocal chops as percussion, crisp bass, no lyrics",
         "UK Garage / House", "uk", "minimal", ["electronic", "dance_pop"],
         energy=0.72, emotional_valence=0.64, acoustic_vs_electronic=0.86, vocal_vs_instrumental=0.52,
         rhythmic_complexity=0.76, melodic_complexity=0.36, instrumentation=0.44, timbre=0.74,
@@ -368,7 +386,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.56, language_preference=0.54, novelty_tolerance=0.58, atmospheric_preference=0.34,
     ),
     _make_clip(
-        "clip_19", "Raw Garage Punk Riff", "Overdriven guitar, unpolished live drums, urgent shout",
+        "clip_a19", "Raw Garage Punk Riff", "Overdriven guitar, unpolished live drums, urgent shout",
         "Garage / Post-Punk", "north_america", "english", ["metal", "indie"],
         energy=0.90, emotional_valence=0.34, acoustic_vs_electronic=0.20, vocal_vs_instrumental=0.74,
         rhythmic_complexity=0.44, melodic_complexity=0.32, instrumentation=0.46, timbre=0.90,
@@ -376,7 +394,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.36, language_preference=0.22, novelty_tolerance=0.62, atmospheric_preference=0.16,
     ),
     _make_clip(
-        "clip_20", "Microtonal Glitch Collage", "Unconventional tuning, fractured beats, avant-garde",
+        "clip_a20", "Microtonal Glitch Collage", "Unconventional tuning, fractured beats, avant-garde",
         "Experimental / Avant-Garde", "global", "instrumental", ["ambient", "electronic"],
         energy=0.52, emotional_valence=0.36, acoustic_vs_electronic=0.84, vocal_vs_instrumental=0.18,
         rhythmic_complexity=0.92, melodic_complexity=0.88, instrumentation=0.58, timbre=0.84,
@@ -384,7 +402,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.86, language_preference=0.78, novelty_tolerance=0.96, atmospheric_preference=0.66,
     ),
     _make_clip(
-        "clip_21", "Classic Warm Soul Ballad", "Silky tenor, upright organ, familiar timeless chord arc",
+        "clip_a21", "Classic Warm Soul Ballad", "Silky tenor, upright organ, familiar timeless chord arc",
         "Classic Soul / R&B", "north_america", "english", ["feel_good", "acoustic"],
         energy=0.42, emotional_valence=0.66, acoustic_vs_electronic=0.18, vocal_vs_instrumental=0.88,
         rhythmic_complexity=0.42, melodic_complexity=0.54, instrumentation=0.54, timbre=0.18,
@@ -392,7 +410,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.38, language_preference=0.20, novelty_tolerance=0.14, atmospheric_preference=0.42,
     ),
     _make_clip(
-        "clip_22", "Desert Blues Tuareg", "Hypnotic electric guitar loops, call-and-response Tamasheq",
+        "clip_a22", "Desert Blues Tuareg", "Hypnotic electric guitar loops, call-and-response Tamasheq",
         "Sahara Blues / World", "north_africa", "tamasheq", ["world", "indie"],
         energy=0.56, emotional_valence=0.48, acoustic_vs_electronic=0.26, vocal_vs_instrumental=0.68,
         rhythmic_complexity=0.74, melodic_complexity=0.64, instrumentation=0.46, timbre=0.48,
@@ -400,7 +418,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.94, language_preference=0.92, novelty_tolerance=0.74, atmospheric_preference=0.52,
     ),
     _make_clip(
-        "clip_23", "Dry Punchy Electro-Pop", "Immediate front-row synth bass, bright hook, tight mix",
+        "clip_a23", "Dry Punchy Electro-Pop", "Immediate front-row synth bass, bright hook, tight mix",
         "Synth-Pop / Dance", "europe", "english", ["dance_pop", "feel_good"],
         energy=0.78, emotional_valence=0.82, acoustic_vs_electronic=0.86, vocal_vs_instrumental=0.84,
         rhythmic_complexity=0.54, melodic_complexity=0.42, instrumentation=0.56, timbre=0.78,
@@ -408,7 +426,7 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
         cultural_openness=0.36, language_preference=0.24, novelty_tolerance=0.22, atmospheric_preference=0.12,
     ),
     _make_clip(
-        "clip_24", "Lo-Fi Acoustic Beat Tape", "Dusty vinyl Rhodes, mellow boom-bap, wordless focus loop",
+        "clip_a24", "Lo-Fi Acoustic Beat Tape", "Dusty vinyl Rhodes, mellow boom-bap, wordless focus loop",
         "Lo-Fi Instrumental", "global", "instrumental", ["ambient", "indie"],
         energy=0.28, emotional_valence=0.50, acoustic_vs_electronic=0.44, vocal_vs_instrumental=0.08,
         rhythmic_complexity=0.48, melodic_complexity=0.44, instrumentation=0.28, timbre=0.22,
@@ -420,23 +438,55 @@ DEFAULT_ASSESSMENT_CATALOG: list[AudioClip] = [
 
 def _normalize_catalog_entry(clip_id: str, raw: Union[AudioClip, Mapping[str, Any]]) -> AudioClip:
     if isinstance(raw, AudioClip):
-        return raw.model_copy(deep=True)
+        out = raw.model_copy(deep=True)
+        if not out.asset_id:
+            out.asset_id = out.clip_id
+        return out
     raw_dict = dict(raw)
-    cid = str(raw_dict.get("clip_id") or clip_id)
+    cid = str(raw_dict.get("asset_id") or raw_dict.get("clip_id") or clip_id)
     raw_feats = dict(raw_dict.get("features") or {})
     if "tags" not in raw_feats and "tags" in raw_dict:
         raw_feats["tags"] = raw_dict.get("tags")
+    if "tempo" not in raw_feats and raw_dict.get("tempo_bpm") is not None:
+        raw_feats["tempo"] = raw_dict.get("tempo_bpm")
     feats_16d = normalize_track_features_to_16d(raw_feats)
     return AudioClip(
         clip_id=cid,
+        asset_id=str(raw_dict.get("asset_id") or cid),
         title=str(raw_dict.get("title") or cid),
         description=str(raw_dict.get("description") or ""),
         genre_hint=str(raw_dict.get("genre_hint") or ""),
         tags=[str(t) for t in (raw_dict.get("tags") or [])],
         region=str(raw_dict.get("region") or "global"),
         language=str(raw_dict.get("language") or "english"),
+        audio_url=raw_dict.get("audio_url"),
+        file_path=raw_dict.get("file_path"),
+        contrast_group=raw_dict.get("contrast_group"),
+        contrast_pair_id=raw_dict.get("contrast_pair_id"),
+        relevant_dimensions=[str(d) for d in (raw_dict.get("relevant_dimensions") or [])],
+        provenance=raw_dict.get("provenance"),
+        usage_rights=raw_dict.get("usage_rights"),
+        integrated_dbfs=float(raw_dict["integrated_dbfs"]) if raw_dict.get("integrated_dbfs") is not None else None,
+        duration_sec=float(raw_dict["duration_sec"]) if raw_dict.get("duration_sec") is not None else None,
+        tempo_bpm=float(raw_dict["tempo_bpm"]) if raw_dict.get("tempo_bpm") is not None else None,
         features=feats_16d,
     )
+
+
+def _unwrap_catalog_container(data: Any) -> list[AudioClip]:
+    if isinstance(data, Mapping) and isinstance(data.get("clips"), list):
+        return [
+            _normalize_catalog_entry(f"clip_a{i:02d}", item)
+            for i, item in enumerate(data["clips"], start=1)
+        ]
+    if isinstance(data, Mapping):
+        return [_normalize_catalog_entry(str(k), v) for k, v in data.items()]
+    if isinstance(data, Sequence) and not isinstance(data, (str, bytes)):
+        return [
+            _normalize_catalog_entry(f"clip_a{i:02d}", item)
+            for i, item in enumerate(data, start=1)
+        ]
+    raise ValueError("Unsupported assessment catalog format")
 
 
 def load_assessment_catalog(
@@ -444,38 +494,34 @@ def load_assessment_catalog(
 ) -> list[AudioClip]:
     """
     Resolve assessment catalog from:
-    1) explicit `catalog` argument if provided,
+    1) explicit `catalog` argument if provided (supports list, id-map, or {"clips": [...]} envelope),
     2) `backend/data/assessment_catalog.json` if present on disk,
     3) built-in deterministic 24-clip fallback catalog.
     """
     if catalog is not None:
-        if isinstance(catalog, Mapping):
-            return [_normalize_catalog_entry(k, v) for k, v in catalog.items()]
-        return [_normalize_catalog_entry(f"clip_{i:02d}", item) for i, item in enumerate(catalog, start=1)]
+        return _unwrap_catalog_container(catalog)
 
     catalog_path = Path(__file__).resolve().parent / "data" / "assessment_catalog.json"
     if catalog_path.exists():
         with open(catalog_path, encoding="utf-8") as fh:
             disk_data = json.load(fh)
-        if isinstance(disk_data, Mapping):
-            return [_normalize_catalog_entry(k, v) for k, v in disk_data.items()]
-        if isinstance(disk_data, list):
-            return [_normalize_catalog_entry(f"clip_{i:02d}", item) for i, item in enumerate(disk_data, start=1)]
+        return _unwrap_catalog_container(disk_data)
 
     return [clip.model_copy(deep=True) for clip in DEFAULT_ASSESSMENT_CATALOG]
 
 
 def _resolve_clip(
     clip_or_id: Union[AudioClip, Mapping[str, Any], str],
-    catalog: Optional[list[AudioClip]] = None,
+    catalog: Optional[Union[Sequence[Union[AudioClip, Mapping[str, Any]]], Mapping[str, Any]]] = None,
 ) -> AudioClip:
     if isinstance(clip_or_id, AudioClip):
         return clip_or_id
     if isinstance(clip_or_id, Mapping):
-        return _normalize_catalog_entry(str(clip_or_id.get("clip_id", "clip")), clip_or_id)
-    clips = catalog or load_assessment_catalog()
+        cid = str(clip_or_id.get("asset_id") or clip_or_id.get("clip_id") or "clip")
+        return _normalize_catalog_entry(cid, clip_or_id)
+    clips = load_assessment_catalog(catalog)
     for clip in clips:
-        if clip.clip_id == str(clip_or_id):
+        if clip.clip_id == str(clip_or_id) or clip.asset_id == str(clip_or_id):
             return clip
     raise ValueError(f"Clip '{clip_or_id}' not found in assessment catalog")
 
@@ -565,7 +611,7 @@ def process_comparison_response(
     is_replay: bool = False,
     response_time_ms: Optional[int] = None,
     interaction_id: Optional[str] = None,
-    catalog: Optional[list[AudioClip]] = None,
+    catalog: Optional[Union[Sequence[Union[AudioClip, Mapping[str, Any]]], Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
     """
     Update 16D Beta posteriors from a pairwise comparison response.
@@ -595,10 +641,7 @@ def process_comparison_response(
             "predicted_p_a_gt_b": round(p_a_gt_b, 6),
         }
 
-    if interaction_id:
-        state.processed_interaction_ids.append(interaction_id)
-
-    # Capture undo snapshot before mutating state
+    # Capture undo snapshot BEFORE mutating state (including processed_interaction_ids)
     state.history_stack.append(
         _snapshot_state(
             state,
@@ -611,6 +654,8 @@ def process_comparison_response(
             },
         )
     )
+    if interaction_id:
+        state.processed_interaction_ids.append(interaction_id)
     state.preserved_answer = None
 
     # Track clip usage and seen IDs
@@ -626,6 +671,8 @@ def process_comparison_response(
             {
                 "clip_a_id": resolved_a.clip_id,
                 "clip_b_id": resolved_b.clip_id,
+                "clip_a_features": dict(resolved_a.features),
+                "clip_b_features": dict(resolved_b.features),
                 "response": "skip",
                 "predicted_p_a_gt_b": round(p_a_gt_b, 6),
                 "response_time_ms": response_time_ms,
@@ -724,6 +771,8 @@ def process_comparison_response(
         {
             "clip_a_id": resolved_a.clip_id,
             "clip_b_id": resolved_b.clip_id,
+            "clip_a_features": dict(resolved_a.features),
+            "clip_b_features": dict(resolved_b.features),
             "response": response,
             "predicted_p_a_gt_b": round(p_a_gt_b, 6),
             "updated_dimensions": updated_dims,
@@ -731,7 +780,7 @@ def process_comparison_response(
         }
     )
 
-    detect_contradictions(state)
+    detect_contradictions(state, catalog=catalog)
     return {
         "mutated": True,
         "skipped": False,
@@ -1297,7 +1346,10 @@ def _resolution_qid_for_dimension(dim: str) -> str:
     return "probe_contra_generic"
 
 
-def detect_contradictions(state: AssessmentState) -> list[ContradictionRecord]:
+def detect_contradictions(
+    state: AssessmentState,
+    catalog: Optional[Union[Sequence[Union[AudioClip, Mapping[str, Any]]], Mapping[str, Any]]] = None,
+) -> list[ContradictionRecord]:
     """
     Detect:
     1) Stated preference vs audio-observed behavior contradictions
@@ -1326,16 +1378,20 @@ def detect_contradictions(state: AssessmentState) -> list[ContradictionRecord]:
             resp = entry.get("response")
             if resp not in ("prefer_a", "prefer_b"):
                 continue
-            cid = entry["clip_a_id"] if resp == "prefer_a" else entry["clip_b_id"]
-            other_cid = entry["clip_b_id"] if resp == "prefer_a" else entry["clip_a_id"]
-            try:
-                c_win = _resolve_clip(cid)
-                c_lose = _resolve_clip(other_cid)
-            except Exception:
-                continue
-            diff = abs(c_win.features[dim] - c_lose.features[dim])
+            if "clip_a_features" in entry and "clip_b_features" in entry:
+                f_win = entry["clip_a_features"] if resp == "prefer_a" else entry["clip_b_features"]
+                f_lose = entry["clip_b_features"] if resp == "prefer_a" else entry["clip_a_features"]
+            else:
+                cid = entry["clip_a_id"] if resp == "prefer_a" else entry["clip_b_id"]
+                other_cid = entry["clip_b_id"] if resp == "prefer_a" else entry["clip_a_id"]
+                try:
+                    f_win = _resolve_clip(cid, catalog=catalog).features
+                    f_lose = _resolve_clip(other_cid, catalog=catalog).features
+                except Exception:
+                    continue
+            diff = abs(float(f_win.get(dim, 0.5)) - float(f_lose.get(dim, 0.5)))
             if diff >= 0.35:
-                weighted_sum += c_win.features[dim] * diff
+                weighted_sum += float(f_win.get(dim, 0.5)) * diff
                 weight_total += diff
                 sample_count += 1
         if sample_count >= 2 and weight_total > 0.0:
@@ -1603,15 +1659,13 @@ def process_question_answer(
         state.replay_count += 1
         return {"mutated": False, "is_replay": True, "question_id": question_id}
 
-    if interaction_id:
-        state.processed_interaction_ids.append(interaction_id)
-
     chosen_option: Optional[QuestionOption] = None
     if option_id is not None:
         chosen_option = next((o for o in question.options if o.option_id == option_id), None)
         if chosen_option is None:
             raise ValueError(f"Invalid option_id '{option_id}' for question '{question_id}'")
 
+    # Capture undo snapshot BEFORE mutating state (including processed_interaction_ids)
     state.history_stack.append(
         _snapshot_state(
             state,
@@ -1623,6 +1677,8 @@ def process_question_answer(
             },
         )
     )
+    if interaction_id:
+        state.processed_interaction_ids.append(interaction_id)
     state.preserved_answer = None
 
     if question_id not in state.asked_question_ids:
@@ -1634,8 +1690,13 @@ def process_question_answer(
     elif free_text:
         deltas.update(_free_text_deltas(free_text))
 
-    # Context-only answers update ContextPreferenceProfile without muddying global mean
-    is_context_scoped = bool(chosen_option and chosen_option.context_tag and question.category == "context_probe")
+    # Context-scoped options update ContextPreferenceProfile without diluting global dimensions
+    is_context_scoped = bool(
+        chosen_option
+        and chosen_option.context_tag
+        and not chosen_option.stated_claim
+        and question.category in ("context_probe", "contradiction_probe")
+    )
     if is_context_scoped and chosen_option is not None:
         ctx_name = chosen_option.context_tag  # type: ignore[assignment]
         ctx_entry = state.context_evidence.setdefault(ctx_name, {"overrides": {}, "evidence_count": 0})
