@@ -4239,7 +4239,7 @@ class ProfileCorrectPayload(BaseModel):
 
 class ProfileResetPayload(BaseModel):
     session_token: Optional[str] = None
-    region: str = "global_english"
+    region: Optional[str] = None
 
 
 class FeedbackSignalPayload(BaseModel):
@@ -4881,7 +4881,7 @@ def profile_reset(payload: ProfileResetPayload, request: Request):
     """Reset the user's SonicDNA v2 profile to a clean prior baseline and record a new ProfileVersion."""
     user_id = _require_authenticated_user(payload.session_token, request)
     active = get_active_profile_version(user_id)
-    region = payload.region or (active.get("region") if active else None) or "global_english"
+    region = (payload.region or "").strip() or (active.get("region") if active else None) or "global_english"
     existing_model = SonicDNAProfileV2.model_validate(active["profile"]) if active else None
     fresh_profile = reset_profile_version(existing_model)
 
@@ -4935,6 +4935,7 @@ def feedback_signal(payload: FeedbackSignalPayload, request: Request):
 
     active = get_active_profile_version(user_id)
     saved_version = None
+    updated_profile = None
     if active is not None:
         profile_v2 = SonicDNAProfileV2.model_validate(active["profile"])
         updated_profile = apply_explicit_feedback_signal(
@@ -4955,16 +4956,32 @@ def feedback_signal(payload: FeedbackSignalPayload, request: Request):
             _sync_legacy_snapshot_from_v2(user_id, updated_profile, region)
 
     summary = get_user_feedback_summary(user_id)
-    return {
+    implicit_counts = {
+        "skip": summary["counts_by_signal"].get("skip", 0),
+        "replay": summary["counts_by_signal"].get("replay", 0),
+    }
+    profile_updated = bool(is_explicit and saved_version is not None)
+    effective_version = saved_version if saved_version is not None else active
+    response_payload = {
+        "ok": True,
         "recorded": True,
         "event": event,
         "signal_kind": payload.signal_kind,
         "is_explicit": is_explicit,
-        "profile_updated": bool(is_explicit and saved_version is not None),
-        "profile_version_id": saved_version["id"] if saved_version else (active["id"] if active else None),
-        "version_number": saved_version["version_number"] if saved_version else (active["version_number"] if active else None),
+        "profile_updated": profile_updated,
+        "profile_version_id": effective_version["id"] if effective_version else None,
+        "version_number": effective_version["version_number"] if effective_version else None,
+        "implicit_counts": implicit_counts,
         "feedback_summary": summary,
     }
+    if updated_profile is not None:
+        response_payload["profile_v2"] = (
+            updated_profile.model_dump(mode="json")
+            if hasattr(updated_profile, "model_dump")
+            else updated_profile
+        )
+        response_payload["profile_version"] = effective_version
+    return response_payload
 
 
 # ════════════════════════════════════════════
