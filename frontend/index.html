@@ -978,26 +978,27 @@ differently?"></h2>
           <span class="mono text-[10px] tracking-[0.35em] text-indigo/90">SCENE · CALIBRATION</span>
         </div>
         <h2 class="display text-[12vw] md:text-[4.4vw] leading-[0.95] font-light"
-            data-split="Six questions.
-One genome.
-You."></h2>
+            data-split="Adaptive
+listening.
+One genome."></h2>
         <p class="reveal reveal-slow mt-6 max-w-md text-white/55 leading-relaxed">
-          The calibration takes ninety seconds. Each answer narrows the seven strands. There are
-          no wrong moves — only the ones you'd actually make.
+          Two clips at a time, plus targeted follow-ups. The engine stops as soon as your
+          16-dimension Sonic DNA converges — no arbitrary fixed script.
         </p>
 
         <!-- Progress -->
         <div class="reveal mt-10">
           <div class="flex items-center justify-between mono text-[10px] tracking-[0.3em] text-white/55 mb-3">
-            <span id="quiz-step-label">QUESTION 01 / 06</span>
-            <span id="quiz-pct">17%</span>
+            <span id="quiz-step-label">ONBOARDING · STEP 01</span>
+            <span id="quiz-pct">0%</span>
           </div>
           <div class="h-[3px] rounded-full bg-white/8 overflow-hidden">
-            <div id="quiz-bar" class="h-full bg-gradient-to-r from-indigo via-violet to-pink transition-all duration-700" style="width:17%"></div>
+            <div id="quiz-bar" class="h-full bg-gradient-to-r from-indigo via-violet to-pink transition-all duration-700" style="width:0%"></div>
           </div>
+          <div id="assessment-telemetry" class="mt-3 text-[11px] mono tracking-[0.12em] text-white/60 leading-relaxed hidden"></div>
 
           <!-- Live trait readout -->
-          <div id="quiz-readout" class="mt-8 space-y-2"></div>
+          <div id="quiz-readout" class="mt-6 space-y-2"></div>
         </div>
       </div>
 
@@ -1008,13 +1009,19 @@ You."></h2>
           <div class="absolute inset-0 scanlines opacity-20 mix-blend-overlay pointer-events-none"></div>
 
           <!-- Step viewport -->
-          <div id="quiz-stage" class="relative p-8 md:p-12 min-h-[520px]"></div>
+          <div id="quiz-stage" class="relative p-6 md:p-10 min-h-[520px]"></div>
 
           <!-- Footer controls -->
-          <div class="relative border-t border-white/10 px-6 md:px-12 py-5 flex items-center justify-between">
-            <button id="quiz-prev" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition disabled:opacity-30" disabled>← BACK</button>
+          <div class="relative border-t border-white/10 px-6 md:px-10 py-4 flex flex-wrap items-center justify-between gap-3">
+            <button id="quiz-prev" type="button" class="mono text-[10px] tracking-[0.3em] text-white/55 hover:text-white transition disabled:opacity-30" disabled>← BACK</button>
             <div class="flex items-center gap-2" id="quiz-dots"></div>
-            <button id="quiz-skip" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition">SKIP →</button>
+            <div class="flex items-center gap-3 ml-auto">
+              <span id="assessment-finish-hint" class="hidden text-[10px] mono tracking-[0.12em] text-white/40"></span>
+              <button id="btn-assessment-finish" type="button" class="hidden rounded-full border border-emerald-400/40 bg-emerald-500/15 px-4 py-1.5 text-[11px] mono tracking-[0.15em] text-emerald-200 hover:bg-emerald-500/25 transition disabled:opacity-35 disabled:cursor-not-allowed">
+                Finish &amp; Build My Profile
+              </button>
+              <button id="quiz-skip" type="button" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition">SKIP →</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1048,8 +1055,48 @@ You."></h2>
     window.resolveAudioUrl = function resolveAudioUrl(url) {
       if (!url || typeof url !== 'string') return '';
       const trimmed = url.trim();
-      if (!/^(\/audio\/|https?:\/\/)/i.test(trimmed)) return '';
-      return trimmed.startsWith('/audio/') ? (window.SONIC_API_BASE + trimmed) : trimmed;
+      if (!/^(\/assessment-audio\/|\/audio\/|https?:\/\/)/i.test(trimmed)) return '';
+      return (trimmed.startsWith('/assessment-audio/') || trimmed.startsWith('/audio/'))
+        ? (window.SONIC_API_BASE + trimmed)
+        : trimmed;
+    };
+
+    window.SONIC_16D_ORDER = [
+      'energy',
+      'emotional_valence',
+      'acoustic_vs_electronic',
+      'vocal_vs_instrumental',
+      'rhythmic_complexity',
+      'melodic_complexity',
+      'instrumentation',
+      'timbre',
+      'production_density',
+      'tempo_preference',
+      'lyrical_importance',
+      'familiarity_preference',
+      'cultural_openness',
+      'language_preference',
+      'novelty_tolerance',
+      'atmospheric_preference',
+    ];
+
+    window.SONIC_16D_META = {
+      energy: { label: 'Energy Intensity', low: 'Calm & Ambient', high: 'High-Voltage & Intense', color: '#F97316' },
+      emotional_valence: { label: 'Emotional Valence', low: 'Dark & Melancholic', high: 'Bright & Uplifting', color: '#8B5CF6' },
+      acoustic_vs_electronic: { label: 'Acoustic vs Electronic', low: 'Acoustic & Organic', high: 'Electronic & Synthetic', color: '#10B981' },
+      vocal_vs_instrumental: { label: 'Vocal vs Instrumental', low: 'Purely Instrumental', high: 'Vocal-Centered', color: '#22D3EE' },
+      rhythmic_complexity: { label: 'Rhythmic Complexity', low: 'Steady & Minimal Pulse', high: 'Syncopated & Intricate', color: '#EC4899' },
+      melodic_complexity: { label: 'Melodic Complexity', low: 'Minimal Motifs', high: 'Intricate Harmony', color: '#6366F1' },
+      instrumentation: { label: 'Instrumentation', low: 'Sparse & Solo', high: 'Multi-Layered Ensemble', color: '#38BDF8' },
+      timbre: { label: 'Timbral Texture', low: 'Warm & Rounded', high: 'Crisp & Edgy', color: '#FB7185' },
+      production_density: { label: 'Production Density', low: 'Raw & Open Space', high: 'Dense & Layered Mix', color: '#A78BFA' },
+      tempo_preference: { label: 'Tempo Pace', low: 'Slow & Patient', high: 'Fast & Kinetic', color: '#818CF8' },
+      lyrical_importance: { label: 'Lyrical Importance', low: 'Texture Over Words', high: 'Story & Lyric Driven', color: '#FACC15' },
+      familiarity_preference: { label: 'Familiarity Anchor', low: 'Uncharted & Surprising', high: 'Comfort Touchstones', color: '#34D399' },
+      cultural_openness: { label: 'Cultural Openness', low: 'Single-Tradition', high: 'Global & Cross-Cultural', color: '#2DD4BF' },
+      language_preference: { label: 'Language Openness', low: 'Familiar Language', high: 'Multilingual Vocals', color: '#F472B6' },
+      novelty_tolerance: { label: 'Novelty Tolerance', low: 'Conventional & Steady', high: 'Experimental & Left-Field', color: '#C084FC' },
+      atmospheric_preference: { label: 'Atmospheric Depth', low: 'Direct & Punchy', high: 'Spacious & Atmospheric', color: '#60A5FA' },
     };
 
     (function(){
@@ -1151,9 +1198,17 @@ You."></h2>
 
       // Global onboarding journey state
       window.journeyState = {
-        step: 'spotify', // 'spotify' | 'region' | 'clips' | 'quiz' | 'analyzing' | 'completed'
+        step: 'spotify', // 'spotify' | 'region' | 'assessment' | 'analyzing' | 'completed'
         selectedRegion: localStorage.getItem('sonic_dna_region') || 'global_english',
         clipCount: parseInt(localStorage.getItem('sonic_dna_clip_count') || '8', 10) || 8,
+        assessmentId: null,
+        assessmentState: null,
+        pairStartTime: 0,
+        replayCounts: { a: 0, b: 0 },
+        selectedOptionId: null,
+        freeTextAnswer: '',
+        readoutExpanded: true,
+        assessmentBusy: false,
         clips: [],
         currentClipIndex: 0,
         clipRatings: [],
@@ -1180,6 +1235,9 @@ You."></h2>
       const skip  = document.getElementById('quiz-skip');
       const dots  = document.getElementById('quiz-dots');
       const ro    = document.getElementById('quiz-readout');
+      const telemetryEl = document.getElementById('assessment-telemetry');
+      const finishBtn = document.getElementById('btn-assessment-finish');
+      const finishHint = document.getElementById('assessment-finish-hint');
 
       let clipAudio = new Audio();
       clipAudio.loop = false;
@@ -1376,50 +1434,126 @@ You."></h2>
         }
       }
 
+      function formatRemainingText(rem) {
+        if (rem === null || rem === undefined) return '';
+        if (Array.isArray(rem) && rem.length >= 2) {
+          return `${rem[0]}–${rem[1]} left`;
+        }
+        if (typeof rem === 'number') {
+          return `~${rem} left`;
+        }
+        return String(rem);
+      }
+
+      function normalizeConfidencePct(val) {
+        if (val === null || val === undefined || isNaN(val)) return 0;
+        const n = Number(val);
+        return Math.max(0, Math.min(100, Math.round(n <= 1.001 ? n * 100 : n)));
+      }
+
+      function normalizeAssessmentResponse(res) {
+        if (!res || typeof res !== 'object') return null;
+        const stopping = res.stopping || res.progress || {};
+        const pairObj = res.pair || (res.clip_a && res.clip_b ? {
+          clip_a: res.clip_a,
+          clip_b: res.clip_b,
+          selection_reason: res.selection_reason || res.reason || '',
+          target_dimensions: res.target_dimensions || [],
+        } : null);
+        const rawDone = res.comparisons_completed ?? stopping.comparisons_completed ?? res.progress?.comparisons_completed ?? 0;
+        const minC = res.min_comparisons ?? stopping.min_comparisons ?? 8;
+        const maxC = res.max_comparisons ?? stopping.max_comparisons ?? 30;
+        const meanConf = res.mean_confidence ?? res.confidence ?? stopping.mean_confidence ?? res.progress?.mean_confidence ?? 0;
+        const estRem = res.estimated_remaining ?? stopping.estimated_remaining ?? res.estimated_remaining_range ?? stopping.estimated_remaining_range ?? null;
+        const dims = res.dimensions || res.profile_preview?.dimensions || res.dimension_estimates || res.profile_v2?.dimensions || null;
+        const inferredStep = res.next_step || (res.question ? 'question' : (pairObj ? 'compare' : 'ready_to_complete'));
+
+        return {
+          ...res,
+          assessment_id: res.assessment_id || window.journeyState.assessmentId,
+          next_step: inferredStep,
+          pair: pairObj,
+          question: res.question || null,
+          comparisons_completed: Number(rawDone) || 0,
+          min_comparisons: Number(minC) || 8,
+          max_comparisons: Number(maxC) || 30,
+          mean_confidence: meanConf,
+          estimated_remaining: estRem,
+          can_go_back: res.can_go_back !== undefined ? Boolean(res.can_go_back) : (Number(rawDone) > 0),
+          preserved_answer: res.preserved_answer || null,
+          dimensions: dims,
+        };
+      }
+
       function updateLeftPanel() {
         const titleEl = document.querySelector('#scene-quiz h2');
         const descEl = document.querySelector('#scene-quiz p.reveal');
         if (!titleEl || !descEl) return;
 
         const state = window.journeyState;
+        const aState = state.assessmentState;
+
+        if (telemetryEl) {
+          if (state.step === 'assessment' && aState) {
+            const done = aState.comparisons_completed || 0;
+            const minC = aState.min_comparisons || 8;
+            const maxC = aState.max_comparisons || 30;
+            const confPct = normalizeConfidencePct(aState.mean_confidence);
+            const remTxt = formatRemainingText(aState.estimated_remaining);
+            const esc = window.escapeHtml || (s => String(s ?? ''));
+            telemetryEl.classList.remove('hidden');
+            telemetryEl.innerHTML = `Comparisons: <span class="text-white">${done}</span> · Adaptive range: ${minC}–${maxC} · Confidence: <span class="text-indigo-300">${confPct}%</span>${remTxt ? ` · <span class="text-white/50">Est. ${esc(remTxt)}</span>` : ''}`;
+          } else {
+            telemetryEl.classList.add('hidden');
+            telemetryEl.textContent = '';
+          }
+        }
+
         if (state.step === 'spotify') {
-          titleEl.innerHTML = 'Bring in<br/>Spotify.';
-          descEl.textContent = 'Sync your listening archive to calibrate the genome engine and find your matches.';
+          titleEl.innerHTML = 'Optional<br/>Music Link.';
+          descEl.textContent = 'Connect Spotify or try a Demo showcase for playlist export & track previews only. Your Sonic DNA comes strictly from your listening calibration.';
           lbl.textContent = 'ONBOARDING · STEP 01';
           pct.textContent = '0%';
           bar.style.width = '0%';
         } else if (state.step === 'region') {
           titleEl.innerHTML = 'Where are you<br/>from?';
-          descEl.textContent = 'We customize your final genome playlist to match your regional music style.';
+          descEl.textContent = 'Select your musical origin so your discovery recommendations honor your cultural context.';
           lbl.textContent = 'ONBOARDING · STEP 02';
           pct.textContent = '10%';
           bar.style.width = '10%';
-        } else if (state.step === 'clips') {
-          titleEl.innerHTML = 'Gut<br/>Reactions.';
-          descEl.textContent = 'Listen to unlabeled audio clips and rate your immediate intuitive response.';
-          const cur = state.currentClipIndex + 1;
-          const tot = state.clips.length;
-          const pVal = Math.round((cur / (tot + 6)) * 100);
-          lbl.textContent = `CLIP ${String(cur).padStart(2,'0')} / ${String(tot).padStart(2,'0')}`;
-          pct.textContent = pVal + '%';
-          bar.style.width = pVal + '%';
-        } else if (state.step === 'quiz') {
-          titleEl.innerHTML = 'Acoustic<br/>Interview.';
-          descEl.textContent = 'AI asks only what it needs to decode your genome — no more, no less.';
-          const cur = state.quizAnswers.length + 1;
-          const pVal = Math.round(((state.clips.length + cur) / (state.clips.length + 5)) * 100);
-          lbl.textContent = `QUESTION ${String(cur).padStart(2,'0')} / 05`;
-          pct.textContent = pVal + '%';
-          bar.style.width = pVal + '%';
+        } else if (state.step === 'assessment') {
+          const done = aState?.comparisons_completed || 0;
+          const minC = aState?.min_comparisons || 8;
+          const maxC = aState?.max_comparisons || 30;
+          const confPct = normalizeConfidencePct(aState?.mean_confidence);
+          const progressPct = aState?.next_step === 'ready_to_complete'
+            ? 96
+            : Math.max(12, Math.min(94, Math.round(Math.max(confPct * 0.85, (done / Math.max(1, minC)) * 75))));
+
+          if (aState?.next_step === 'question') {
+            titleEl.innerHTML = 'Targeted<br/>Inquiry.';
+            descEl.textContent = 'The engine spotted an informative edge case or contradiction and is asking one focused question.';
+            lbl.textContent = `ADAPTIVE QUESTION · ${done} COMPARISONS`;
+          } else if (aState?.next_step === 'ready_to_complete') {
+            titleEl.innerHTML = 'Signal<br/>Converged.';
+            descEl.textContent = 'Your 16-dimension taste posterior has reached target confidence. Build your profile whenever ready.';
+            lbl.textContent = `READY · ${done} COMPARISONS · ${confPct}% CONF`;
+          } else {
+            titleEl.innerHTML = 'A / B<br/>Listening.';
+            descEl.textContent = `Compare two 10s sonic textures side-by-side. Adaptive range: ${minC}–${maxC} pairs.`;
+            lbl.textContent = `PAIR ${String(done + 1).padStart(2, '0')} · RANGE ${minC}–${maxC}`;
+          }
+          pct.textContent = `${confPct > 0 ? confPct : progressPct}%`;
+          bar.style.width = `${progressPct}%`;
         } else if (state.step === 'analyzing') {
           titleEl.innerHTML = 'Sequencing<br/>DNA...';
-          descEl.textContent = 'Extracting traits and archetypes from your responses.';
+          descEl.textContent = 'Updating Bayesian 16D posteriors and archetype blend.';
           lbl.textContent = 'PROCESSING';
           pct.textContent = '95%';
           bar.style.width = '95%';
         } else if (state.step === 'completed') {
           titleEl.innerHTML = 'Calibration<br/>Complete.';
-          descEl.textContent = 'Your sonic genome has been decoded. Explore your results below.';
+          descEl.textContent = 'Your 16-dimension sonic genome has been decoded. Explore your full breakdown below.';
           lbl.textContent = 'CALIBRATION COMPLETE';
           pct.textContent = '100%';
           bar.style.width = '100%';
@@ -1428,8 +1562,54 @@ You."></h2>
 
       function updateReadout() {
         if (!ro) return;
+        const esc = window.escapeHtml || (s => String(s ?? ''));
+        const state = window.journeyState;
+        const liveDims = state.assessmentState?.dimensions || window.__sonicReading?.profile_v2?.dimensions || window.sonicState?.profile_v2?.dimensions;
+        const order = window.SONIC_16D_ORDER || [];
+        const metaMap = window.SONIC_16D_META || {};
+
+        if (liveDims && order.length > 0) {
+          const expanded = state.readoutExpanded !== false;
+          const visibleKeys = expanded ? order : order.slice(0, 6);
+          ro.innerHTML = `
+            <div class="flex items-center justify-between mb-2 pt-2 border-t border-white/10">
+              <span class="mono text-[9px] tracking-[0.25em] text-white/45">16D LIVE POSTERIOR</span>
+              <button type="button" id="btn-toggle-16d-readout" class="mono text-[9px] tracking-[0.2em] text-violet-300 hover:text-white transition">
+                ${expanded ? 'COLLAPSE ▲' : 'SHOW ALL 16 ▼'}
+              </button>
+            </div>
+            <div class="space-y-1.5 max-h-[260px] overflow-y-auto pr-1" style="scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.15) transparent;">
+              ${visibleKeys.map(k => {
+                const meta = metaMap[k] || { label: k, color: '#8B5CF6' };
+                const est = liveDims[k];
+                const rawVal = typeof est === 'number' ? est : (est?.value ?? 0.5);
+                const valPct = Math.max(2, Math.min(98, Math.round((rawVal <= 1.001 ? rawVal * 100 : rawVal))));
+                const confPct = normalizeConfidencePct(est?.confidence ?? 0);
+                return `
+                  <div class="flex items-center gap-2.5">
+                    <span class="mono text-[9px] tracking-[0.12em] text-white/55 w-28 truncate" title="${esc(meta.label)}">${esc(meta.label)}</span>
+                    <div class="flex-1 h-[3px] rounded-full bg-white/10 overflow-hidden">
+                      <div class="h-full transition-all duration-500" style="width:${valPct}%;background:${meta.color}"></div>
+                    </div>
+                    <span class="mono text-[9px] tabular-nums text-white/75 w-7 text-right">${valPct}%</span>
+                    <span class="mono text-[8px] tabular-nums text-white/40 w-9 text-right" title="Confidence">${confPct}%c</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+          const toggleBtn = document.getElementById('btn-toggle-16d-readout');
+          if (toggleBtn) {
+            toggleBtn.addEventListener('click', () => {
+              state.readoutExpanded = !expanded;
+              updateReadout();
+            });
+          }
+          return;
+        }
+
         const reading = window.__sonicReading;
-        if (window.journeyState.step === 'completed' && reading && reading.scores) {
+        if (state.step === 'completed' && reading && reading.scores) {
           ro.innerHTML = traitKeys.map(k => {
             const v = Math.max(2, Math.min(98, reading.scores[k] || 50));
             return `<div class="flex items-center gap-3">
@@ -1441,14 +1621,14 @@ You."></h2>
             </div>`;
           }).join('');
         } else {
-          // Default empty/loading readout
-          ro.innerHTML = traitKeys.map(k => {
+          ro.innerHTML = order.slice(0, 6).map(k => {
+            const meta = metaMap[k] || { label: k };
             return `<div class="flex items-center gap-3">
-              <span class="mono text-[10px] tracking-[0.25em] text-white/45 w-20">${k.slice(0,4).toUpperCase()}</span>
+              <span class="mono text-[9px] tracking-[0.15em] text-white/40 w-28 truncate">${esc(meta.label)}</span>
               <div class="flex-1 h-[2px] rounded-full bg-white/10 overflow-hidden">
                 <div class="h-full bg-white/5" style="width:50%"></div>
               </div>
-              <span class="mono text-[10px] tabular-nums text-white/35 w-6 text-right">—</span>
+              <span class="mono text-[9px] tabular-nums text-white/30 w-6 text-right">—</span>
             </div>`;
           }).join('');
         }
@@ -1665,9 +1845,12 @@ You."></h2>
       function stopAllAudio() {
         const audios = document.querySelectorAll('audio');
         audios.forEach(a => {
-          a.pause();
-          a.currentTime = 0;
-          a.src = '';
+          try {
+            a.pause();
+            a.currentTime = 0;
+            a.removeAttribute('src');
+            a.load();
+          } catch (_) {}
         });
         if (typeof clipAudio !== 'undefined' && clipAudio) {
           clipAudio.pause();
@@ -1679,7 +1862,17 @@ You."></h2>
           recAudio.pause();
           recAudio.currentTime = 0;
         }
+        if (window.recAudio && window.recAudio !== recAudio) {
+          window.recAudio.pause();
+          window.recAudio.currentTime = 0;
+        }
+        if (window.playlistAudio) {
+          window.playlistAudio.pause();
+          window.playlistAudio.currentTime = 0;
+          document.querySelectorAll('.pl-play-btn').forEach(b => { b.innerHTML = '▶'; });
+        }
       }
+      window.stopAllAudio = stopAllAudio;
 
       document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('a[href^="#scene-"]').forEach(link => {
@@ -1891,166 +2084,334 @@ You."></h2>
         }
       }
 
-      async function loadAudioClips() {
-        window.journeyState.step = 'analyzing';
-        renderStep();
-        document.getElementById('processing-title').textContent = 'LOADING CALIBRATION CLIPS';
-        document.getElementById('processing-msg').textContent = 'Fetching audio sequence from the genome engine...';
-
-        try {
-          const token = localStorage.getItem('sonic_session') || 'anon';
-          window.journeyState.clipSessionKey = `session_${Math.random().toString(36).substring(2, 11)}`;
-          const data = await apiCall('GET', `/clips/round1?count=${window.journeyState.clipCount}&session_key=${encodeURIComponent(window.journeyState.clipSessionKey)}`);
-          window.journeyState.clips = Array.isArray(data) ? data : (data.clips || []);
-          if (window.journeyState.clips.length === 0) {
-            throw new Error('No clips returned');
-          }
-          window.journeyState.currentClipIndex = 0;
-          window.journeyState.clipRatings = [];
-          window.journeyState.step = 'clips';
-          renderStep();
-        } catch (e) {
-          showToast('Failed to load audio clips. Skipping to interview.');
-          startQuizFlow();
-        }
+      function makeInteractionId(prefix) {
+        return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       }
 
-      async function rateCurrentClip(rating) {
-        stopClipAudio();
-        const state = window.journeyState;
-        const clip = state.clips[state.currentClipIndex];
-        const idx = state.clipRatings.findIndex(r => r.clip_id === clip.clip_id);
-        if (idx > -1) {
-          state.clipRatings[idx].rating = rating;
-        } else {
-          state.clipRatings.push({ clip_id: clip.clip_id, rating });
-        }
-
-        if (state.currentClipIndex + 1 < state.clips.length) {
-          state.currentClipIndex++;
-          renderStep();
-        } else if (state.clips.length === state.clipCount) {
-          await loadAdaptiveClips();
-        } else {
-          startQuizFlow();
-        }
+      function formatDimTag(dimKey) {
+        const meta = (window.SONIC_16D_META || {})[dimKey];
+        return meta ? meta.label : String(dimKey || '').replace(/_/g, ' ');
       }
 
-      async function loadAdaptiveClips() {
-        window.journeyState.step = 'analyzing';
-        renderStep();
-        document.getElementById('processing-title').textContent = 'GENERATING ADAPTIVE CLIPS';
-        document.getElementById('processing-msg').textContent = 'Analyzing round one ratings to select follow-up clips...';
-
-        try {
-          const state = window.journeyState;
-          const res = await apiCall('POST', '/clips/adaptive', {
-            existing_ratings: state.clipRatings,
-            round_number: 2,
-            session_key: state.clipSessionKey,
-          });
-          const newClips = res.clips || [];
-          if (newClips.length > 0) {
-            state.clips = [...state.clips, ...newClips];
-            state.currentClipIndex = state.clipCount;
-            state.step = 'clips';
-            renderStep();
-          } else {
-            startQuizFlow();
-          }
-        } catch (e) {
-          startQuizFlow();
-        }
+      function formatSeconds(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
       }
 
-      function startQuizFlow() {
-        window.journeyState.quizAnswers = [];
-        window.journeyState.askedQuestions = [];
-        window.journeyState.coveredDimensions = [];
-        window.journeyState.step = 'quiz';
-        fetchNextQuestion();
+      function getAssessmentMode(clipCount) {
+        if (clipCount === 4) return 'quick';
+        if (clipCount === 12) return 'deep';
+        return 'standard';
       }
 
-      async function fetchNextQuestion() {
-        window.journeyState.step = 'analyzing';
-        renderStep();
-        document.getElementById('processing-title').textContent = 'AI GENERATING INQUIRY';
-        document.getElementById('processing-msg').textContent = 'Formulating cognitive probe based on sound responses...';
-
-        try {
-          const state = window.journeyState;
-          const res = await apiCall('POST', '/adaptive_question', {
-            previous_answers: state.quizAnswers,
-            clip_ratings: state.clipRatings,
-            covered_dimensions: state.coveredDimensions,
-            asked_questions: state.askedQuestions,
-          });
-
-          if (res.continue === false || state.quizAnswers.length >= 5) {
-            runAnalysis();
-            return;
-          }
-
-          state.activeQuestion = res;
-          state.askedQuestions.push(res.question);
-          state.coveredDimensions.push(res.dimension_probed || 'general');
-          state.step = 'quiz';
-          renderStep();
-        } catch (e) {
-          console.warn('Failed to load adaptive question, fallback to final analysis.', e);
-          runAnalysis();
-        }
-      }
-
-      function submitCurrentAnswer() {
-        const input = document.getElementById('adaptive-answer-input');
-        if (!input || input.value.trim().length < 5) return;
-        const answer = input.value.trim();
-        window.journeyState.quizAnswers.push(answer);
-        fetchNextQuestion();
-      }
-
-      async function runAnalysis() {
-        window.journeyState.step = 'analyzing';
-        renderStep();
-        document.getElementById('processing-title').textContent = 'SYNTHESIZING GENOME';
-        document.getElementById('processing-msg').textContent = 'Blending audio reactions with interview details...';
-
-        try {
-          const state = window.journeyState;
-          const token = await ensureSessionToken();
-          const result = await apiCall('POST', '/analyze_adaptive', {
-            answers: state.quizAnswers,
-            clip_ratings: state.clipRatings,
-            region: state.selectedRegion,
-            session_token: token,
-          });
-
-          // Dispatch the result to the main page integration
-          window.__sonicReading = {
-            primary: (typeof result.archetype === 'string' ? result.archetype : result.archetype?.name) || result.archetype_name || 'The Midnight Drifter',
-            shadow: result.shadow_archetype || result.dual_identity?.secondary_archetype?.name || result.dual_identity?.secondary_name || 'The Quiet Storm',
-            scores: normalizeGenomeFeatures(result.genome_features || {}),
-            cluster_id: result.cluster_id ?? 0,
-            primary_pct: result.primary_pct || result.dual_identity?.primary_pct || result.archetype?.primary_pct || 64,
-            secondary_pct: result.secondary_pct || result.dual_identity?.secondary_pct || 31,
-            quote: (typeof result.archetype === 'object' ? (result.archetype?.description || result.archetype?.tagline) : null) || result.claude_reasoning || 'You are the only person who hears what your library means.',
-            result: result,
+      function buildReadingFromResult(result) {
+        const pV2 = result.profile_v2 || (result.dimensions ? result : null);
+        const primary =
+          pV2?.primary_archetype?.archetype_name ||
+          (typeof result.archetype === 'string' ? result.archetype : result.archetype?.name) ||
+          result.archetype_name ||
+          'The Midnight Drifter';
+        const shadow =
+          pV2?.secondary_archetype?.archetype_name ||
+          result.shadow_archetype ||
+          result.dual_identity?.secondary_archetype?.name ||
+          result.dual_identity?.secondary_name ||
+          'The Quiet Storm';
+        let scores = normalizeGenomeFeatures(result.genome_features || result.genome || {});
+        if ((!result.genome_features && !result.genome) && pV2?.dimensions) {
+          const d = pV2.dimensions;
+          const v = (k) => {
+            const x = d[k];
+            const raw = typeof x === 'number' ? x : (x?.value ?? 0.5);
+            return Math.max(2, Math.min(98, Math.round((raw <= 1.001 ? raw * 100 : raw))));
           };
-          window.dispatchEvent(new CustomEvent('sonic:reading', { detail: window.__sonicReading }));
+          scores = {
+            Danceability: Math.round(0.55 * v('rhythmic_complexity') + 0.45 * v('energy')),
+            Energy: v('energy'),
+            Valence: v('emotional_valence'),
+            Acousticness: 100 - v('acoustic_vs_electronic'),
+            Instrumentalness: 100 - v('vocal_vs_instrumental'),
+            Speechiness: v('lyrical_importance'),
+            Tempo: v('tempo_preference'),
+          };
+        }
+        const primaryPct = pV2?.primary_archetype?.weight != null
+          ? Math.round(pV2.primary_archetype.weight * 100)
+          : (result.primary_pct || result.dual_identity?.primary_pct || result.archetype?.primary_pct || 64);
+        const secondaryPct = pV2?.secondary_archetype?.weight != null
+          ? Math.round(pV2.secondary_archetype.weight * 100)
+          : (result.secondary_pct || result.dual_identity?.secondary_pct || 31);
+        const quote =
+          pV2?.primary_archetype?.description ||
+          pV2?.primary_archetype?.tagline ||
+          (typeof result.archetype === 'object' ? (result.archetype?.description || result.archetype?.tagline) : null) ||
+          result.claude_reasoning ||
+          'You are the only person who hears what your library means.';
+        const clusterId = result.cluster_id ?? pV2?.primary_archetype?.archetype_id ?? 0;
+        return {
+          primary,
+          shadow,
+          scores,
+          cluster_id: clusterId,
+          primary_pct: primaryPct,
+          secondary_pct: secondaryPct,
+          quote,
+          profile_v2: pV2,
+          result,
+        };
+      }
 
+      async function startAdaptiveAssessment() {
+        stopAllAudio();
+        const state = window.journeyState;
+        state.step = 'analyzing';
+        renderStep();
+        const pTitle = document.getElementById('processing-title');
+        const pMsg = document.getElementById('processing-msg');
+        if (pTitle) pTitle.textContent = 'INITIALIZING ADAPTIVE ENGINE';
+        if (pMsg) pMsg.textContent = 'Selecting your highest-information sonic contrast pair...';
+
+        try {
+          const token = await ensureSessionToken();
+          const payload = {
+            session_token: token,
+            user_id: window.sonicState?.user_id || undefined,
+            region: state.selectedRegion || 'global_english',
+            mode: getAssessmentMode(state.clipCount),
+            min_comparisons: 8,
+            max_comparisons: 30,
+          };
+          const raw = await apiCall('POST', '/assessment/start', payload);
+          const norm = normalizeAssessmentResponse(raw);
+          state.assessmentId = norm.assessment_id;
+          state.assessmentState = norm;
+          state.replayCounts = { a: 0, b: 0 };
+          state.selectedOptionId = norm.preserved_answer?.option_id || null;
+          state.freeTextAnswer = norm.preserved_answer?.free_text || '';
+          state.pairStartTime = Date.now();
+          state.step = 'assessment';
+          renderStep();
+        } catch (e) {
+          showToast(e.message || 'Could not start adaptive assessment.');
+          state.step = 'region';
+          renderStep();
+        }
+      }
+
+      async function replayAssessmentClip(side) {
+        const state = window.journeyState;
+        const aState = state.assessmentState;
+        const pair = aState?.pair;
+        if (!pair) return;
+
+        const audioId = side === 'a' ? 'audio-clip-a' : 'audio-clip-b';
+        const otherId = side === 'a' ? 'audio-clip-b' : 'audio-clip-a';
+        const audioEl = document.getElementById(audioId);
+        const otherEl = document.getElementById(otherId);
+
+        if (otherEl && !otherEl.paused) {
+          otherEl.pause();
+          const otherBtn = document.getElementById(side === 'a' ? 'btn-play-clip-b' : 'btn-play-clip-a');
+          if (otherBtn) otherBtn.dataset.playing = '0';
+          syncABAudioUI(side === 'a' ? 'b' : 'a', false);
+        }
+
+        if (audioEl && audioEl.src) {
+          try {
+            audioEl.currentTime = 0;
+            await audioEl.play();
+            syncABAudioUI(side, true);
+          } catch (playErr) {
+            console.warn('Replay blocked:', playErr);
+          }
+        }
+
+        state.replayCounts[side] = (state.replayCounts[side] || 0) + 1;
+        const badgeEl = document.getElementById(side === 'a' ? 'replay-badge-a' : 'replay-badge-b');
+        if (badgeEl) {
+          badgeEl.textContent = `Replays: ${state.replayCounts[side]}`;
+          badgeEl.classList.remove('hidden');
+        }
+
+        try {
+          const token = await ensureSessionToken();
+          await apiCall('POST', '/assessment/compare', {
+            session_token: token,
+            assessment_id: state.assessmentId,
+            clip_a_id: pair.clip_a?.clip_id || pair.clip_a?.asset_id,
+            clip_b_id: pair.clip_b?.clip_id || pair.clip_b?.asset_id,
+            response: 'cannot_decide',
+            is_replay: true,
+            response_time_ms: Math.max(0, Date.now() - (state.pairStartTime || Date.now())),
+            interaction_id: makeInteractionId('replay'),
+          });
+        } catch (err) {
+          console.warn('Replay telemetry log failed:', err.message);
+        }
+      }
+
+      function syncABAudioUI(side, isPlaying) {
+        const btn = document.getElementById(side === 'a' ? 'btn-play-clip-a' : 'btn-play-clip-b');
+        const label = document.getElementById(side === 'a' ? 'play-label-clip-a' : 'play-label-clip-b');
+        const icon = document.getElementById(side === 'a' ? 'play-icon-clip-a' : 'play-icon-clip-b');
+        if (btn) {
+          btn.classList.toggle('bg-pink', isPlaying);
+          btn.classList.toggle('text-white', isPlaying);
+          btn.classList.toggle('bg-white', !isPlaying);
+          btn.classList.toggle('text-ink', !isPlaying);
+        }
+        if (label) label.textContent = isPlaying ? `Pause Clip ${side.toUpperCase()}` : `Play Clip ${side.toUpperCase()}`;
+        if (icon) {
+          icon.innerHTML = isPlaying
+            ? '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>'
+            : '<path d="M8 5v14l11-7z"/>';
+        }
+      }
+
+      async function submitPairwiseComparison(responseKey) {
+        const state = window.journeyState;
+        const aState = state.assessmentState;
+        const pair = aState?.pair;
+        if (!pair || state.assessmentBusy) return;
+
+        state.assessmentBusy = true;
+        stopAllAudio();
+        document.querySelectorAll('.ab-response-btn').forEach(b => { b.disabled = true; });
+
+        try {
+          const token = await ensureSessionToken();
+          const raw = await apiCall('POST', '/assessment/compare', {
+            session_token: token,
+            assessment_id: state.assessmentId,
+            clip_a_id: pair.clip_a?.clip_id || pair.clip_a?.asset_id,
+            clip_b_id: pair.clip_b?.clip_id || pair.clip_b?.asset_id,
+            response: responseKey,
+            is_replay: false,
+            response_time_ms: Math.max(0, Date.now() - (state.pairStartTime || Date.now())),
+            interaction_id: makeInteractionId('cmp'),
+          });
+          const norm = normalizeAssessmentResponse(raw);
+          state.assessmentState = norm;
+          state.replayCounts = { a: 0, b: 0 };
+          state.selectedOptionId = norm.preserved_answer?.option_id || null;
+          state.freeTextAnswer = norm.preserved_answer?.free_text || '';
+          state.pairStartTime = Date.now();
+          state.step = 'assessment';
+          renderStep();
+        } catch (e) {
+          showToast(e.message || 'Could not record comparison.');
+          document.querySelectorAll('.ab-response-btn').forEach(b => { b.disabled = false; });
+        } finally {
+          state.assessmentBusy = false;
+        }
+      }
+
+      async function submitAdaptiveQuestion() {
+        const state = window.journeyState;
+        const q = state.assessmentState?.question;
+        if (!q || state.assessmentBusy) return;
+
+        const textEl = document.getElementById('adaptive-question-freetext');
+        const freeText = textEl ? textEl.value.trim() : '';
+        if (!state.selectedOptionId && !freeText) {
+          showToast('Please select an option or write a short reflection.');
+          return;
+        }
+
+        state.assessmentBusy = true;
+        stopAllAudio();
+        const subBtn = document.getElementById('btn-question-submit');
+        if (subBtn) subBtn.disabled = true;
+
+        try {
+          const token = await ensureSessionToken();
+          const raw = await apiCall('POST', '/assessment/answer', {
+            session_token: token,
+            assessment_id: state.assessmentId,
+            question_id: q.question_id,
+            option_id: state.selectedOptionId || null,
+            free_text: freeText || null,
+            interaction_id: makeInteractionId('ans'),
+          });
+          const norm = normalizeAssessmentResponse(raw);
+          state.assessmentState = norm;
+          state.replayCounts = { a: 0, b: 0 };
+          state.selectedOptionId = norm.preserved_answer?.option_id || null;
+          state.freeTextAnswer = norm.preserved_answer?.free_text || '';
+          state.pairStartTime = Date.now();
+          state.step = 'assessment';
+          renderStep();
+        } catch (e) {
+          showToast(e.message || 'Could not submit answer.');
+          if (subBtn) subBtn.disabled = false;
+        } finally {
+          state.assessmentBusy = false;
+        }
+      }
+
+      async function stepBackAssessment() {
+        const state = window.journeyState;
+        const aState = state.assessmentState;
+        stopAllAudio();
+
+        if (!state.assessmentId || !aState?.can_go_back) {
+          state.step = 'region';
+          renderStep();
+          return;
+        }
+
+        try {
+          const token = await ensureSessionToken();
+          const raw = await apiCall('POST', '/assessment/back', {
+            session_token: token,
+            assessment_id: state.assessmentId,
+          });
+          const norm = normalizeAssessmentResponse(raw);
+          state.assessmentState = norm;
+          state.replayCounts = { a: 0, b: 0 };
+          state.selectedOptionId = norm.preserved_answer?.option_id || null;
+          state.freeTextAnswer = norm.preserved_answer?.free_text || '';
+          state.pairStartTime = Date.now();
+          state.step = 'assessment';
+          renderStep();
+        } catch (e) {
+          showToast(e.message || 'Returned to region selection.');
+          state.step = 'region';
+          renderStep();
+        }
+      }
+
+      async function completeAdaptiveAssessment(forceComplete = true) {
+        const state = window.journeyState;
+        if (!state.assessmentId || state.assessmentBusy) return;
+        state.assessmentBusy = true;
+        stopAllAudio();
+        state.step = 'analyzing';
+        renderStep();
+        const pTitle = document.getElementById('processing-title');
+        const pMsg = document.getElementById('processing-msg');
+        if (pTitle) pTitle.textContent = 'BUILDING 16D SONIC DNA';
+        if (pMsg) pMsg.textContent = 'Computing archetype blend, explanations & context splits...';
+
+        try {
+          const token = await ensureSessionToken();
+          const result = await apiCall('POST', '/assessment/complete', {
+            session_token: token,
+            assessment_id: state.assessmentId,
+            force_complete: Boolean(forceComplete),
+            region: state.selectedRegion || 'global_english',
+          });
+          const reading = buildReadingFromResult(result);
+          window.__sonicReading = reading;
+          window.dispatchEvent(new CustomEvent('sonic:reading', { detail: reading }));
           state.step = 'completed';
           renderStep();
         } catch (e) {
-          if (e.message && (e.message.includes('meaningful answer') || e.message.includes('gibberish') || e.message.includes('exceeds') || e.message.includes('required'))) {
-            showToast(e.message);
-            window.journeyState.step = 'quiz';
-            renderStep();
-            return;
-          }
-          showToast(e.message || 'Analysis failed. Please check your answers and try again.');
-          window.journeyState.step = 'quiz';
+          showToast(e.message || 'Could not complete assessment yet.');
+          state.step = 'assessment';
           renderStep();
+        } finally {
+          state.assessmentBusy = false;
         }
       }
 
@@ -2061,7 +2422,9 @@ You."></h2>
         keys.forEach((k, i) => {
           const v = features[k];
           if (v !== undefined && v !== null) {
-            out[displayKeys[i]] = Math.max(2, Math.min(98, Math.round((parseFloat(v) + 2) / 4 * 100)));
+            const num = parseFloat(v);
+            const normalized = (num >= 0 && num <= 1) ? num * 100 : ((num + 2) / 4 * 100);
+            out[displayKeys[i]] = Math.max(2, Math.min(98, Math.round(normalized)));
           } else {
             out[displayKeys[i]] = 50;
           }
@@ -2074,28 +2437,19 @@ You."></h2>
         prev.addEventListener('click', () => {
           const state = window.journeyState;
           if (state.step === 'region') {
+            stopAllAudio();
             state.step = 'spotify';
             renderStep();
-          } else if (state.step === 'clips') {
-            stopClipAudio();
-            if (state.currentClipIndex > 0) {
-              state.currentClipIndex--;
-            } else {
-              state.step = 'region';
-            }
-            renderStep();
-          } else if (state.step === 'quiz') {
-            if (state.quizAnswers.length > 0) {
-              state.quizAnswers.pop();
-              state.askedQuestions.pop();
-              state.coveredDimensions.pop();
-              fetchNextQuestion();
-            } else {
-              state.step = 'clips';
-              state.currentClipIndex = Math.max(0, state.clips.length - 1);
-              renderStep();
-            }
+          } else if (state.step === 'assessment') {
+            stepBackAssessment();
           }
+        });
+      }
+
+      if (finishBtn && !finishBtn.dataset.wired) {
+        finishBtn.dataset.wired = '1';
+        finishBtn.addEventListener('click', () => {
+          completeAdaptiveAssessment(true);
         });
       }
 
@@ -2111,13 +2465,30 @@ You."></h2>
         updateReadout();
 
         const state = window.journeyState;
-        const canGoBack = state.step === 'region' || state.step === 'clips' || state.step === 'quiz';
+        const aState = state.assessmentState;
+        const canGoBack = state.step === 'region' || state.step === 'assessment';
         if (prev) {
           prev.style.display = canGoBack ? '' : 'none';
           prev.disabled = !canGoBack;
         }
         if (skip) skip.style.display = 'none';
         if (dots) dots.style.display = 'none';
+
+        if (finishBtn && finishHint) {
+          if (state.step === 'assessment') {
+            const done = aState?.comparisons_completed || 0;
+            const minC = aState?.min_comparisons || 8;
+            finishBtn.classList.remove('hidden');
+            finishBtn.disabled = done < 1;
+            finishHint.classList.remove('hidden');
+            finishHint.textContent = done < 1
+              ? 'Rate at least 1 pair to enable finish'
+              : (done < minC ? `${done}/${minC} min recommended · early finish enabled` : 'Minimum met · ready to build');
+          } else {
+            finishBtn.classList.add('hidden');
+            finishHint.classList.add('hidden');
+          }
+        }
 
         if (state.step === 'spotify') {
           const esc = window.escapeHtml || (s => String(s ?? ''));
@@ -2144,8 +2515,8 @@ You."></h2>
                   </h3>
                   <p class="mt-2 text-xs md:text-sm text-white/55 max-w-xl leading-relaxed">
                     ${isDemo
-                      ? 'Using a curated sample listening profile to seed your genome calibration. This is simulated sample data — not a live Spotify account.'
-                      : 'Your top artists, genres, and recent tracks are loaded into the calibration context.'}
+                      ? 'Demo showcase connected (simulated sample data) for preview showcase &amp; playlist export only. It never drives your Sonic DNA preferences.'
+                      : 'Spotify connected for optional preview showcase &amp; playlist export only. Your Sonic DNA is built purely from your adaptive listening assessment.'}
                   </p>
 
                   <div class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2229,7 +2600,7 @@ You."></h2>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3">STEP 01 // SYNC ARCHIVE</div>
                 <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Choose a Music Source.</h3>
                 <p class="mt-3 text-sm text-white/55 max-w-xl leading-relaxed">
-                  Seed your calibration with your live Spotify history, explore a clearly labeled demo listening profile, or calibrate purely from audio clips &amp; questions.
+                  Optional preview showcase &amp; playlist export only — Spotify or Demo history never drives your Sonic DNA preferences. Your profile is built purely from your adaptive listening calibration.
                 </p>
               </div>
 
@@ -2382,12 +2753,12 @@ You."></h2>
 
                 <!-- Calibration Depth Options -->
                 <div class="space-y-3">
-                  <span class="mono text-[8px] tracking-[0.25em] text-white/40 block">CALIBRATION DEPTH</span>
+                  <span class="mono text-[8px] tracking-[0.25em] text-white/40 block">CALIBRATION MODE · ADAPTIVE RANGE 8–30</span>
                   <div class="grid grid-cols-3 gap-3">
                     ${[
-                      { count: 4, label: 'Quick Reading', desc: '4 clips', time: '1.5 min' },
-                      { count: 8, label: 'Standard Reading', desc: '8 clips', time: '3 min' },
-                      { count: 12, label: 'Deep Reading', desc: '12 clips', time: '4.5 min' }
+                      { count: 4, label: 'Quick Mode', desc: 'Fast convergence', time: '8–14 pairs' },
+                      { count: 8, label: 'Standard Mode', desc: 'Balanced depth', time: '8–20 pairs' },
+                      { count: 12, label: 'Deep Mode', desc: 'Full precision', time: '12–30 pairs' }
                     ].map(opt => {
                       const isSelected = opt.count === state.clipCount;
                       return `
@@ -2478,178 +2849,301 @@ You."></h2>
           const nextBtn = document.getElementById('btn-region-next');
           nextBtn.disabled = !state.selectedRegion;
           nextBtn.addEventListener('click', () => {
-            loadAudioClips();
+            startAdaptiveAssessment();
           });
-        } else if (state.step === 'clips') {
+        } else if (state.step === 'assessment') {
           const esc = window.escapeHtml || (s => String(s ?? ''));
-          const clip = state.clips[state.currentClipIndex];
-          const hasRating = state.clipRatings.find(r => r.clip_id === clip.clip_id);
+          const aState = state.assessmentState || {};
+          const nextStep = aState.next_step || 'compare';
 
-          stage.innerHTML = `
-            <div class="flex flex-col justify-between h-full min-h-[400px]">
-              <div>
-                <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="clip-status-label">CLIP ${String(state.currentClipIndex + 1).padStart(2,'0')} / ${String(state.clips.length).padStart(2,'0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="clip-genre-label">${esc(clip.category || clip.genre_hint || 'Acoustic Calibration')}</h3>
-                <p class="mt-3 text-white/55 max-w-lg leading-relaxed">
-                  ${esc(clip.description || 'Listen to the clip below. Focus on your immediate gut response.')}
-                </p>
+          if (nextStep === 'compare' && aState.pair) {
+            const pair = aState.pair;
+            const clipA = pair.clip_a || {};
+            const clipB = pair.clip_b || {};
+            const urlA = window.resolveAudioUrl ? window.resolveAudioUrl(clipA.audio_url) : (clipA.audio_url || '');
+            const urlB = window.resolveAudioUrl ? window.resolveAudioUrl(clipB.audio_url) : (clipB.audio_url || '');
+            const durA = Math.round(clipA.duration_sec || 10);
+            const durB = Math.round(clipB.duration_sec || 10);
+            const targetDims = Array.isArray(pair.target_dimensions) ? pair.target_dimensions : [];
+            const preservedResp = aState.preserved_answer?.response || null;
 
-                <!-- Player Controls -->
-                <div class="mt-8 rounded-2xl border border-white/10 bg-white/[0.02] p-5 flex items-center gap-4">
-                  <button id="clip-play-btn" class="w-12 h-12 rounded-full bg-white text-ink flex items-center justify-center hover:scale-105 transition flex-shrink-0">
-                    <svg id="clip-play-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                  </button>
-                  <div class="flex-1 min-w-0">
-                    <div class="flex items-center justify-between mb-1">
-                      <span class="mono text-[9px] tracking-[0.25em] text-white/45" id="clip-meta-label">CALIBRATING FREQUENCY</span>
-                      <span class="mono text-[9px] tracking-[0.25em] text-white/45" id="clip-time-label">0:00 / 0:30</span>
+            const renderClipCard = (side, clip, audioUrl, durSec) => {
+              const upper = side.toUpperCase();
+              const replayCount = state.replayCounts?.[side] || 0;
+              return `
+                <div id="clip-${side}-card" class="rounded-2xl border border-white/12 bg-white/[0.03] p-5 flex flex-col justify-between space-y-4">
+                  <div>
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                      <span class="mono text-[10px] tracking-[0.3em] text-indigo-300">CLIP ${upper}</span>
+                      <div class="flex items-center gap-1.5">
+                        <span id="replay-badge-${side}" class="${replayCount > 0 ? '' : 'hidden'} mono text-[9px] tracking-[0.15em] px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/30 text-violet-200">Replays: ${replayCount}</span>
+                        <span class="mono text-[9px] tracking-[0.2em] px-2 py-0.5 rounded-full bg-white/10 text-white/75">${durSec}s</span>
+                      </div>
+                    </div>
+                    <h4 class="serif text-xl md:text-2xl text-white leading-snug">${esc(clip.title || clip.genre_hint || `Clip ${upper}`)}</h4>
+                    <p class="mt-1.5 text-xs text-white/55 leading-relaxed min-h-[36px]">${esc(clip.description || 'Listen closely to texture, pace, and atmosphere.')}</p>
+                  </div>
+
+                  <audio id="audio-clip-${side}" preload="metadata" ${audioUrl ? `src="${esc(audioUrl)}"` : ''}></audio>
+
+                  <div class="space-y-2.5 pt-2 border-t border-white/10">
+                    <div class="flex items-center justify-between mono text-[9px] tracking-[0.2em] text-white/45">
+                      <span>${clip.tempo_bpm ? `${Math.round(clip.tempo_bpm)} BPM` : 'LOSSLESS SYNTH'}</span>
+                      <span id="time-clip-${side}">0:00 / ${formatSeconds(durSec)}</span>
                     </div>
                     <div class="h-[3px] rounded-full bg-white/10 overflow-hidden">
-                      <div id="clip-progress-fill" class="h-full bg-gradient-to-r from-indigo to-violet transition-all" style="width:0%"></div>
+                      <div id="progress-clip-${side}" class="h-full bg-gradient-to-r from-indigo via-violet to-pink transition-all duration-150" style="width:0%"></div>
+                    </div>
+                    <div class="flex items-center gap-2 pt-1">
+                      <button id="btn-play-clip-${side}" type="button" ${audioUrl ? '' : 'disabled'} class="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink px-4 py-2 text-xs font-medium hover:bg-white/90 transition disabled:opacity-35">
+                        <svg id="play-icon-clip-${side}" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                        <span id="play-label-clip-${side}">Play Clip ${upper}</span>
+                      </button>
+                      <button id="btn-replay-clip-${side}" type="button" ${audioUrl ? '' : 'disabled'} class="inline-flex items-center justify-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-3.5 py-2 text-xs text-white/80 hover:bg-white/[0.1] transition disabled:opacity-35" title="Restart from 0:00">
+                        <span>↺</span>
+                        <span>Replay</span>
+                      </button>
                     </div>
                   </div>
                 </div>
+              `;
+            };
 
-                <!-- Premium Waveform Visualizer -->
-                <div class="mt-4 relative h-16 w-full rounded-xl overflow-hidden bg-white/[0.01] border border-white/5 flex items-center">
-                  <!-- Ambient background glow behind the canvas -->
-                  <div id="waveform-glow" class="absolute inset-0 opacity-20 pointer-events-none transition-all duration-1000 blur-md" style="background: radial-gradient(circle at 0% 50%, #8B5CF6 0%, transparent 60%);"></div>
-                  <canvas id="clip-waveform-canvas" class="w-full h-full relative z-10 cursor-pointer"></canvas>
+            const responseBtns = [
+              { key: 'prefer_a', label: 'Prefer A', sub: 'Closer to my taste', cls: 'border-indigo/40 bg-indigo/15 hover:bg-indigo/25 text-white' },
+              { key: 'prefer_b', label: 'Prefer B', sub: 'Closer to my taste', cls: 'border-pink/40 bg-pink/15 hover:bg-pink/25 text-white' },
+              { key: 'like_both', label: 'Like Both', sub: 'Both resonate', cls: 'border-emerald-400/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-100' },
+              { key: 'dislike_both', label: 'Dislike Both', sub: 'Neither fits me', cls: 'border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-100' },
+              { key: 'cannot_decide', label: 'Cannot Decide', sub: 'Truly split', cls: 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/85' },
+              { key: 'skip', label: 'Skip', sub: "Won't penalize recommendations", cls: 'border-white/10 bg-white/[0.02] hover:bg-white/[0.06] text-white/65' },
+            ];
+
+            stage.innerHTML = `
+              <div class="flex flex-col justify-between h-full min-h-[440px] space-y-6">
+                <div class="space-y-5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="mono text-[10px] tracking-[0.3em] text-white/45">PAIRWISE COMPARISON · ${(aState.comparisons_completed || 0) + 1}</span>
+                    <span class="mono text-[10px] tracking-[0.2em] text-white/45">ADAPTIVE RANGE ${aState.min_comparisons || 8}–${aState.max_comparisons || 30}</span>
+                  </div>
+
+                  <!-- Why this pair info banner -->
+                  <div id="pair-why-banner" class="rounded-2xl border border-violet-400/25 bg-violet-500/[0.07] px-4 py-3 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="mono text-[9px] tracking-[0.25em] text-violet-200">WHY THIS PAIR</span>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${targetDims.map(d => `<span class="px-2 py-0.5 rounded-full bg-white/10 mono text-[9px] tracking-[0.12em] text-white/85">${esc(formatDimTag(d))}</span>`).join('')}
+                      </div>
+                    </div>
+                    <p class="text-xs text-white/75 leading-relaxed">${esc(pair.selection_reason || 'Testing contrasting sonic dimensions to sharpen your profile posterior.')}</p>
+                  </div>
+
+                  <!-- Side-by-side Clip A vs Clip B -->
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${renderClipCard('a', clipA, urlA, durA)}
+                    ${renderClipCard('b', clipB, urlB, durB)}
+                  </div>
                 </div>
 
-                <!-- Ratings -->
-                <div class="mt-6 grid grid-cols-5 gap-2" id="clip-rating-buttons">
-                  ${[
-                    { v: 1, label: 'Skip', emoji: '😐' },
-                    { v: 2, label: 'Meh', emoji: '😕' },
-                    { v: 3, label: 'OK', emoji: '🙂' },
-                    { v: 4, label: 'Like', emoji: '😊' },
-                    { v: 5, label: 'Love', emoji: '🔥' }
-                  ].map(r => {
-                    const isSelected = hasRating && hasRating.rating === r.v;
-                    return `
-                      <button class="rating-select-btn group py-3 rounded-xl border ${isSelected ? 'border-white bg-white/[0.08]' : 'border-white/10 bg-white/[0.02] hover:bg-white/[0.05]'} flex flex-col items-center gap-1 transition" data-rating="${r.v}">
-                        <span class="text-xl">${r.emoji}</span>
-                        <span class="mono text-[8px] tracking-[0.1em] ${isSelected ? 'text-white' : 'text-white/45 group-hover:text-white'} transition">${r.label.toUpperCase()}</span>
-                      </button>
-                    `;
-                  }).join('')}
-                </div>
-              </div>
-              <div class="mt-8 flex justify-between items-center border-t border-white/10 pt-4">
-                <button id="btn-clip-prev" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition">← BACK</button>
-                <div class="flex gap-1.5" id="clip-dots-indicator">
-                  ${state.clips.map((_, i) => {
-                    const isRated = state.clipRatings.find(r => r.clip_id === state.clips[i].clip_id);
-                    const isCurrent = i === state.currentClipIndex;
-                    return `<span class="w-1.5 h-1.5 rounded-full ${isCurrent ? 'bg-white' : isRated ? 'bg-white/60' : 'bg-white/20'} transition"></span>`;
-                  }).join('')}
-                </div>
-                <button id="btn-clip-next" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition disabled:opacity-30">NEXT →</button>
-              </div>
-            </div>
-          `;
-
-          // Set audio source
-          const url = clip.audio_url?.startsWith('http') ? clip.audio_url : API_URL + clip.audio_url;
-          
-          // Stop recommendation audio preview if playing
-          if (typeof recAudio !== 'undefined' && !recAudio.paused) {
-            recAudio.pause();
-            if (currentPlayingCard) {
-              updateRecPlayUI(currentPlayingCard, false);
-            }
-            if (typeof syncNowPlayingWidget === 'function' && currentPlayingTrack) {
-              syncNowPlayingWidget(currentPlayingTrack, false);
-            }
-            currentPlayingTrack = null;
-            currentPlayingCard = null;
-          }
-
-          // Auto-play the calibration audio & initialize visualizer
-          playNewClip(url);
-
-          document.getElementById('clip-play-btn').addEventListener('click', toggleClipAudio);
-
-          document.querySelectorAll('.rating-select-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-              const r = parseInt(btn.dataset.rating, 10);
-              rateCurrentClip(r);
-            });
-          });
-
-          const nextBtn = document.getElementById('btn-clip-next');
-          nextBtn.disabled = !hasRating;
-          nextBtn.addEventListener('click', () => {
-            stopClipAudio();
-            state.currentClipIndex++;
-            renderStep();
-          });
-
-          document.getElementById('btn-clip-prev').addEventListener('click', () => {
-            stopClipAudio();
-            if (state.currentClipIndex > 0) {
-              state.currentClipIndex--;
-              renderStep();
-            } else {
-              state.step = 'region';
-              renderStep();
-            }
-          });
-        } else if (state.step === 'quiz') {
-          const esc = window.escapeHtml || (s => String(s ?? ''));
-          stage.innerHTML = `
-            <div class="flex flex-col justify-between h-full min-h-[400px]">
-              <div>
-                <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3" id="adaptive-question-number">INTERVIEW · QUESTION ${String(state.quizAnswers.length + 1).padStart(2, '0')}</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]" id="adaptive-question-text">${esc(state.activeQuestion?.question || 'Acoustic Interview')}</h3>
-                <p class="mt-3 text-white/55 max-w-lg leading-relaxed" id="adaptive-question-hint">
-                  ${esc(state.activeQuestion?.hint || 'Elaborate your feelings about this question.')}
-                </p>
-
-                <!-- Answer Box -->
-                <div class="mt-8">
-                  <textarea id="adaptive-answer-input" rows="4" placeholder="Describe how you feel, what you see, or a memory that surfaces..." class="w-full bg-transparent border border-white/15 rounded-2xl px-4 py-4 text-sm text-white/85 placeholder-white/35 focus:outline-none focus:border-white/30 resize-none leading-relaxed"></textarea>
-                  <div class="flex justify-between mt-2 mono text-[9px] tracking-[0.2em] text-white/40">
-                    <span>MINIMUM 5 CHARACTERS</span>
-                    <span id="adaptive-char-count">0 characters</span>
+                <!-- 6 Explicit Response Buttons -->
+                <div class="space-y-2 pt-2 border-t border-white/10">
+                  <div class="mono text-[9px] tracking-[0.25em] text-white/40">YOUR RESPONSE</div>
+                  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    ${responseBtns.map(btn => {
+                      const isPreserved = preservedResp === btn.key;
+                      return `
+                        <button id="btn-resp-${btn.key.replace(/_/g, '-')}" type="button" data-response="${btn.key}" class="ab-response-btn text-left px-3.5 py-2.5 rounded-xl border transition ${btn.cls} ${isPreserved ? 'ring-2 ring-white/70' : ''}">
+                          <div class="text-xs font-medium">${esc(btn.label)}</div>
+                          <div class="text-[10px] opacity-65 mt-0.5 leading-tight">${esc(btn.sub)}</div>
+                        </button>
+                      `;
+                    }).join('')}
                   </div>
                 </div>
               </div>
-              <div class="mt-8 flex justify-between items-center border-t border-white/10 pt-4">
-                <button id="btn-adaptive-prev" class="mono text-[10px] tracking-[0.3em] text-white/45 hover:text-white transition">← BACK</button>
-                <button id="btn-adaptive-next" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-2.5 text-sm font-medium hover:bg-white/95 transition disabled:opacity-30" disabled>
-                  <span class="label">Settle Answer</span>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
-                </button>
-              </div>
-            </div>
-          `;
+            `;
 
-          const input = document.getElementById('adaptive-answer-input');
-          const countEl = document.getElementById('adaptive-char-count');
-          const nextBtn = document.getElementById('btn-adaptive-next');
+            // Wire independent audio A & B
+            ['a', 'b'].forEach(side => {
+              const audioEl = document.getElementById(`audio-clip-${side}`);
+              const otherSide = side === 'a' ? 'b' : 'a';
+              const playBtn = document.getElementById(`btn-play-clip-${side}`);
+              const replayBtn = document.getElementById(`btn-replay-clip-${side}`);
+              const progEl = document.getElementById(`progress-clip-${side}`);
+              const timeEl = document.getElementById(`time-clip-${side}`);
+              const durFallback = side === 'a' ? durA : durB;
 
-          input.addEventListener('input', () => {
-            const count = input.value.trim().length;
-            countEl.textContent = `${count} characters`;
-            nextBtn.disabled = count < 5;
-          });
+              if (audioEl) {
+                audioEl.addEventListener('timeupdate', () => {
+                  const total = audioEl.duration || durFallback;
+                  if (progEl && total > 0) {
+                    progEl.style.width = `${Math.min(100, (audioEl.currentTime / total) * 100)}%`;
+                  }
+                  if (timeEl) {
+                    timeEl.textContent = `${formatSeconds(audioEl.currentTime)} / ${formatSeconds(total)}`;
+                  }
+                });
+                audioEl.addEventListener('ended', () => {
+                  syncABAudioUI(side, false);
+                });
+              }
 
-          nextBtn.addEventListener('click', submitCurrentAnswer);
+              if (playBtn && audioEl) {
+                playBtn.addEventListener('click', async () => {
+                  const otherEl = document.getElementById(`audio-clip-${otherSide}`);
+                  if (otherEl && !otherEl.paused) {
+                    otherEl.pause();
+                    syncABAudioUI(otherSide, false);
+                  }
+                  if (audioEl.paused) {
+                    try {
+                      await audioEl.play();
+                      syncABAudioUI(side, true);
+                    } catch (err) {
+                      showToast('Playback could not start. Check audio availability.');
+                    }
+                  } else {
+                    audioEl.pause();
+                    syncABAudioUI(side, false);
+                  }
+                });
+              }
 
-          document.getElementById('btn-adaptive-prev').addEventListener('click', () => {
-            if (state.quizAnswers.length > 0) {
-              state.quizAnswers.pop();
-              state.askedQuestions.pop();
-              state.coveredDimensions.pop();
-              fetchNextQuestion();
-            } else {
-              state.step = 'clips';
-              state.currentClipIndex = state.clips.length - 1;
-              renderStep();
+              if (replayBtn) {
+                replayBtn.addEventListener('click', () => replayAssessmentClip(side));
+              }
+            });
+
+            document.querySelectorAll('.ab-response-btn').forEach(btn => {
+              btn.addEventListener('click', () => submitPairwiseComparison(btn.dataset.response));
+            });
+          } else if (nextStep === 'question' && aState.question) {
+            const q = aState.question;
+            const promptText = q.rephrased_prompt || q.prompt || 'Tell us about your listening preference.';
+            const targetDims = Array.isArray(q.target_dimensions) ? q.target_dimensions : [];
+            const isContradiction = q.category === 'contradiction_probe';
+            const options = Array.isArray(q.options) ? q.options : [];
+            const allowFreeText = q.allow_free_text !== false;
+
+            if (!state.selectedOptionId && aState.preserved_answer?.option_id) {
+              state.selectedOptionId = aState.preserved_answer.option_id;
             }
-          });
+            if (!state.freeTextAnswer && aState.preserved_answer?.free_text) {
+              state.freeTextAnswer = aState.preserved_answer.free_text;
+            }
+
+            stage.innerHTML = `
+              <div class="flex flex-col justify-between h-full min-h-[440px] space-y-6">
+                <div class="space-y-5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="mono text-[10px] tracking-[0.3em] text-white/45">ADAPTIVE QUESTION · ${esc((q.category || 'inquiry').replace(/_/g, ' ').toUpperCase())}</span>
+                    ${isContradiction ? '<span class="mono text-[9px] tracking-[0.2em] px-2.5 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-200">CONTRADICTION PROBE</span>' : ''}
+                  </div>
+
+                  <!-- Why this is asked pill -->
+                  <div id="question-why-pill" class="rounded-2xl border ${isContradiction ? 'border-amber-400/30 bg-amber-500/[0.07]' : 'border-indigo/30 bg-indigo/10'} px-4 py-3 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="mono text-[9px] tracking-[0.25em] ${isContradiction ? 'text-amber-200' : 'text-indigo-200'}">WHY THIS IS ASKED</span>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${targetDims.map(d => `<span class="px-2 py-0.5 rounded-full bg-white/10 mono text-[9px] tracking-[0.12em] text-white/85">${esc(formatDimTag(d))}</span>`).join('')}
+                      </div>
+                    </div>
+                    <p class="text-xs text-white/75 leading-relaxed">${esc(q.reason || 'Resolving uncertainty in your multidimensional taste posterior.')}</p>
+                  </div>
+
+                  <h3 class="display text-2xl md:text-4xl font-light leading-[1.12]" id="adaptive-question-text">${esc(promptText)}</h3>
+
+                  <!-- Structured Option Buttons -->
+                  <div class="grid grid-cols-1 gap-2.5" id="adaptive-question-options">
+                    ${options.map(opt => {
+                      const active = state.selectedOptionId === opt.option_id;
+                      return `
+                        <button type="button" class="adaptive-opt-btn text-left rounded-xl border px-4 py-3 transition ${active ? 'border-white bg-white/[0.09] shadow-[0_0_20px_rgba(139,92,246,0.18)]' : 'border-white/12 bg-white/[0.02] hover:border-white/30 hover:bg-white/[0.05]'}" data-option-id="${esc(opt.option_id)}">
+                          <div class="flex items-center justify-between gap-3">
+                            <span class="text-sm font-medium text-white">${esc(opt.label)}</span>
+                            <span class="mono text-[9px] tracking-[0.2em] ${active ? 'text-emerald-300' : 'text-white/30'}">${active ? 'SELECTED' : 'SELECT'}</span>
+                          </div>
+                          ${opt.description ? `<p class="text-xs text-white/55 mt-1 leading-snug">${esc(opt.description)}</p>` : ''}
+                        </button>
+                      `;
+                    }).join('')}
+                  </div>
+
+                  ${allowFreeText ? `
+                    <div class="space-y-1.5">
+                      <label for="adaptive-question-freetext" class="mono text-[9px] tracking-[0.25em] text-white/45 block">OPTIONAL REFLECTION</label>
+                      <textarea id="adaptive-question-freetext" rows="3" placeholder="Add context, mood, or nuance (optional)..." class="w-full bg-transparent border border-white/15 rounded-2xl px-4 py-3 text-sm text-white/85 placeholder-white/35 focus:outline-none focus:border-white/35 resize-none leading-relaxed">${esc(state.freeTextAnswer || '')}</textarea>
+                    </div>
+                  ` : ''}
+                </div>
+
+                <div class="pt-4 border-t border-white/10 flex justify-end">
+                  <button id="btn-question-submit" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-2.5 text-sm font-medium hover:bg-white/95 transition disabled:opacity-35">
+                    <span class="label">Submit Answer</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            `;
+
+            const updateSubmitEnabled = () => {
+              const txt = document.getElementById('adaptive-question-freetext')?.value?.trim() || '';
+              const subBtn = document.getElementById('btn-question-submit');
+              if (subBtn) subBtn.disabled = !state.selectedOptionId && txt.length === 0;
+            };
+            updateSubmitEnabled();
+
+            document.querySelectorAll('.adaptive-opt-btn').forEach(btn => {
+              btn.addEventListener('click', () => {
+                state.selectedOptionId = btn.dataset.optionId;
+                document.querySelectorAll('.adaptive-opt-btn').forEach(b => {
+                  const isAct = b.dataset.optionId === state.selectedOptionId;
+                  b.classList.toggle('border-white', isAct);
+                  b.classList.toggle('bg-white/[0.09]', isAct);
+                  b.classList.toggle('border-white/12', !isAct);
+                  b.classList.toggle('bg-white/[0.02]', !isAct);
+                  const badge = b.querySelector('.mono');
+                  if (badge) {
+                    badge.textContent = isAct ? 'SELECTED' : 'SELECT';
+                    badge.classList.toggle('text-emerald-300', isAct);
+                    badge.classList.toggle('text-white/30', !isAct);
+                  }
+                });
+                updateSubmitEnabled();
+              });
+            });
+
+            const ftEl = document.getElementById('adaptive-question-freetext');
+            if (ftEl) {
+              ftEl.addEventListener('input', () => {
+                state.freeTextAnswer = ftEl.value;
+                updateSubmitEnabled();
+              });
+            }
+
+            document.getElementById('btn-question-submit').addEventListener('click', submitAdaptiveQuestion);
+          } else {
+            const confPct = normalizeConfidencePct(aState.mean_confidence);
+            stage.innerHTML = `
+              <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
+                <div class="space-y-4">
+                  <span class="mono text-[10px] tracking-[0.3em] text-emerald-300">STOPPING CRITERION MET · READY TO COMPLETE</span>
+                  <h3 class="display text-3xl md:text-5xl font-light leading-[1.06]">Your Sonic DNA has converged.</h3>
+                  <p class="text-sm text-white/60 max-w-xl leading-relaxed">
+                    Across ${aState.comparisons_completed || 0} pairwise listening comparisons, your 16-dimension taste posterior reached ${confPct}% mean confidence.
+                  </p>
+                  <div class="rounded-2xl border border-emerald-400/25 bg-emerald-500/10 p-4 text-xs text-emerald-100 leading-relaxed">
+                    You can build your complete Sonic DNA profile now, or use <strong>← BACK</strong> to revisit your last response.
+                  </div>
+                </div>
+                <div class="pt-4 border-t border-white/10 flex justify-end">
+                  <button id="btn-ready-complete" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-3 text-sm font-medium hover:bg-white/95 transition">
+                    <span class="label">Finish &amp; Build My Profile</span>
+                  </button>
+                </div>
+              </div>
+            `;
+            document.getElementById('btn-ready-complete').addEventListener('click', () => completeAdaptiveAssessment(true));
+          }
         } else if (state.step === 'analyzing') {
           stage.innerHTML = `
             <div class="flex flex-col items-center justify-center text-center h-full min-h-[400px]">
@@ -2789,6 +3283,47 @@ You."></h2>
       </div>
     </div>
 
+    <!-- M6 16-Dimension Musical Identity Breakdown, Contradictions, Context Splits & Profile Controls -->
+    <div id="sonic-16d-panel" class="relative z-10 mx-auto max-w-[1400px] w-full px-6 md:px-10 mt-16 hidden">
+      <div class="rounded-[28px] border border-white/10 bg-white/[0.02] backdrop-blur-md p-6 md:p-10 space-y-8">
+        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-6">
+          <div>
+            <div class="mono text-[10px] tracking-[0.35em] text-indigo/90 mb-2">MULTIDIMENSIONAL PROFILE V2 · 16 AXES</div>
+            <h3 class="serif text-2xl md:text-4xl font-light text-white">16-Dimension Musical Identity</h3>
+            <p class="text-xs md:text-sm text-white/55 mt-1.5 max-w-2xl">
+              Each dimension tracks your posterior estimate, confidence %, uncertainty interval, and the exact evidence behind it.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <span id="profile-version-badge" class="mono text-[10px] tracking-[0.2em] px-3 py-1.5 rounded-full border border-white/15 bg-white/[0.04] text-white/75">VERSIONS: —</span>
+            <button id="btn-profile-versions-toggle" type="button" class="rounded-full border border-white/15 bg-white/[0.04] px-3.5 py-1.5 text-xs text-white/80 hover:bg-white/[0.09] transition">History</button>
+            <button id="btn-profile-reset" type="button" class="rounded-full border border-rose-400/30 bg-rose-500/10 px-3.5 py-1.5 text-xs text-rose-200 hover:bg-rose-500/20 transition">Reset Baseline</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Profile Version History drawer -->
+        <div id="profile-versions-drawer" class="hidden rounded-2xl border border-white/10 bg-black/30 p-4 space-y-2.5">
+          <div class="mono text-[9px] tracking-[0.25em] text-white/45">SAVED PROFILE VERSIONS</div>
+          <div id="profile-versions-list" class="space-y-2 max-h-48 overflow-y-auto pr-1 text-xs"></div>
+        </div>
+
+        <!-- 16-Dimension Grid -->
+        <div id="dims-16d-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5"></div>
+
+        <!-- Contradictions & Context Splits -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
+          <div id="sonic-contradictions-card" class="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3">
+            <div class="mono text-[10px] tracking-[0.3em] text-amber-300/90">DETECTED CONTRADICTIONS &amp; NUANCE</div>
+            <div id="sonic-contradictions-list" class="space-y-2.5 text-xs text-white/65"></div>
+          </div>
+          <div id="sonic-contexts-card" class="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3">
+            <div class="mono text-[10px] tracking-[0.3em] text-cyan-300/90">CONTEXTUAL SPLITS (FOCUS · EXERCISE · LATE NIGHT)</div>
+            <div id="sonic-contexts-list" class="space-y-2.5 text-xs text-white/65"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="scene-fade-bottom"></div>
   </section>
 
@@ -2916,6 +3451,18 @@ You are one."></h2>
 
       <!-- Archetype grid -->
       <div id="arch-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"></div>
+
+      <!-- Blended Identity Weights across all 7 Archetypes -->
+      <div id="archetype-blend-panel" class="hidden mt-10 rounded-[24px] border border-white/10 bg-white/[0.02] p-6 md:p-8">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+          <div>
+            <div class="mono text-[10px] tracking-[0.35em] text-pink/90">BLENDED IDENTITY · SOFTMAX PROJECTION</div>
+            <h3 class="serif text-2xl text-white mt-1">Your Archetype Blend</h3>
+          </div>
+          <span class="mono text-[10px] tracking-[0.2em] text-white/45">WEIGHTS SUM TO 100%</span>
+        </div>
+        <div id="archetype-blend-bars" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
+      </div>
 
       <div class="mt-12 mono text-[10px] tracking-[0.3em] text-white/40 text-center">
         — 0.7% OF SUBJECTS DISPLAY ALL SEVEN IN MEASURABLE QUANTITIES —
@@ -3081,6 +3628,7 @@ just one person."></h2>
             </div>
           </div>
         </div>
+        <div id="scene-5-blend" class="hidden mt-5 rounded-xl border border-white/10 bg-white/[0.02] p-4 max-w-md space-y-2"></div>
       </div>
 
       <!-- Morphing identity orb -->
@@ -3399,11 +3947,13 @@ as you."></h2>
       <!-- Inline Mood & Intent Controls Bar -->
       <div id="rec-controls-bar" class="reveal flex flex-wrap items-center gap-3 mb-8 rounded-2xl border border-white/10 bg-white/[0.02] px-4 py-3">
         <div class="flex items-center gap-2">
-          <label for="rec-intent" class="mono text-[10px] tracking-[0.2em] text-white/45 uppercase">Intent</label>
+          <label for="rec-intent" class="mono text-[10px] tracking-[0.2em] text-white/45 uppercase">Mode</label>
           <select id="rec-intent" class="rounded-full border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet">
-            <option value="discovery">Discovery</option>
-            <option value="balanced">Balanced</option>
-            <option value="familiarity">Familiarity</option>
+            <option value="adjacent_discovery">Adjacent Discovery</option>
+            <option value="comfort">Comfort</option>
+            <option value="cultural_exploration">Cultural Exploration</option>
+            <option value="experimental_discovery">Experimental Discovery</option>
+            <option value="mood_discovery">Mood-Based Discovery</option>
           </select>
         </div>
         <div class="flex items-center gap-2">
@@ -6423,6 +6973,9 @@ in the songs."></h2>
     demoPreset: 'nocturnal_ambient',
     cluster_id: 3,
     result: null,
+    profile_v2: null,
+    profileVersions: [],
+    trackFeedback: {},
     snapshot_saved: false,
     recommendations: [],
     dislikedTracks: [],
@@ -6489,6 +7042,9 @@ in the songs."></h2>
       demoPreset: 'nocturnal_ambient',
       cluster_id: 3,
       result: null,
+      profile_v2: null,
+      profileVersions: [],
+      trackFeedback: {},
       snapshot_saved: false,
       recommendations: [],
       dislikedTracks: [],
@@ -6500,12 +7056,17 @@ in the songs."></h2>
       share_code: null,
     });
     window.__sonicReading = null;
+    document.getElementById('sonic-16d-panel')?.classList.add('hidden');
+    document.getElementById('archetype-blend-panel')?.classList.add('hidden');
+    document.getElementById('scene-5-blend')?.classList.add('hidden');
     if (window.journeyState) {
       Object.assign(window.journeyState, {
         step: 'spotify',
         spotifyConnected: false,
         demoMode: false,
         spotifyProfile: null,
+        assessmentId: null,
+        assessmentState: null,
         clips: [],
         currentClipIndex: 0,
         clipRatings: [],
@@ -6636,9 +7197,22 @@ in the songs."></h2>
           saveSession({ ...me, session_token: stored });
           sonicState.session_token = stored;
           sonicState.user_id = me.user_id;
+          const hydratedProfile = me.profile_v2 || me.latest_profile_v2 || me.sonic_dna_v2 || null;
+          if (hydratedProfile) {
+            applyAnalysisResult({
+              ...me,
+              profile_v2: hydratedProfile,
+              cluster_id: hydratedProfile.primary_archetype?.archetype_id ?? me.cluster_id ?? 0,
+            });
+            if (window.journeyState && (window.journeyState.step === 'spotify' || window.journeyState.step === 'region')) {
+              window.journeyState.step = 'completed';
+              if (typeof window.journeyState.render === 'function') window.journeyState.render();
+            }
+          }
           // Load timeline & saved playlists in background
           loadTimeline(); // also triggers loadDriftTimeline() internally
           loadSavedPlaylists();
+          loadProfileVersions();
           if (typeof window.checkSpotifyStatus === 'function') window.checkSpotifyStatus();
           // Update location
           updateUserLocation(me.user_id);
@@ -6743,26 +7317,109 @@ in the songs."></h2>
     await analyzeWithBackend(reading);
   });
 
+  function project16DTo7D(dimensions) {
+    const getV = (k) => {
+      const est = dimensions?.[k];
+      const raw = typeof est === 'number' ? est : (est?.value ?? 0.5);
+      const unit = raw <= 1.001 ? raw : Math.max(0, Math.min(1, (raw + 2) / 4));
+      return Math.round(Math.max(2, Math.min(98, unit * 100)));
+    };
+    const rhythm = getV('rhythmic_complexity');
+    const energy = getV('energy');
+    return {
+      Danceability: Math.round(0.55 * rhythm + 0.45 * energy),
+      Energy: energy,
+      Valence: getV('emotional_valence'),
+      Acousticness: Math.max(2, Math.min(98, 100 - getV('acoustic_vs_electronic'))),
+      Instrumentalness: Math.max(2, Math.min(98, 100 - getV('vocal_vs_instrumental'))),
+      Speechiness: getV('lyrical_importance'),
+      Tempo: getV('tempo_preference'),
+    };
+  }
+
+  function applyAnalysisResult(result, clientReading) {
+    if (!result || typeof result !== 'object') return;
+    const incomingPV2 = result.profile_v2 || (result.dimensions ? result : null);
+    const pV2 = incomingPV2 || sonicState.profile_v2 || null;
+    const primary =
+      pV2?.primary_archetype?.archetype_name ||
+      (typeof result.archetype === 'string' ? result.archetype : result.archetype?.name) ||
+      result.archetype_name ||
+      clientReading?.primary ||
+      'The Midnight Drifter';
+    const shadow =
+      pV2?.secondary_archetype?.archetype_name ||
+      result.shadow_archetype ||
+      result.dual_identity?.secondary_archetype?.name ||
+      result.dual_identity?.secondary_name ||
+      clientReading?.shadow ||
+      'The Quiet Storm';
+    const scores = (result.genome_features || result.genome)
+      ? normalizeGenome(result.genome_features || result.genome)
+      : (pV2?.dimensions ? project16DTo7D(pV2.dimensions) : (clientReading?.scores || normalizeGenome({})));
+
+    const clusterId = result.cluster_id ?? pV2?.primary_archetype?.archetype_id ?? clientClusterFromArchetype(primary);
+    const primaryPct = pV2?.primary_archetype?.weight != null
+      ? Math.round(pV2.primary_archetype.weight * 100)
+      : (result.primary_pct || result.dual_identity?.primary_pct || result.archetype?.primary_pct || clientReading?.primary_pct || 64);
+    const secondaryPct = pV2?.secondary_archetype?.weight != null
+      ? Math.round(pV2.secondary_archetype.weight * 100)
+      : (result.secondary_pct || result.dual_identity?.secondary_pct || clientReading?.secondary_pct || 31);
+    const quote =
+      pV2?.primary_archetype?.description ||
+      pV2?.primary_archetype?.tagline ||
+      (typeof result.archetype === 'object' ? (result.archetype?.description || result.archetype?.tagline) : null) ||
+      result.claude_reasoning ||
+      clientReading?.quote ||
+      pickQuoteForArchetype(primary);
+
+    const reading = {
+      primary,
+      shadow,
+      scores,
+      cluster_id: clusterId,
+      primary_pct: primaryPct,
+      secondary_pct: secondaryPct,
+      quote,
+      profile_v2: pV2,
+      result,
+    };
+
+    sonicState.cluster_id = clusterId;
+    sonicState.result = result;
+    if (pV2) sonicState.profile_v2 = pV2;
+    window.__sonicReading = reading;
+
+    updateDualityScene(reading, pV2);
+    updateArchetypeScene(pV2, reading);
+    updateGenomeBars(reading.scores);
+    render16DProfilePanel(pV2);
+    updateIdentityCard(reading);
+    updateMessageEngine(reading);
+    if (typeof window.journeyState?.render === 'function' && window.journeyState.step === 'completed') {
+      window.journeyState.render();
+    }
+    loadProfileVersions();
+    return reading;
+  }
+  window.applyAnalysisResult = applyAnalysisResult;
+
   async function analyzeWithBackend(clientReading) {
     if ((!sonicState.session_token || !sonicState.user_id) && typeof window.ensureSessionToken === 'function') {
       await window.ensureSessionToken().catch(() => null);
     }
     if (!sonicState.session_token) return;
 
-    // If result was already calculated dynamically by the onboarding quiz flow, reuse it directly
+    // If result was already calculated dynamically by the adaptive assessment flow, apply it directly
     if (clientReading.result) {
       const result = clientReading.result;
-      sonicState.cluster_id = result.cluster_id ?? 3;
-      sonicState.result = result;
+      applyAnalysisResult(result, clientReading);
 
-      // Update all UI surfaces
-      updateDualityScene(clientReading);
-      updateGenomeBars(clientReading.scores);
-      updateIdentityCard(clientReading);
-      updateMessageEngine(clientReading);
-
-      // Save snapshot to backend before fetching recommendations
-      if (!sonicState.snapshot_saved) {
+      if (result.assessment_id || result.source === 'adaptive_assessment') {
+        // POST /assessment/complete already persists a synced GenomeSnapshot on the server
+        sonicState.snapshot_saved = true;
+        loadTimeline().catch(console.warn);
+      } else if (!sonicState.snapshot_saved) {
         sonicState.snapshot_saved = true;
         try {
           await api('POST', '/user/save_snapshot', {
@@ -6776,7 +7433,6 @@ in the songs."></h2>
         }
       }
 
-      // Fetch real recommendations
       fetchRecommendations(sonicState.cluster_id);
       return;
     }
@@ -6906,17 +7562,8 @@ in the songs."></h2>
     return out;
   }
 
-  /* ── 5. UI UPDATE: GENOME BARS (Scene 3) ─────────────────────────────── */
+  /* ── 5. UI UPDATE: GENOME BARS & 16D PROFILE (Scene 3) ──────────────── */
   function updateGenomeBars(scores) {
-    const traitColors = {
-      Danceability:'#EC4899', Energy:'#F97316', Valence:'#8B5CF6',
-      Acousticness:'#10B981', Instrumentalness:'#22D3EE', Speechiness:'#FACC15', Tempo:'#6366F1'
-    };
-    const traitNames = {
-      Danceability:'rhythmic gravity', Energy:'kinetic charge', Valence:'emotional polarity',
-      Acousticness:'organic warmth', Instrumentalness:'wordless depth', Speechiness:'spoken texture', Tempo:'pulse'
-    };
-
     const wrap = document.getElementById('genome-traits');
     if (!wrap) return;
     const items = wrap.querySelectorAll('[class*="flex items-center gap-4"]');
@@ -6931,15 +7578,251 @@ in the songs."></h2>
     });
   }
 
-  /* ── 6. UI UPDATE: DUALITY (Scene 5) ─────────────────────────────────── */
-  function updateDualityScene(reading) {
+  function render16DProfilePanel(profileV2) {
+    const panel = document.getElementById('sonic-16d-panel');
+    const grid = document.getElementById('dims-16d-grid');
+    const contraList = document.getElementById('sonic-contradictions-list');
+    const ctxList = document.getElementById('sonic-contexts-list');
+    if (!panel || !grid) return;
+
+    if (!profileV2 || !profileV2.dimensions) {
+      panel.classList.add('hidden');
+      return;
+    }
+
+    panel.classList.remove('hidden');
+    const order = window.SONIC_16D_ORDER || Object.keys(profileV2.dimensions);
+    const metaMap = window.SONIC_16D_META || {};
+    const explanations = profileV2.explanations || {};
+
+    grid.innerHTML = order.map(dimKey => {
+      const meta = metaMap[dimKey] || { label: dimKey.replace(/_/g, ' '), low: 'Low', high: 'High', color: '#8B5CF6' };
+      const est = profileV2.dimensions[dimKey] || {};
+      const rawVal = typeof est === 'number' ? est : (est.value ?? 0.5);
+      const valUnit = rawVal <= 1.001 ? rawVal : Math.max(0, Math.min(1, rawVal / 100));
+      const valPct = Math.round(valUnit * 100);
+      const rawConf = est.confidence ?? 0;
+      const confPct = Math.max(0, Math.min(100, Math.round(rawConf <= 1.001 ? rawConf * 100 : rawConf)));
+      const rawUnc = est.uncertainty ?? 0.2;
+      const uncPct = Math.max(1, Math.min(50, Math.round((rawUnc <= 1.001 ? rawUnc * 100 : rawUnc))));
+      const loPct = Math.max(0, valPct - uncPct);
+      const hiPct = Math.min(100, valPct + uncPct);
+      const whyText = explanations[dimKey] || `Estimated at ${valPct}% (${confPct}% confidence).`;
+
+      return `
+        <div class="rounded-2xl border border-white/10 bg-white/[0.025] p-4 flex flex-col justify-between space-y-2.5" data-dim-card="${esc(dimKey)}">
+          <div>
+            <div class="flex items-start justify-between gap-2">
+              <span class="text-xs font-medium text-white">${esc(meta.label)}</span>
+              <span class="mono text-[10px] tabular-nums text-white/90">${valPct}%</span>
+            </div>
+            <div class="mt-2 relative h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div class="absolute inset-y-0 bg-white/15 rounded-full" style="left:${loPct}%;width:${Math.max(2, hiPct - loPct)}%"></div>
+              <div class="relative h-full rounded-full transition-all duration-500" style="width:${valPct}%;background:${meta.color}"></div>
+            </div>
+            <div class="mt-1.5 flex items-center justify-between mono text-[9px] text-white/45">
+              <span>Conf: <strong class="text-white/75">${confPct}%</strong></span>
+              <span title="Uncertainty interval">±${uncPct}% (${loPct}–${hiPct}%)</span>
+            </div>
+            <div class="mt-1 flex items-center justify-between text-[10px] text-white/40">
+              <span class="truncate max-w-[48%]">${esc(meta.low)}</span>
+              <span class="truncate max-w-[48%] text-right">${esc(meta.high)}</span>
+            </div>
+          </div>
+
+          <p class="text-[11px] text-white/55 leading-snug border-t border-white/8 pt-2">${esc(whyText)}</p>
+
+          <div class="pt-1 flex items-center gap-2">
+            <input type="range" min="0" max="100" value="${valPct}" class="dim-adjust-slider flex-1 accent-violet-400 cursor-pointer h-1" data-dim="${esc(dimKey)}" aria-label="Adjust ${esc(meta.label)}" />
+            <button type="button" class="dim-adjust-save mono text-[9px] tracking-[0.15em] px-2.5 py-1 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.12] text-white/80 transition shrink-0" data-dim="${esc(dimKey)}">Adjust</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Wire inline /profile/correct adjustments
+    grid.querySelectorAll('.dim-adjust-save').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const dim = btn.dataset.dim;
+        const slider = grid.querySelector(`.dim-adjust-slider[data-dim="${dim}"]`);
+        if (!slider || !sonicState.session_token) {
+          showToast('Complete calibration first to adjust dimensions.');
+          return;
+        }
+        const targetVal = Number(slider.value) / 100;
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+        try {
+          const res = await api('POST', '/profile/correct', {
+            session_token: sonicState.session_token,
+            dimension: dim,
+            corrected_value: targetVal,
+            reason: 'User manual adjustment in SonicDNA 16D view',
+          });
+          if (res && (res.profile_v2 || res.dimensions)) {
+            applyAnalysisResult(res);
+          } else if (sonicState.profile_v2?.dimensions?.[dim]) {
+            sonicState.profile_v2.dimensions[dim].value = targetVal;
+            render16DProfilePanel(sonicState.profile_v2);
+            loadProfileVersions();
+          }
+          showToast(`Updated ${metaMap[dim]?.label || dim} to ${Math.round(targetVal * 100)}%`);
+        } catch (err) {
+          showToast(err.message || 'Could not save dimension adjustment.');
+          btn.disabled = false;
+          btn.textContent = 'Adjust';
+        }
+      });
+    });
+
+    // Contradictions
+    if (contraList) {
+      const contras = Array.isArray(profileV2.contradictions) ? profileV2.contradictions : [];
+      if (contras.length === 0) {
+        contraList.innerHTML = '<p class="text-white/45">No unresolved taste contradictions detected — your calibration signals are internally consistent.</p>';
+      } else {
+        contraList.innerHTML = contras.map(c => `
+          <div class="rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="mono text-[9px] tracking-[0.2em] text-amber-200 uppercase">${esc((c.hypothesis || 'nuance').replace(/_/g, ' '))} · ${esc(metaMap[c.dimension]?.label || c.dimension)}</span>
+              <span class="mono text-[9px] px-2 py-0.5 rounded-full ${c.resolved ? 'bg-emerald-500/20 text-emerald-200' : 'bg-amber-500/20 text-amber-200'}">${c.resolved ? 'RESOLVED' : 'ACTIVE'}</span>
+            </div>
+            <p class="text-white/75 leading-relaxed">${esc(c.description || 'Stated preference diverged from observed listening choices.')}</p>
+          </div>
+        `).join('');
+      }
+    }
+
+    // Context Profiles
+    if (ctxList) {
+      const ctxMap = profileV2.context_profiles || {};
+      const entries = Object.entries(ctxMap);
+      if (entries.length === 0) {
+        ctxList.innerHTML = '<p class="text-white/45">Complete context-probe questions (Focus vs Exercise vs Late Night) to unlock situational splits.</p>';
+      } else {
+        ctxList.innerHTML = entries.map(([ctxName, ctxObj]) => {
+          const overrides = Object.entries(ctxObj.dimension_overrides || {});
+          return `
+            <div class="rounded-xl border border-cyan-400/20 bg-cyan-500/[0.05] p-3 space-y-1.5">
+              <div class="flex items-center justify-between">
+                <span class="mono text-[9px] tracking-[0.2em] text-cyan-200 uppercase">${esc(ctxName.replace(/_/g, ' '))}</span>
+                <span class="mono text-[9px] text-white/45">${esc(ctxObj.evidence_count || 0)} signals</span>
+              </div>
+              ${ctxObj.summary ? `<p class="text-white/75">${esc(ctxObj.summary)}</p>` : ''}
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                ${overrides.map(([dk, dv]) => `<span class="px-2 py-0.5 rounded bg-white/10 mono text-[9px] text-white/80">${esc(metaMap[dk]?.label || dk)}: ${Math.round(Number(dv) * 100)}%</span>`).join('')}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // Wire Profile Version History toggle & Reset Baseline
+    const histBtn = document.getElementById('btn-profile-versions-toggle');
+    const histDrawer = document.getElementById('profile-versions-drawer');
+    if (histBtn && !histBtn.dataset.wired) {
+      histBtn.dataset.wired = '1';
+      histBtn.addEventListener('click', () => {
+        histDrawer?.classList.toggle('hidden');
+        loadProfileVersions();
+      });
+    }
+
+    const resetBtn = document.getElementById('btn-profile-reset');
+    if (resetBtn && !resetBtn.dataset.wired) {
+      resetBtn.dataset.wired = '1';
+      resetBtn.addEventListener('click', async () => {
+        if (!sonicState.session_token) return;
+        resetBtn.disabled = true;
+        resetBtn.textContent = 'Resetting…';
+        try {
+          const res = await api('POST', '/profile/reset', {
+            session_token: sonicState.session_token,
+            region: window.journeyState?.selectedRegion || sonicState.result?.region || 'global_english',
+            reason: 'User baseline reset',
+          });
+          if (res && (res.profile_v2 || res.dimensions)) {
+            applyAnalysisResult(res);
+          } else {
+            loadProfileVersions();
+          }
+          showToast('Profile baseline reset cleanly.');
+        } catch (err) {
+          showToast(err.message || 'Could not reset profile.');
+        } finally {
+          resetBtn.disabled = false;
+          resetBtn.textContent = 'Reset Baseline';
+        }
+      });
+    }
+  }
+
+  async function loadProfileVersions() {
+    if (!sonicState.session_token) return;
+    const badge = document.getElementById('profile-version-badge');
+    const listEl = document.getElementById('profile-versions-list');
+    try {
+      const res = await api('GET', `/profile/versions?session_token=${encodeURIComponent(sonicState.session_token)}`);
+      const versions = Array.isArray(res) ? res : (res.versions || res.history || []);
+      sonicState.profileVersions = versions;
+      if (badge) badge.textContent = `VERSIONS: ${versions.length}`;
+      if (listEl) {
+        if (versions.length === 0) {
+          listEl.innerHTML = '<div class="text-white/45">No saved ProfileVersion entries yet.</div>';
+        } else {
+          listEl.innerHTML = versions.map((v, i) => `
+            <div class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2">
+              <div class="min-w-0">
+                <span class="mono text-[10px] text-white/85">v${esc(v.version_number ?? v.version ?? (versions.length - i))}</span>
+                <span class="text-white/55 ml-2">${esc(v.reason || v.source || 'Assessment update')}</span>
+              </div>
+              <span class="mono text-[9px] text-white/40 shrink-0">${esc(v.created_at ? new Date(v.created_at).toLocaleString() : '')}</span>
+            </div>
+          `).join('');
+        }
+      }
+    } catch (e) {
+      if (badge && badge.textContent === 'VERSIONS: —') badge.textContent = 'VERSIONS: 0';
+    }
+  }
+
+  /* ── 6. UI UPDATE: ARCHETYPE BLEND & DUALITY (Scenes 4 & 5) ──────────── */
+  function updateArchetypeScene(profileV2, reading) {
+    const panel = document.getElementById('archetype-blend-panel');
+    const barsEl = document.getElementById('archetype-blend-bars');
+    if (!panel || !barsEl) return;
+    const blend = Array.isArray(profileV2?.archetype_blend) ? profileV2.archetype_blend : [];
+    if (blend.length === 0) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    barsEl.innerHTML = blend.map((entry, idx) => {
+      const pct = Math.round((entry.weight || 0) * 100);
+      const fit = Math.round((entry.fit_score || 0) * 100);
+      return `
+        <div class="rounded-xl border ${idx === 0 ? 'border-pink/40 bg-pink/10' : 'border-white/10 bg-white/[0.02]'} p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-white truncate">${esc(entry.archetype_name)}</span>
+            <span class="mono text-[10px] tabular-nums text-white/85">${pct}%</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-indigo via-violet to-pink" style="width:${pct}%"></div>
+          </div>
+          <div class="mono text-[9px] text-white/45">Cosine fit: ${fit}%</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function updateDualityScene(reading, profileV2) {
     // Primary and shadow cards
     const dualityCards = document.querySelectorAll('#scene-5 .rounded-xl .serif.text-lg');
     if (dualityCards[0]) dualityCards[0].textContent = reading.primary;
     if (dualityCards[1]) dualityCards[1].textContent = reading.shadow;
 
     // Primary percentage bars
-    const pct1 = document.querySelector('#scene-5 .mono.text-\\[10px\\].tracking-\\[0\\.3em\\].text-white\\/45:first-of-type');
     const bars = document.querySelectorAll('#scene-5 .h-1.rounded.bg-white\\/10 div');
     if (bars[0]) bars[0].style.width = (reading.primary_pct || 64) + '%';
     if (bars[1]) bars[1].style.width = (reading.secondary_pct || 31) + '%';
@@ -6955,6 +7838,29 @@ in the songs."></h2>
       if (el.textContent.includes('PRIMARY')) el.textContent = `PRIMARY · ${reading.primary_pct || 64}%`;
       if (el.textContent.includes('SHADOW')) el.textContent = `SHADOW · ${reading.secondary_pct || 31}%`;
     });
+
+    const blendWrap = document.getElementById('scene-5-blend');
+    const blend = Array.isArray(profileV2?.archetype_blend) ? profileV2.archetype_blend : [];
+    if (blendWrap) {
+      if (blend.length > 0) {
+        blendWrap.classList.remove('hidden');
+        blendWrap.innerHTML = `
+          <div class="mono text-[9px] tracking-[0.25em] text-white/45 mb-1">BLENDED IDENTITY SPECTRUM</div>
+          ${blend.slice(0, 4).map(b => {
+            const p = Math.round((b.weight || 0) * 100);
+            return `
+              <div class="flex items-center gap-2 text-xs">
+                <span class="w-36 truncate text-white/75">${esc(b.archetype_name)}</span>
+                <div class="flex-1 h-1 rounded bg-white/10 overflow-hidden"><div class="h-full bg-violet-400" style="width:${p}%"></div></div>
+                <span class="mono text-[10px] tabular-nums text-white/60 w-8 text-right">${p}%</span>
+              </div>
+            `;
+          }).join('')}
+        `;
+      } else {
+        blendWrap.classList.add('hidden');
+      }
+    }
   }
 
   /* ── 7. UI UPDATE: IDENTITY CARD (Scene 10) ──────────────────────────── */
@@ -7044,6 +7950,9 @@ in the songs."></h2>
   function highlightArchetypeCard(archetypeName) {
     const cards = document.querySelectorAll('#arch-grid article');
     cards.forEach(card => {
+      card.querySelectorAll('.yours-arch-badge').forEach(b => b.remove());
+      card.style.boxShadow = '';
+      card.style.transform = '';
       const nameEl = card.querySelector('h3');
       if (!nameEl) return;
       if (nameEl.textContent.trim() === archetypeName) {
@@ -7051,7 +7960,7 @@ in the songs."></h2>
         card.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.6), 0 0 60px rgba(139,92,246,0.5)';
         card.style.transform = 'translateY(-8px) scale(1.02)';
         const badge = document.createElement('div');
-        badge.className = 'absolute top-3 right-3 z-10 mono text-[9px] tracking-[0.3em] px-2 py-1 rounded-full bg-white text-ink';
+        badge.className = 'yours-arch-badge absolute top-3 right-3 z-10 mono text-[9px] tracking-[0.3em] px-2 py-1 rounded-full bg-white text-ink';
         badge.textContent = 'YOURS';
         card.style.position = 'relative';
         card.appendChild(badge);
@@ -7066,17 +7975,19 @@ in the songs."></h2>
 
   /* Preview Audio State for Recommendations */
   let recAudio = new Audio();
+  window.recAudio = recAudio;
   let currentPlayingCard = null;
   let currentPlayingTrack = null;
 
   function toggleRecPreview(track, card) {
-    const previewUrl = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(track?.preview_url) : track?.preview_url) || '';
+    const rawPreview = track?.preview_url || track?.audio_url;
+    const previewUrl = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(rawPreview) : rawPreview) || '';
     if (!previewUrl) {
-      showToast('No preview available for this track. Click card to open in Spotify.');
+      showToast('No preview available for this track.');
       return;
     }
     
-    if (currentPlayingTrack && currentPlayingTrack.spotify_uri === track.spotify_uri) {
+    if (currentPlayingTrack && getTrackKey(currentPlayingTrack) === getTrackKey(track)) {
       if (recAudio.paused) {
         recAudio.play().then(() => {
           updateRecPlayUI(card, true);
@@ -7194,11 +8105,55 @@ in the songs."></h2>
 
   function getTrackKey(t) {
     if (!t) return '';
+    if (t.track_id) return String(t.track_id);
     if (t.spotify_uri) return String(t.spotify_uri);
     if (t.id) return String(t.id);
     const name = (t.track_name || t.name || t.t || '').trim().toLowerCase();
     const artist = (t.artist_name || t.artist || t.a || '').trim().toLowerCase();
     return `${name}::${artist}`;
+  }
+
+  async function sendTrackFeedback(track, signalKind) {
+    if (!sonicState.session_token || !track) {
+      showToast('Complete calibration first to record feedback.');
+      return null;
+    }
+    const trackId = track.track_id || track.id || track.spotify_uri || getTrackKey(track);
+    const trackName = (track.track_name || track.name || track.t || 'Unknown').trim();
+    const artistName = (track.artist_name || track.artist || track.a || 'Unknown Artist').trim();
+    const trackFeatures = track.track_features || {
+      bpm: track.bpm ?? track.tempo_bpm ?? track.tempo,
+      genre: track.genre || track.g,
+      popularity: track.popularity,
+    };
+
+    try {
+      const res = await api('POST', '/feedback/signal', {
+        session_token: sonicState.session_token,
+        track_id: trackId,
+        track_name: trackName,
+        artist_name: artistName,
+        signal_kind: signalKind,
+        track_features: trackFeatures,
+      });
+      if (!sonicState.trackFeedback) sonicState.trackFeedback = {};
+      sonicState.trackFeedback[trackId] = signalKind;
+      if (res && (res.profile_v2 || res.dimensions)) {
+        applyAnalysisResult(res);
+      } else if (res && res.profile_updated) {
+        loadProfileVersions();
+        api('GET', `/auth/me?session_token=${encodeURIComponent(sonicState.session_token)}`)
+          .then(me => {
+            const p = me?.profile_v2 || me?.latest_profile_v2 || me?.sonic_dna_v2;
+            if (p) applyAnalysisResult({ ...me, profile_v2: p });
+          })
+          .catch(() => {});
+      }
+      return res;
+    } catch (e) {
+      console.warn('[SonicDNA] Feedback signal failed:', e.message);
+      throw e;
+    }
   }
 
   async function fetchRecommendations(clusterId, opts = {}) {
@@ -7208,21 +8163,31 @@ in the songs."></h2>
     }
     const intentEl = document.getElementById('rec-intent');
     const moodEl = document.getElementById('rec-mood');
-    const intent = (opts.intent !== undefined ? opts.intent : (intentEl?.value || 'discovery'));
+    const mode = (opts.mode !== undefined ? opts.mode : (opts.intent !== undefined ? opts.intent : (intentEl?.value || 'adjacent_discovery')));
     const mood = (opts.mood !== undefined ? opts.mood : (moodEl?.value || '')) || null;
-    const discoveryMap = { discovery: 0.75, balanced: 0.5, familiarity: 0.25 };
-    const discoveryRatio = discoveryMap[intent] ?? 0.7;
+    const discoveryMap = {
+      comfort: 0.2,
+      adjacent_discovery: 0.55,
+      cultural_exploration: 0.75,
+      experimental_discovery: 0.9,
+      mood_discovery: 0.5,
+      discovery: 0.75,
+      balanced: 0.5,
+      familiarity: 0.25,
+    };
+    const discoveryRatio = discoveryMap[mode] ?? 0.55;
     const disliked = Array.isArray(sonicState.dislikedTracks) ? sonicState.dislikedTracks : [];
-    const useCache = opts.useCache !== undefined ? opts.useCache : (disliked.length === 0 && !mood && intent === 'discovery');
+    const useCache = opts.useCache !== undefined ? opts.useCache : (disliked.length === 0 && !mood && mode === 'adjacent_discovery');
 
     try {
       const payload = {
         session_token: sonicState.session_token,
         user_id: sonicState.user_id || "anonymous",
         mood,
-        intent,
+        mode,
+        intent: mode,
         discovery_ratio: discoveryRatio,
-        exploration_ratio: 0.1,
+        exploration_ratio: mode === 'experimental_discovery' ? 0.2 : 0.1,
         region: window.journeyState?.selectedRegion || sonicState.region || 'global_english',
         disliked_tracks: disliked,
         use_cache: useCache
@@ -7288,6 +8253,16 @@ in the songs."></h2>
       classical: ['#FACC15','#082F49'],
     };
 
+    const signalControls = [
+      { kind: 'like', label: 'Like' },
+      { kind: 'save', label: 'Save' },
+      { kind: 'more_like_this', label: 'More Like This' },
+      { kind: 'less_like_this', label: 'Less Like This' },
+      { kind: 'too_familiar', label: 'Too Familiar' },
+      { kind: 'too_experimental', label: 'Too Experimental' },
+      { kind: 'skip', label: 'Skip (neutral)' },
+    ];
+
     grid.innerHTML = tracks.map((t, i) => {
       const gFamily = getTrackGenreFamily(t);
       const colors = palette[gFamily] || palette.ambient;
@@ -7296,14 +8271,16 @@ in the songs."></h2>
       const matchScore = esc(rawScore != null ? Math.round(rawScore) : (97 - i));
       const title = esc(t.track_name || t.name || t.t || 'Unknown');
       const artist = esc(t.artist_name || t.artist || t.a || 'Unknown Artist');
-      const rawBpm = t.bpm ?? t.tempo ?? t.audio_features?.tempo;
+      const rawBpm = t.bpm ?? t.tempo ?? t.tempo_bpm ?? t.audio_features?.tempo;
       const bpm = esc(rawBpm ? Math.round(rawBpm) : '—');
       const len = esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || '—'));
       const genreLabel = esc(t.genre || t.g || gFamily);
-      const reason = esc(t.reason || 'Aligned with your tastes');
+      const reason = esc(t.reason || 'Aligned with your Sonic DNA');
       const albumImg = (t.album_image && /^https?:\/\//i.test(t.album_image)) ? esc(t.album_image) : '';
-      const resolvedPreview = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(t.preview_url) : t.preview_url) || '';
+      const resolvedPreview = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(t.preview_url || t.audio_url) : (t.preview_url || t.audio_url)) || '';
       const hasPreview = Boolean(resolvedPreview);
+      const tKey = t.track_id || t.id || t.spotify_uri || getTrackKey(t);
+      const activeSig = sonicState.trackFeedback?.[tKey] || '';
 
       return `
       <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20" style="transition-delay:${i*40}ms" title="${reason}" data-index="${i}">
@@ -7328,20 +8305,30 @@ in the songs."></h2>
               <button type="button" class="rec-play-btn w-9 h-9 rounded-full bg-white text-ink flex items-center justify-center shadow-lg transition hover:scale-105" title="Play preview" aria-label="Play preview">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
               </button>
+              <button type="button" class="rec-replay-btn w-8 h-8 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/85 hover:text-white hover:border-white/40 flex items-center justify-center text-xs transition" title="Replay preview" aria-label="Replay preview">↺</button>
             ` : ''}
-            <button type="button" class="rec-dislike-btn w-8 h-8 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/75 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center text-xs transition" title="Not for me" aria-label="Not for me">✕</button>
+            <button type="button" class="rec-dislike-btn w-8 h-8 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/75 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center text-xs transition" title="Dislike track" aria-label="Dislike">✕</button>
           </div>
         </div>
-        <div class="p-4">
-          <div class="flex items-baseline justify-between gap-3">
-            <h4 class="serif text-lg truncate">${title}</h4>
-            <span class="mono text-[10px] tracking-[0.25em] text-white/45 shrink-0">${len}</span>
+        <div class="p-4 space-y-2.5">
+          <div>
+            <div class="flex items-baseline justify-between gap-3">
+              <h4 class="serif text-lg truncate">${title}</h4>
+              <span class="mono text-[10px] tracking-[0.25em] text-white/45 shrink-0">${len}</span>
+            </div>
+            <div class="text-sm text-white/55 truncate">${artist}</div>
+            <p class="mt-1.5 text-[11px] text-white/45 line-clamp-2 leading-snug" title="${reason}">${reason}</p>
+            <div class="mt-2 flex items-center justify-between mono text-[10px] tracking-[0.25em] text-white/45">
+              <span>${genreLabel.toUpperCase()}</span>
+              <span>${bpm} BPM</span>
+            </div>
           </div>
-          <div class="text-sm text-white/55 truncate">${artist}</div>
-          <p class="mt-2 text-[11px] text-white/45 line-clamp-2 leading-snug" title="${reason}">${reason}</p>
-          <div class="mt-3 flex items-center justify-between mono text-[10px] tracking-[0.25em] text-white/45">
-            <span>${genreLabel.toUpperCase()}</span>
-            <span>${bpm} BPM</span>
+
+          <div class="pt-2.5 border-t border-white/10 flex flex-wrap gap-1.5">
+            ${signalControls.map(sc => {
+              const isAct = activeSig === sc.kind;
+              return `<button type="button" class="rec-signal-btn px-2 py-1 rounded-full border text-[10px] transition ${isAct ? 'border-violet-300 bg-violet-500/25 text-white' : 'border-white/10 bg-white/[0.03] text-white/65 hover:border-white/25 hover:text-white'}" data-signal="${sc.kind}" title="${sc.kind === 'skip' ? 'Neutral skip — does not count as dislike' : esc(sc.label)}">${esc(sc.label)}</button>`;
+            }).join('')}
           </div>
         </div>
       </article>`;
@@ -7352,17 +8339,38 @@ in the songs."></h2>
       const idx = parseInt(card.dataset.index, 10);
       const track = tracks[idx];
       const playBtn = card.querySelector('.rec-play-btn');
+      const replayBtn = card.querySelector('.rec-replay-btn');
       const dislikeBtn = card.querySelector('.rec-dislike-btn');
 
       if (playBtn) {
         playBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          toggleRecPreview(track, card);
+          toggleRecPreview({ ...track, preview_url: track.preview_url || track.audio_url }, card);
+        });
+      }
+
+      if (replayBtn) {
+        replayBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const url = (typeof window.resolveAudioUrl === 'function' ? window.resolveAudioUrl(track.preview_url || track.audio_url) : (track.preview_url || track.audio_url)) || '';
+          if (url) {
+            if (currentPlayingCard && currentPlayingCard !== card) updateRecPlayUI(currentPlayingCard, false);
+            currentPlayingTrack = track;
+            currentPlayingCard = card;
+            recAudio.src = url;
+            recAudio.currentTime = 0;
+            recAudio.play().then(() => {
+              updateRecPlayUI(card, true);
+              syncNowPlayingWidget(track, true);
+            }).catch(() => {});
+          }
+          sendTrackFeedback(track, 'replay').catch(() => {});
+          showToast('Replaying track preview');
         });
       }
 
       if (dislikeBtn) {
-        dislikeBtn.addEventListener('click', (e) => {
+        dislikeBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           const trackName = (track.track_name || track.name || track.t || '').trim();
           const key = getTrackKey(track);
@@ -7374,22 +8382,49 @@ in the songs."></h2>
           if (key && !sonicState.dislikedTrackKeys.includes(key)) {
             sonicState.dislikedTrackKeys.push(key);
           }
-          showToast('Removed track — refreshing recommendations…');
+          await sendTrackFeedback(track, 'dislike').catch(() => {});
+          showToast('Disliked track — refreshing recommendations…');
           fetchRecommendations(sonicState.cluster_id, { useCache: false });
         });
       }
 
+      card.querySelectorAll('.rec-signal-btn').forEach(sigBtn => {
+        sigBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const sig = sigBtn.dataset.signal;
+          try {
+            await sendTrackFeedback(track, sig);
+            card.querySelectorAll('.rec-signal-btn').forEach(b => {
+              const act = b.dataset.signal === sig;
+              b.classList.toggle('border-violet-300', act);
+              b.classList.toggle('bg-violet-500/25', act);
+              b.classList.toggle('text-white', act);
+              b.classList.toggle('border-white/10', !act);
+              b.classList.toggle('bg-white/[0.03]', !act);
+              b.classList.toggle('text-white/65', !act);
+            });
+            showToast(sig === 'skip' ? 'Skipped (neutral — does not penalize taste)' : `Feedback saved: ${sig.replace(/_/g, ' ')}`);
+          } catch (err) {
+            showToast(err.message || 'Could not record feedback signal.');
+          }
+        });
+      });
+
       card.addEventListener('click', () => {
-        const url = track.spotify_url || track.spotify_uri || track.external_url;
-        if (url) {
-          window.open(url.startsWith('spotify:') ? `https://open.spotify.com/track/${url.split(':')[2]}` : url, '_blank');
+        const url = String(track.spotify_url || track.spotify_uri || track.external_url || '').trim();
+        if (url.startsWith('spotify:track:')) {
+          const tid = url.split(':')[2];
+          if (tid) window.open(`https://open.spotify.com/track/${encodeURIComponent(tid)}`, '_blank', 'noopener,noreferrer');
+          else showToast('Independent SonicDNA catalog track — use Play or feedback controls.');
+        } else if (/^https?:\/\//i.test(url)) {
+          window.open(url, '_blank', 'noopener,noreferrer');
         } else {
-          showToast('No Spotify URL available for this track.');
+          showToast('Independent SonicDNA catalog track — use Play or feedback controls.');
         }
       });
 
       // Update UI state if this is currently playing
-      if (currentPlayingTrack && currentPlayingTrack.spotify_uri === track.spotify_uri) {
+      if (currentPlayingTrack && getTrackKey(currentPlayingTrack) === getTrackKey(track)) {
         updateRecPlayUI(card, !recAudio.paused);
       }
     });
@@ -7665,12 +8700,23 @@ in the songs."></h2>
             return;
           }
 
+          const spotifyTracks = tracks.filter(t => {
+            const rawId = String(t.track_id || t.id || t.uri || t.spotify_uri || '').trim();
+            if (!rawId) return false;
+            if (/^(sonicdna:track:|ind_|pool_|demo_|mock_|fallback_|spotify:track:fallback_)/i.test(rawId)) return false;
+            if (rawId.includes('mock_')) return false;
+            return true;
+          });
+
+          if (spotifyTracks.length === 0) {
+            showToast('These tracks are from the independent SonicDNA catalog — use Export .M3U instead of Spotify Liked Songs.');
+            return;
+          }
+
           showToast('Saving tracks to your Spotify Liked Songs…');
           let savedCount = 0;
-          for (const t of tracks) {
-            const id = t.id || t.uri || t.spotify_uri;
-            const idStr = String(id || '');
-            if (!idStr || idStr.includes('mock_') || idStr.startsWith('spotify:track:fallback_') || idStr.startsWith('fallback_')) continue;
+          for (const t of spotifyTracks) {
+            const id = t.track_id || t.id || t.uri || t.spotify_uri;
             try {
               await api('POST', '/spotify/save_track', {
                 session_token: sonicState.session_token,
@@ -7831,7 +8877,7 @@ in the songs."></h2>
       if (snapshots.length > 0) {
         const latest = snapshots[0];
         const scores = normalizeGenome(latest.genome || {});
-        const reading = {
+        const reading = applyAnalysisResult(latest, {
           primary: latest.archetype_name || 'The Midnight Drifter',
           shadow: latest.secondary_name || 'The Quiet Storm',
           scores: scores,
@@ -7840,16 +8886,7 @@ in the songs."></h2>
           secondary_pct: latest.secondary_pct || 31,
           quote: pickQuoteForArchetype(latest.archetype_name || 'The Midnight Drifter'),
           result: latest,
-        };
-        window.__sonicReading = reading;
-        sonicState.cluster_id = reading.cluster_id;
-        sonicState.result = latest;
-        
-        // Update all UI surfaces
-        updateDualityScene(reading);
-        updateGenomeBars(reading.scores);
-        updateIdentityCard(reading);
-        updateMessageEngine(reading);
+        });
         setTimeout(() => highlightArchetypeCard(reading.primary), 800);
 
         // Fetch real recommendations
@@ -8616,7 +9653,7 @@ in the songs."></h2>
   }
 
   // Expose for debugging
-  window.__sonicAPI = { api, sonicState, fetchRecommendations, fetchGlobalStats, loadTimeline, loadSavedPlaylists, signOutUser };
+  window.__sonicAPI = { api, sonicState, applyAnalysisResult, sendTrackFeedback, fetchRecommendations, fetchGlobalStats, loadTimeline, loadSavedPlaylists, loadProfileVersions, signOutUser };
 
 })();
 </script>
