@@ -405,6 +405,135 @@ def compute_negative_preference_violation_rate(
     return round(violations / len(items), 4)
 
 
+# ── M7 Laboratory Metrics: Coverage, Artist Concentration, Context Relevance ─
+
+_EVAL_CONTEXT_TARGETS: Dict[str, Dict[str, float]] = {
+    "focus_study": {
+        "energy": 0.28,
+        "vocal_vs_instrumental": 0.16,
+        "lyrical_importance": 0.15,
+        "atmospheric_preference": 0.82,
+        "tempo_preference": 0.28,
+    },
+    "exercise_high_energy": {
+        "energy": 0.86,
+        "tempo_preference": 0.74,
+        "rhythmic_complexity": 0.76,
+        "production_density": 0.76,
+    },
+    "late_night_unwind": {
+        "energy": 0.32,
+        "atmospheric_preference": 0.80,
+        "tempo_preference": 0.26,
+        "timbre": 0.34,
+    },
+    "commute_social": {
+        "energy": 0.68,
+        "emotional_valence": 0.70,
+        "rhythmic_complexity": 0.66,
+        "vocal_vs_instrumental": 0.74,
+    },
+}
+
+
+def compute_catalog_coverage(
+    slates: Sequence[Sequence[Any]],
+    catalog_size: int,
+) -> float:
+    """Return fraction of unique items across all recommendation slates over catalog_size."""
+    if catalog_size <= 0 or not slates:
+        return 0.0
+    unique_ids: Set[str] = set()
+    for slate in slates:
+        for item in slate or ():
+            ident = _track_identity(item)
+            if ident:
+                unique_ids.add(ident)
+    return round(min(1.0, len(unique_ids) / float(catalog_size)), 4)
+
+
+def compute_artist_concentration(recommended: Sequence[Any]) -> Dict[str, float]:
+    """
+    Compute artist concentration metrics over a recommendation slate:
+    - gini: 0.0 (perfectly equal) -> 1.0 (completely concentrated)
+    - hhi: Herfindahl-Hirschman Index in [1/N, 1.0]
+    - max_share: largest single-artist share of the slate
+    - unique_artists: distinct primary artist count
+    """
+    items = list(recommended or [])
+    if not items:
+        return {"gini": 0.0, "hhi": 0.0, "max_share": 0.0, "unique_artists": 0}
+
+    counts: Dict[str, int] = {}
+    for item in items:
+        artist = _primary_artist(item) or "unknown"
+        counts[artist] = counts.get(artist, 0) + 1
+
+    total = float(sum(counts.values()))
+    freqs = sorted(counts.values())
+    n = len(freqs)
+    if n <= 1:
+        gini = 0.0
+    else:
+        cumulative = sum((idx + 1) * val for idx, val in enumerate(freqs))
+        gini = (2.0 * cumulative) / (n * total) - (n + 1.0) / n
+        gini = max(0.0, min(1.0, gini))
+
+    shares = [val / total for val in freqs]
+    hhi = sum(s * s for s in shares)
+    max_share = max(shares) if shares else 0.0
+    return {
+        "gini": round(gini, 4),
+        "hhi": round(hhi, 4),
+        "max_share": round(max_share, 4),
+        "unique_artists": int(n),
+    }
+
+
+def compute_context_relevance(
+    recommended: Sequence[Any],
+    context_tag: Optional[str],
+) -> Optional[float]:
+    """
+    Compute mean [0, 1] alignment of a recommendation slate against canonical
+    listening context targets (`focus_study`, `exercise_high_energy`,
+    `late_night_unwind`, `commute_social`).
+    """
+    if not context_tag:
+        return None
+    norm_ctx = str(context_tag).strip().lower()
+    target = _EVAL_CONTEXT_TARGETS.get(norm_ctx)
+    if not target:
+        return None
+    items = [item for item in (recommended or []) if isinstance(item, Mapping)]
+    if not items:
+        return 0.0
+
+    scores: List[float] = []
+    for item in items:
+        feats = item.get("track_features") or item.get("dimensions_16d") or item.get("dimensions") or item
+        errs: List[float] = []
+        for dim, t_val in target.items():
+            raw = feats.get(dim) if isinstance(feats, Mapping) else None
+            if raw is None and dim == "tempo_preference":
+                bpm = item.get("bpm") or item.get("tempo_bpm")
+                if bpm is not None:
+                    raw = max(0.0, min(1.0, (float(bpm) - 60.0) / 115.0))
+            if raw is None:
+                continue
+            try:
+                val = max(0.0, min(1.0, float(raw)))
+                if math.isfinite(val):
+                    errs.append(abs(val - t_val))
+            except (TypeError, ValueError):
+                continue
+        if errs:
+            scores.append(1.0 - (sum(errs) / len(errs)))
+    if not scores:
+        return 0.0
+    return round(sum(scores) / len(scores), 4)
+
+
 def evaluate_recommendation_slate(
     recommended: Sequence[Any],
     *,
@@ -412,9 +541,10 @@ def evaluate_recommendation_slate(
     graded_relevance: Optional[Mapping[str, float]] = None,
     disliked_tracks: Iterable[str] = (),
     disliked_artists: Iterable[str] = (),
+    context_tag: Optional[str] = None,
     k: int = 10,
 ) -> Dict[str, Any]:
-    """Compute comprehensive M6 quality, diversity, novelty, and ranking metrics for a slate."""
+    """Compute comprehensive M6/M7 quality, diversity, novelty, and ranking metrics for a slate."""
     items = list(recommended or [])
     dict_items = [item for item in items if isinstance(item, Mapping)]
     return {
@@ -422,6 +552,8 @@ def evaluate_recommendation_slate(
         "k": int(k),
         "diversity": intra_list_diversity(dict_items),
         "novelty": novelty(dict_items),
+        "artist_concentration": compute_artist_concentration(dict_items),
+        "context_relevance": compute_context_relevance(dict_items, context_tag),
         "duplicate_rate": compute_duplicate_rate(items),
         "negative_preference_violation_rate": compute_negative_preference_violation_rate(
             items,

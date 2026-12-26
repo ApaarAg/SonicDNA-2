@@ -417,6 +417,8 @@ class SonicDNAProfileV2(BaseModel):
     secondary_archetype: dict[str, Any] = Field(default_factory=dict)
     explanations: dict[str, str] = Field(default_factory=dict)
     implicit_signals: dict[str, int] = Field(default_factory=lambda: {"skip": 0, "replay": 0})
+    short_term_dimensions: dict[str, float] = Field(default_factory=dict)
+    seen_event_ids: list[str] = Field(default_factory=list)
 
 
 def create_empty_dimensions() -> dict[str, DimensionEstimate]:
@@ -839,16 +841,26 @@ def apply_explicit_feedback_signal(
     signal_kind: str,
     track_features: Mapping[str, Any],
     context_tag: Optional[str] = None,
+    *,
+    event_id: Optional[str] = None,
+    weight_multiplier: float = 1.0,
+    decay_factor: float = 1.0,
+    seen_event_ids: Optional[set[str]] = None,
+    isolate_context: bool = False,
 ) -> SonicDNAProfileV2:
     """
-    Apply a listener feedback event onto SonicDNAProfileV2.
+    Apply a listener feedback event onto SonicDNAProfileV2 with M7 hardening.
 
     Contract:
     - `skip` MUST NOT act as a dislike or shift preference means/confidence.
     - `replay` is recorded as an implicit signal without mutating explicit beliefs.
-    - Explicit signals (`like`, `dislike`, `save`, `more_like_this`,
-      `less_like_this`, `too_familiar`, `too_experimental`) update the
-      corresponding Beta posteriors, evidence counts, and optional context profile.
+    - `event_id` + `seen_event_ids` deduplicate repeated deliveries identically.
+    - `weight_multiplier` and exponential `decay_factor` in [0, 1] scale updates.
+    - `isolate_context=True` updates only the requested `context_tag` profile
+      without mutating global long-term dimensions.
+    - Long-term Beta posteriors (`dimensions`) stay separated from fast EMA
+      short-term preferences (`short_term_dimensions`).
+    - Salience gating prevents neutral/unrelated dimensions from drifting.
     """
     if signal_kind not in EXPLICIT_FEEDBACK_SIGNALS:
         raise ValueError(f"Unsupported signal_kind '{signal_kind}'. Expected one of {EXPLICIT_FEEDBACK_SIGNALS}")
@@ -856,14 +868,51 @@ def apply_explicit_feedback_signal(
     updated = profile.model_copy(deep=True)
     implicit = dict(updated.implicit_signals or {"skip": 0, "replay": 0})
 
+    # Deduplication guard
+    persisted_seen = list(updated.seen_event_ids or [])
+    norm_event_id = str(event_id).strip() if event_id is not None and str(event_id).strip() else None
+    if norm_event_id:
+        already_seen = (
+            (seen_event_ids is not None and norm_event_id in seen_event_ids)
+            or norm_event_id in persisted_seen
+        )
+        if already_seen:
+            return updated
+        if seen_event_ids is not None:
+            seen_event_ids.add(norm_event_id)
+        persisted_seen.append(norm_event_id)
+        if len(persisted_seen) > 500:
+            persisted_seen = persisted_seen[-500:]
+        updated.seen_event_ids = persisted_seen
+
     # Implicit signals remain strictly separated from explicit preference modeling
     if signal_kind in ("skip", "replay"):
         implicit[signal_kind] = implicit.get(signal_kind, 0) + 1
         updated.implicit_signals = implicit
         return updated
 
+    # Validate effective temporal/signal weighting
+    w_mult = max(0.0, float(weight_multiplier)) if math.isfinite(float(weight_multiplier)) else 1.0
+    decay = _clamp(float(decay_factor), 0.0, 1.0) if math.isfinite(float(decay_factor)) else 1.0
+    effective_scale = w_mult * decay
+
     feats = normalize_track_features_to_16d(track_features)
     notes: dict[str, list[str]] = {}
+    short_term = {
+        dim: _clamp(float((updated.short_term_dimensions or {}).get(dim, updated.dimensions[dim].value)), 0.0, 1.0)
+        for dim in DIMENSION_NAMES
+    }
+
+    if effective_scale <= 1e-6:
+        updated.short_term_dimensions = short_term
+        return updated
+
+    context_only = bool(isolate_context and context_tag)
+
+    def _update_short_term(dim: str, target_val: float, base_alpha: float) -> None:
+        ema_alpha = _clamp(base_alpha * effective_scale, 0.0, 0.55)
+        prev = short_term.get(dim, updated.dimensions[dim].value)
+        short_term[dim] = round(_clamp(prev + ema_alpha * (target_val - prev), 0.0, 1.0), 6)
 
     if signal_kind in ("too_familiar", "too_experimental"):
         if signal_kind == "too_familiar":
@@ -873,12 +922,15 @@ def apply_explicit_feedback_signal(
             fam_target, nov_target = 0.80, 0.18
             note = "Explicit feedback: track felt too experimental"
 
-        updated.dimensions["familiarity_preference"] = _update_dimension_beta(
-            updated.dimensions["familiarity_preference"], fam_target, weight=1.5
-        )
-        updated.dimensions["novelty_tolerance"] = _update_dimension_beta(
-            updated.dimensions["novelty_tolerance"], nov_target, weight=1.5
-        )
+        if not context_only:
+            updated.dimensions["familiarity_preference"] = _update_dimension_beta(
+                updated.dimensions["familiarity_preference"], fam_target, weight=1.5 * effective_scale
+            )
+            updated.dimensions["novelty_tolerance"] = _update_dimension_beta(
+                updated.dimensions["novelty_tolerance"], nov_target, weight=1.5 * effective_scale
+            )
+            _update_short_term("familiarity_preference", fam_target, 0.42)
+            _update_short_term("novelty_tolerance", nov_target, 0.42)
         notes["familiarity_preference"] = [note]
         notes["novelty_tolerance"] = [note]
     else:
@@ -894,15 +946,17 @@ def apply_explicit_feedback_signal(
         is_positive = signal_kind in positive_strengths
         strength = positive_strengths.get(signal_kind) or negative_strengths[signal_kind]
 
-        for dim in DIMENSION_NAMES:
-            feat_val = feats[dim]
-            salience = abs(feat_val - 0.5) * 2.0
-            if salience < 0.12:
-                continue
-            target = feat_val if is_positive else (1.0 - feat_val)
-            w = strength * salience
-            updated.dimensions[dim] = _update_dimension_beta(updated.dimensions[dim], target, weight=w)
-            notes[dim] = [f"Explicit '{signal_kind}' feedback"]
+        if not context_only:
+            for dim in DIMENSION_NAMES:
+                feat_val = feats[dim]
+                salience = abs(feat_val - 0.5) * 2.0
+                if salience < 0.12:
+                    continue
+                target = feat_val if is_positive else (1.0 - feat_val)
+                w = strength * salience * effective_scale
+                updated.dimensions[dim] = _update_dimension_beta(updated.dimensions[dim], target, weight=w)
+                _update_short_term(dim, target, base_alpha=0.38 * salience * (strength / 1.0))
+                notes[dim] = [f"Explicit '{signal_kind}' feedback"]
 
         if context_tag:
             ctx = updated.context_profiles.get(
@@ -912,9 +966,13 @@ def apply_explicit_feedback_signal(
             overrides = dict(ctx.dimension_overrides)
             for dim in ("energy", "emotional_valence", "tempo_preference", "vocal_vs_instrumental", "atmospheric_preference"):
                 feat_val = feats[dim]
+                salience = abs(feat_val - 0.5) * 2.0
+                if salience < 0.12:
+                    continue
                 target = feat_val if is_positive else (1.0 - feat_val)
                 prev = overrides.get(dim, updated.dimensions[dim].value)
-                step = 0.25 if signal_kind in ("save", "more_like_this", "less_like_this") else 0.18
+                base_step = 0.25 if signal_kind in ("save", "more_like_this", "less_like_this") else 0.18
+                step = _clamp(base_step * effective_scale, 0.0, 0.50)
                 overrides[dim] = round(_clamp(prev + step * (target - prev), 0.0, 1.0), 4)
             ctx.dimension_overrides = overrides
             ctx.evidence_count += 1
@@ -928,6 +986,8 @@ def apply_explicit_feedback_signal(
         observation_notes=notes,
         implicit_signals=implicit,
     )
+    rebuilt.short_term_dimensions = short_term
+    rebuilt.seen_event_ids = persisted_seen
     # Preserve existing explanations and enrich updated ones
     merged_explanations = dict(profile.explanations)
     for dim, note_list in notes.items():
