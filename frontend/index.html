@@ -110,6 +110,37 @@
     }
   }
 
+  @media (max-width: 480px) {
+    #sonic-16d-panel .dim-adjust-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    #sonic-16d-panel .dim-adjust-slider {
+      width: 100%;
+      min-height: 24px;
+    }
+    #sonic-16d-panel .dim-adjust-save {
+      width: 100%;
+      min-height: 36px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
+
+  /* Keyboard accessibility focus rings */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  input[type="range"]:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid rgba(139, 92, 246, 0.9);
+    outline-offset: 2px;
+  }
+
   /* Cinematic noise overlay */
   .grain::before {
     content: "";
@@ -599,7 +630,7 @@
 </aside>
 
 <!-- NOW PLAYING (bottom right, persistent) -->
-<div id="nowPlaying" class="fixed bottom-5 right-5 z-40 hidden md:flex items-center gap-3 rounded-full border border-white/12 bg-black/40 backdrop-blur-md pl-2 pr-4 py-2 group cursor-pointer hover:bg-black/55 transition">
+<div id="nowPlaying" role="button" tabindex="0" aria-label="Ambient audio player" class="fixed bottom-5 right-5 z-40 hidden md:flex items-center gap-3 rounded-full border border-white/12 bg-black/40 backdrop-blur-md pl-2 pr-4 py-2 group cursor-pointer hover:bg-black/55 transition">
   <span class="relative w-9 h-9 rounded-full overflow-hidden flex items-center justify-center" style="background:conic-gradient(from 0deg,#6366F1,#8B5CF6,#EC4899,#6366F1); animation: orbit 12s linear infinite;">
     <span class="absolute inset-1 rounded-full bg-ink flex items-center justify-center">
       <span id="np-pulse" class="w-2 h-2 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
@@ -7632,7 +7663,7 @@ in the songs."></h2>
 
           <p class="text-[11px] text-white/55 leading-snug border-t border-white/8 pt-2">${esc(whyText)}</p>
 
-          <div class="pt-1 flex items-center gap-2">
+          <div class="dim-adjust-row pt-1 flex items-center gap-2">
             <input type="range" min="0" max="100" value="${valPct}" class="dim-adjust-slider flex-1 accent-violet-400 cursor-pointer h-1" data-dim="${esc(dimKey)}" aria-label="Adjust ${esc(meta.label)}" />
             <button type="button" class="dim-adjust-save mono text-[9px] tracking-[0.15em] px-2.5 py-1 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.12] text-white/80 transition shrink-0" data-dim="${esc(dimKey)}">Adjust</button>
           </div>
@@ -8455,7 +8486,7 @@ in the songs."></h2>
       return `
         <li class="flex items-center gap-3 text-sm">
           <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-          ${safePreview ? `<button type="button" data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition">▶</button>` : ''}
+          ${safePreview ? `<button type="button" data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition" aria-label="Play track preview">▶</button>` : ''}
           <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
           <span class="mono text-[10px] text-white/40 tabular-nums">${esc(t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''))}</span>
         </li>`;

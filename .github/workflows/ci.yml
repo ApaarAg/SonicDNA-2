@@ -86,6 +86,61 @@ jobs:
           print('All frontend inline scripts passed node --check.')
           "
 
+  postgres16-schema-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sonicdna
+          POSTGRES_PASSWORD: sonicdna_ci_password
+          POSTGRES_DB: sonicdna
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sonicdna -d sonicdna"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg2://sonicdna:sonicdna_ci_password@127.0.0.1:5432/sonicdna
+      SONICDNA_REQUIRE_POSTGRES: "1"
+      SONICDNA_ENV: production
+      DISABLE_EMAIL_SCHEDULER: "1"
+      SESSION_TOKEN_SECRET: ci-only-postgres-schema-check-secret-min-32-chars
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Verify PostgreSQL 16 schema migration and core tables
+        working-directory: backend
+        run: |
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          import sqlalchemy as sa
+          import app_database
+
+          app_database.migrate_database()
+          inspector = sa.inspect(app_database.engine)
+          tables = sorted(inspector.get_table_names())
+          print(f'PostgreSQL 16 schema verified with {len(tables)} table(s): {tables}')
+          assert len(tables) > 0, 'Expected core tables to be created on PostgreSQL 16'
+          "
+
   docker-build:
     runs-on: ubuntu-latest
     steps:
