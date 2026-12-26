@@ -121,6 +121,14 @@ class AudioClip(BaseModel):
     relevant_dimensions: list[str] = Field(default_factory=list)
     provenance: Optional[Any] = None
     usage_rights: Optional[Any] = None
+    license_id: Optional[str] = None
+    license_url: Optional[str] = None
+    attribution: Optional[str] = None
+    source_id: Optional[str] = None
+    source_url: Optional[str] = None
+    experiment_tier: Optional[str] = None
+    availability_state: Optional[str] = None
+    human_perceptual_validation_status: Optional[str] = None
     integrated_dbfs: Optional[float] = None
     duration_sec: Optional[float] = None
     tempo_bpm: Optional[float] = None
@@ -171,6 +179,7 @@ class StoppingEvaluation(BaseModel):
 
 class AssessmentState(BaseModel):
     session_id: str = "session_default"
+    audio_source: str = "synthetic_controlled"
     dimensions: dict[str, DimensionEstimate] = Field(default_factory=create_empty_dimensions)
     comparisons_completed: int = 0
     skipped_count: int = 0
@@ -196,10 +205,14 @@ class AssessmentState(BaseModel):
 def create_assessment_state(
     session_id: str = "session_default",
     config: Optional[AssessmentConfig] = None,
+    audio_source: str = "synthetic_controlled",
 ) -> AssessmentState:
     """Create a fresh adaptive assessment state with symmetric Beta(1.5, 1.5) priors."""
+    if audio_source not in ("real_music", "synthetic_controlled"):
+        raise ValueError(f"Unsupported audio_source '{audio_source}'. Expected 'real_music' or 'synthetic_controlled'.")
     return AssessmentState(
         session_id=session_id,
+        audio_source=audio_source,
         dimensions=create_empty_dimensions(),
         config=config or AssessmentConfig(),
     )
@@ -444,29 +457,63 @@ def _normalize_catalog_entry(clip_id: str, raw: Union[AudioClip, Mapping[str, An
         return out
     raw_dict = dict(raw)
     cid = str(raw_dict.get("asset_id") or raw_dict.get("clip_id") or clip_id)
-    raw_feats = dict(raw_dict.get("features") or {})
-    if "tags" not in raw_feats and "tags" in raw_dict:
-        raw_feats["tags"] = raw_dict.get("tags")
+    raw_feats = dict(raw_dict.get("features") or raw_dict.get("dimensions") or {})
+    tags = [str(t) for t in (raw_dict.get("tags") or raw_dict.get("mood_tags") or [])]
+    if "tags" not in raw_feats and tags:
+        raw_feats["tags"] = tags
     if "tempo" not in raw_feats and raw_dict.get("tempo_bpm") is not None:
         raw_feats["tempo"] = raw_dict.get("tempo_bpm")
     feats_16d = normalize_track_features_to_16d(raw_feats)
+
+    raw_genre = str(raw_dict.get("genre") or "").strip()
+    raw_subgenre = str(raw_dict.get("subgenre") or "").strip()
+    genre_hint = str(
+        raw_dict.get("genre_hint")
+        or (f"{raw_genre} / {raw_subgenre}".strip(" /") if (raw_genre or raw_subgenre) else "")
+    )
+    artist_name = str(raw_dict.get("artist_name") or "").strip()
+    album_name = str(raw_dict.get("album") or "").strip()
+    description = str(
+        raw_dict.get("description")
+        or (f"{artist_name} — {album_name}".strip(" —") if (artist_name or album_name) else "")
+    )
+    rel_dims = [
+        str(d)
+        for d in (
+            raw_dict.get("relevant_dimensions")
+            or ([raw_dict["intended_dimension"]] if raw_dict.get("intended_dimension") else [])
+        )
+    ]
+    raw_dbfs = (
+        raw_dict.get("integrated_dbfs")
+        if raw_dict.get("integrated_dbfs") is not None
+        else raw_dict.get("rms_dbfs")
+    )
     return AudioClip(
         clip_id=cid,
         asset_id=str(raw_dict.get("asset_id") or cid),
         title=str(raw_dict.get("title") or cid),
-        description=str(raw_dict.get("description") or ""),
-        genre_hint=str(raw_dict.get("genre_hint") or ""),
-        tags=[str(t) for t in (raw_dict.get("tags") or [])],
+        description=description,
+        genre_hint=genre_hint,
+        tags=tags,
         region=str(raw_dict.get("region") or "global"),
         language=str(raw_dict.get("language") or "english"),
         audio_url=raw_dict.get("audio_url"),
         file_path=raw_dict.get("file_path"),
         contrast_group=raw_dict.get("contrast_group"),
         contrast_pair_id=raw_dict.get("contrast_pair_id"),
-        relevant_dimensions=[str(d) for d in (raw_dict.get("relevant_dimensions") or [])],
-        provenance=raw_dict.get("provenance"),
-        usage_rights=raw_dict.get("usage_rights"),
-        integrated_dbfs=float(raw_dict["integrated_dbfs"]) if raw_dict.get("integrated_dbfs") is not None else None,
+        relevant_dimensions=rel_dims,
+        provenance=raw_dict.get("provenance") or raw_dict.get("feature_provenance") or raw_dict.get("source_id"),
+        usage_rights=raw_dict.get("usage_rights") or raw_dict.get("license_id"),
+        license_id=raw_dict.get("license_id"),
+        license_url=raw_dict.get("license_url"),
+        attribution=raw_dict.get("attribution"),
+        source_id=raw_dict.get("source_id"),
+        source_url=raw_dict.get("source_url"),
+        experiment_tier=raw_dict.get("experiment_tier"),
+        availability_state=raw_dict.get("availability_state"),
+        human_perceptual_validation_status=raw_dict.get("human_perceptual_validation_status"),
+        integrated_dbfs=float(raw_dbfs) if raw_dbfs is not None else None,
         duration_sec=float(raw_dict["duration_sec"]) if raw_dict.get("duration_sec") is not None else None,
         tempo_bpm=float(raw_dict["tempo_bpm"]) if raw_dict.get("tempo_bpm") is not None else None,
         features=feats_16d,
@@ -491,35 +538,70 @@ def _unwrap_catalog_container(data: Any) -> list[AudioClip]:
 
 def load_assessment_catalog(
     catalog: Optional[Union[Sequence[Union[AudioClip, Mapping[str, Any]]], Mapping[str, Any]]] = None,
+    audio_source: str = "synthetic_controlled",
+    allow_synthetic_fallback: bool = False,
 ) -> list[AudioClip]:
     """
     Resolve assessment catalog from:
     1) explicit `catalog` argument if provided (supports list, id-map, or {"clips": [...]} envelope),
-    2) `backend/data/assessment_catalog.json` if present on disk,
-    3) built-in deterministic 24-clip fallback catalog.
+    2) if `audio_source == "real_music"`: `backend/data/real_assessment_catalog.json` (or explicit fallback
+       honestly tagged as `synthetic_controlled_fallback`; raises ValueError if missing and fallback disabled),
+    3) if `audio_source == "synthetic_controlled"`: `backend/data/assessment_catalog.json` if present on disk,
+       otherwise built-in deterministic 24-clip fallback catalog.
     """
     if catalog is not None:
         return _unwrap_catalog_container(catalog)
 
-    catalog_path = Path(__file__).resolve().parent / "data" / "assessment_catalog.json"
+    if audio_source not in ("real_music", "synthetic_controlled"):
+        raise ValueError(f"Unsupported audio_source '{audio_source}'. Expected 'real_music' or 'synthetic_controlled'.")
+
+    data_dir = Path(__file__).resolve().parent / "data"
+    if audio_source == "real_music":
+        real_path = data_dir / "real_assessment_catalog.json"
+        if real_path.exists():
+            with open(real_path, encoding="utf-8") as fh:
+                disk_data = json.load(fh)
+            clips = _unwrap_catalog_container(disk_data)
+            default_tier = str(disk_data.get("experiment_tier") or "real_recording_comparison") if isinstance(disk_data, Mapping) else "real_recording_comparison"
+            for clip in clips:
+                if not clip.experiment_tier:
+                    clip.experiment_tier = default_tier
+            return clips
+        if not allow_synthetic_fallback:
+            raise ValueError("Real assessment catalog (real_assessment_catalog.json) not found.")
+        fallback_clips = load_assessment_catalog(catalog=None, audio_source="synthetic_controlled")
+        for clip in fallback_clips:
+            clip.experiment_tier = "synthetic_controlled_fallback"
+        return fallback_clips
+
+    catalog_path = data_dir / "assessment_catalog.json"
     if catalog_path.exists():
         with open(catalog_path, encoding="utf-8") as fh:
             disk_data = json.load(fh)
-        return _unwrap_catalog_container(disk_data)
+        clips = _unwrap_catalog_container(disk_data)
+        for clip in clips:
+            if not clip.experiment_tier:
+                clip.experiment_tier = "synthetic_controlled"
+        return clips
 
-    return [clip.model_copy(deep=True) for clip in DEFAULT_ASSESSMENT_CATALOG]
+    out = [clip.model_copy(deep=True) for clip in DEFAULT_ASSESSMENT_CATALOG]
+    for clip in out:
+        if not clip.experiment_tier:
+            clip.experiment_tier = "synthetic_controlled"
+    return out
 
 
 def _resolve_clip(
     clip_or_id: Union[AudioClip, Mapping[str, Any], str],
     catalog: Optional[Union[Sequence[Union[AudioClip, Mapping[str, Any]]], Mapping[str, Any]]] = None,
+    audio_source: str = "synthetic_controlled",
 ) -> AudioClip:
     if isinstance(clip_or_id, AudioClip):
         return clip_or_id
     if isinstance(clip_or_id, Mapping):
         cid = str(clip_or_id.get("asset_id") or clip_or_id.get("clip_id") or "clip")
         return _normalize_catalog_entry(cid, clip_or_id)
-    clips = load_assessment_catalog(catalog)
+    clips = load_assessment_catalog(catalog, audio_source=audio_source)
     for clip in clips:
         if clip.clip_id == str(clip_or_id) or clip.asset_id == str(clip_or_id):
             return clip
@@ -625,8 +707,8 @@ def process_comparison_response(
     if response not in COMPARISON_RESPONSES:
         raise ValueError(f"Invalid comparison response '{response}'. Expected one of {COMPARISON_RESPONSES}")
 
-    resolved_a = _resolve_clip(clip_a, catalog)
-    resolved_b = _resolve_clip(clip_b, catalog)
+    resolved_a = _resolve_clip(clip_a, catalog, audio_source=state.audio_source)
+    resolved_b = _resolve_clip(clip_b, catalog, audio_source=state.audio_source)
     p_a_gt_b = predict_pair_preference(
         state.dimensions, resolved_a, resolved_b, scale=state.config.bradley_terry_scale
     )
@@ -858,7 +940,7 @@ def select_next_pair(
     Select the most informative next (clip_a, clip_b) pair from catalog.
     Returns PairSelection(clip_a, clip_b, selection_reason, target_dimensions).
     """
-    clips = load_assessment_catalog(catalog)
+    clips = load_assessment_catalog(catalog, audio_source=state.audio_source)
     if len(clips) < 2:
         raise ValueError("Assessment catalog must contain at least 2 clips")
 
@@ -1385,8 +1467,8 @@ def detect_contradictions(
                 cid = entry["clip_a_id"] if resp == "prefer_a" else entry["clip_b_id"]
                 other_cid = entry["clip_b_id"] if resp == "prefer_a" else entry["clip_a_id"]
                 try:
-                    f_win = _resolve_clip(cid, catalog=catalog).features
-                    f_lose = _resolve_clip(other_cid, catalog=catalog).features
+                    f_win = _resolve_clip(cid, catalog=catalog, audio_source=state.audio_source).features
+                    f_lose = _resolve_clip(other_cid, catalog=catalog, audio_source=state.audio_source).features
                 except Exception:
                     continue
             diff = abs(float(f_win.get(dim, 0.5)) - float(f_lose.get(dim, 0.5)))

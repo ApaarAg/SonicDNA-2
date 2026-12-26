@@ -188,6 +188,7 @@ def test_m6_independent_catalog_provenance_and_zero_spotify_leakage():
 
     allowed_provenances = {
         INDEPENDENT_PROVENANCE_TAG,
+        "internet_archive_verified_cc",
         "sonicdna_original_catalog_v2",
         "playlist_generator_regional_pool",
         "archetype_offline_pool",
