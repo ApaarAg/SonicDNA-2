@@ -1,0 +1,946 @@
+{
+  "benchmark_version": "m8_v1",
+  "timestamp_utc": "2026-12-26T16:29:58.686287+00:00",
+  "k": 10,
+  "seeds": [
+    42,
+    101,
+    202,
+    303,
+    404
+  ],
+  "seed_count": 5,
+  "profile_count_per_seed": 20,
+  "total_profile_evaluations_per_strategy": 100,
+  "methodology_notes": {
+    "observation_noise": "Gaussian N(0, sigma) per dimension; sigma in [0.10, 0.22] by profile type.",
+    "holdout_relevance": "Independent non-linear listener utility: LogNormal dimension salience weights, Gaussian RBF affinity, pairwise sonic interactions, perturbed context targets (decoupled from _CANONICAL_CONTEXT_PRIORS), and N(0, 0.045) taste noise.",
+    "confidence_interval": "95% CI = 1.96 * sample_std / sqrt(n_seeds), n_seeds = 5.",
+    "commercial_claims": "Controlled synthetic-listener benchmark on the 260-track local catalog. Zero superiority claim is made over Spotify or any commercial service."
+  },
+  "catalog_stats": {
+    "catalog_version": "2.0.0",
+    "total_tracks": 260,
+    "unique_artists": 260,
+    "unique_languages": 33,
+    "regions": {
+      "brazil": 20,
+      "classic_jazz_blues": 20,
+      "electronic_underground": 20,
+      "france": 20,
+      "global_english": 20,
+      "japan": 20,
+      "korea": 20,
+      "latin_america": 20,
+      "middle_east": 20,
+      "nordic": 20,
+      "south_asia": 20,
+      "uk": 20,
+      "west_africa": 20
+    },
+    "versions": {
+      "1.0.0": 104,
+      "2.0.0": 156
+    },
+    "availability": {
+      "playable": 260
+    },
+    "provenance": {
+      "sonicdna_independent_catalog_v1": 104,
+      "sonicdna_original_catalog_v2": 156
+    },
+    "genres": {
+      "acid house": 2,
+      "acoustic": 15,
+      "acoustic blues": 2,
+      "afro-house": 2,
+      "afro-jazz": 1,
+      "afrobeats": 2,
+      "afropop": 2,
+      "alte": 2,
+      "alternative rock": 1,
+      "ambient": 17,
+      "anatolian funk": 2,
+      "arabic pop": 2,
+      "baile funk": 2,
+      "bebop": 2,
+      "bhangra fusion": 2,
+      "blues": 2,
+      "bolero": 2,
+      "bollywood": 2,
+      "bossa nova": 2,
+      "breakbeat": 3,
+      "chanson": 2,
+      "chicago blues": 2,
+      "choro": 2,
+      "city pop": 3,
+      "classical": 10,
+      "cool jazz": 1,
+      "cumbia fusion": 1,
+      "deep house": 5,
+      "desert blues": 2,
+      "desert house": 2,
+      "downtempo": 1,
+      "dream pop": 4,
+      "drum and bass": 2,
+      "dub reggae": 2,
+      "dub techno": 2,
+      "electro": 3,
+      "electro-chaabi": 2,
+      "electronic": 8,
+      "electropop": 2,
+      "folk": 11,
+      "french house": 2,
+      "hard bop": 1,
+      "highlife": 2,
+      "hip-hop": 11,
+      "idm": 2,
+      "indie": 16,
+      "indie folk": 3,
+      "indie rock": 2,
+      "jazz": 6,
+      "jazz fusion": 4,
+      "k-pop": 2,
+      "latin pop": 2,
+      "mbalax": 2,
+      "melodic house": 1,
+      "modal jazz": 2,
+      "mpb": 2,
+      "neo-classical": 7,
+      "nu-disco": 4,
+      "pop": 4,
+      "post-rock": 4,
+      "punjabi pop": 2,
+      "qawwali": 2,
+      "r&b": 4,
+      "reggae": 3,
+      "rock": 1,
+      "salsa": 2,
+      "samba": 2,
+      "shoegaze": 2,
+      "soul jazz": 1,
+      "swing": 2,
+      "synthpop": 7,
+      "synthwave": 2,
+      "tamil indie": 2,
+      "techno": 5,
+      "trip-hop": 2,
+      "uk garage": 3,
+      "urban latin": 2,
+      "vocal blues": 1,
+      "vocal jazz": 2
+    },
+    "duplicates_count": 0
+  },
+  "audit_findings": {
+    "ild_a_explanation": {
+      "observed_m6_v1": 1.0,
+      "observed_m7_v2": 1.0,
+      "catalog_total_tracks": 260,
+      "catalog_unique_artists": 260,
+      "tracks_per_artist_ratio": 1.0,
+      "artist_cap_enforced": "max_per_artist=1 in rerank_for_diversity() for both m6_v1 and m7_v2",
+      "slate_limit": 16,
+      "forced_hhi": 0.0625,
+      "forced_max_share": 0.0625,
+      "verdict": "ILD_A=1.000 and Artist Gini=0.000 are mechanically forced by the hard max_per_artist=1 constraint combined with a 1-track-per-artist catalog (260 tracks / 260 unique artists). They do not distinguish ranking diversity between m6_v1 and m7_v2."
+    },
+    "ild_g_explanation": {
+      "observed_m6_v1": 0.353,
+      "observed_m7_v2": 0.353,
+      "raw_catalog_genres": 79,
+      "canonical_collapsed_genres": 15,
+      "genre_collapse_ratio": 0.1899,
+      "metric_formula": "len(set(collapsed_genres)) / len(tracks) over full limit=16 slate (not K=10)",
+      "implied_unique_genres_per_16_tracks": 5.65,
+      "verdict": "ILD_G stayed 0.353 because: (1) _resolve_track_genre() collapses 79 distinct catalog subgenres into only 15 canonical buckets; (2) evaluation.py evaluates unique_genres_ratio on all 16 returned tracks rather than K=10; and (3) m7_v2's reranker caps `subgenre <= 2`, not collapsed canonical `genre`, producing ~5.65 unique canonical genres per 16-track slate for both strategies."
+    },
+    "leakage_and_circularity": {
+      "m7_low_noise_profiles_mae_lt_0_02": 16,
+      "total_profiles": 20,
+      "m7_global_mae_obs_vs_true": 0.0192,
+      "context_priors_exact_match_eval_targets": true,
+      "shared_context_keys": [
+        "commute_social",
+        "exercise_high_energy",
+        "focus_study",
+        "late_night_unwind"
+      ],
+      "m7_per_profile_obs_mae": [
+        {
+          "profile": "cold_start",
+          "mae_obs_vs_true": 0.0075
+        },
+        {
+          "profile": "contradictory",
+          "mae_obs_vs_true": 0.1063
+        },
+        {
+          "profile": "narrow",
+          "mae_obs_vs_true": 0.0062
+        },
+        {
+          "profile": "broad",
+          "mae_obs_vs_true": 0.0044
+        },
+        {
+          "profile": "cultural_exploration",
+          "mae_obs_vs_true": 0.0075
+        },
+        {
+          "profile": "changing_moods",
+          "mae_obs_vs_true": 0.0825
+        },
+        {
+          "profile": "sparse_feedback",
+          "mae_obs_vs_true": 0.0519
+        },
+        {
+          "profile": "instrumental",
+          "mae_obs_vs_true": 0.0081
+        },
+        {
+          "profile": "multilingual",
+          "mae_obs_vs_true": 0.0269
+        },
+        {
+          "profile": "experimental",
+          "mae_obs_vs_true": 0.0106
+        },
+        {
+          "profile": "workout",
+          "mae_obs_vs_true": 0.0175
+        },
+        {
+          "profile": "focus",
+          "mae_obs_vs_true": 0.0069
+        },
+        {
+          "profile": "late_night",
+          "mae_obs_vs_true": 0.0062
+        },
+        {
+          "profile": "acoustic_folk",
+          "mae_obs_vs_true": 0.0063
+        },
+        {
+          "profile": "basshead_electronic",
+          "mae_obs_vs_true": 0.0062
+        },
+        {
+          "profile": "vocal_lyricist",
+          "mae_obs_vs_true": 0.005
+        },
+        {
+          "profile": "nostalgic_comfort",
+          "mae_obs_vs_true": 0.0062
+        },
+        {
+          "profile": "ambient_minimal",
+          "mae_obs_vs_true": 0.0063
+        },
+        {
+          "profile": "fast_polyrhythmic",
+          "mae_obs_vs_true": 0.0062
+        },
+        {
+          "profile": "regional_fusion",
+          "mae_obs_vs_true": 0.0063
+        }
+      ],
+      "verdict": "16/20 M7 profiles have observed_16d within MAE < 0.02 of true_16d (near-noiseless leakage). In addition, _CANONICAL_CONTEXT_PRIORS in recommendations.py is identical to _EVAL_CONTEXT_TARGETS in evaluation.py, meaning m7_v2 directly optimizes the exact target dictionary used to score Context Relevance. Ground-truth relevance in M7 also shares unweighted 16D distance and identical mode bonuses with the ranker, and lacks stochastic taste noise or multi-seed CIs."
+    },
+    "catalog_mismatch_note": "RecommendationService merges INDEPENDENT_CATALOG (260 tracks) with PlaylistGenerator regional pools and LocalLLM offline archetype candidates, whereas M7 ground-truth relevance only grades the 260 INDEPENDENT_CATALOG tracks. Non-catalog tracks are implicitly graded as 0 relevance.",
+    "confidence_initialization_note": "In recommendations.py _load_user_profile_context(), snapshots without alpha/beta are initialized with alpha=max(0.4, val*8.0), beta=max(0.4, (1-val)*8.0) and evidence_count=1 uniformly across all profiles, limiting confidence differentiation."
+  },
+  "strategies": {
+    "baseline_popularity": {
+      "metrics": {
+        "precision_at_k": {
+          "mean": 0.097,
+          "std": 0.0115,
+          "ci95": 0.0101,
+          "n": 5
+        },
+        "recall_at_k": {
+          "mean": 0.0388,
+          "std": 0.0046,
+          "ci95": 0.004,
+          "n": 5
+        },
+        "ndcg_at_k": {
+          "mean": 0.0513,
+          "std": 0.0044,
+          "ci95": 0.0039,
+          "n": 5
+        },
+        "ild_unique_artists": {
+          "mean": 0.9188,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_unique_genres": {
+          "mean": 0.1908,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_unique_genres_at_k": {
+          "mean": 0.245,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_16d_at_k": {
+          "mean": 0.1547,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "catalog_coverage": {
+          "mean": 0.3192,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "novelty": {
+          "mean": 0.1685,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "duplicate_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "negative_preference_violation_rate": {
+          "mean": 0.0031,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "artist_gini": {
+          "mean": 0.0689,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "context_relevance": {
+          "mean": 0.8271,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        }
+      },
+      "calibration": {
+        "brier_score": 0.8607,
+        "ece_10bin": 0.8776,
+        "pearson_r": -0.2371,
+        "mean_pred": 0.9746,
+        "base_rate": 0.097
+      },
+      "non_catalog_track_fraction": 0.475,
+      "per_seed": [
+        {
+          "seed": 42,
+          "precision_at_k": 0.095,
+          "recall_at_k": 0.038,
+          "ndcg_at_k": 0.0468,
+          "ild_unique_artists": 0.9188,
+          "ild_unique_genres": 0.1908,
+          "ild_unique_genres_at_k": 0.245,
+          "ild_16d_at_k": 0.1547,
+          "catalog_coverage": 0.3192,
+          "novelty": 0.1685,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0031,
+          "artist_gini": 0.0689,
+          "context_relevance": 0.8271
+        },
+        {
+          "seed": 101,
+          "precision_at_k": 0.085,
+          "recall_at_k": 0.034,
+          "ndcg_at_k": 0.0558,
+          "ild_unique_artists": 0.9188,
+          "ild_unique_genres": 0.1908,
+          "ild_unique_genres_at_k": 0.245,
+          "ild_16d_at_k": 0.1547,
+          "catalog_coverage": 0.3192,
+          "novelty": 0.1685,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0031,
+          "artist_gini": 0.0689,
+          "context_relevance": 0.8271
+        },
+        {
+          "seed": 202,
+          "precision_at_k": 0.115,
+          "recall_at_k": 0.046,
+          "ndcg_at_k": 0.0482,
+          "ild_unique_artists": 0.9188,
+          "ild_unique_genres": 0.1908,
+          "ild_unique_genres_at_k": 0.245,
+          "ild_16d_at_k": 0.1547,
+          "catalog_coverage": 0.3192,
+          "novelty": 0.1685,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0031,
+          "artist_gini": 0.0689,
+          "context_relevance": 0.8271
+        },
+        {
+          "seed": 303,
+          "precision_at_k": 0.09,
+          "recall_at_k": 0.036,
+          "ndcg_at_k": 0.0562,
+          "ild_unique_artists": 0.9188,
+          "ild_unique_genres": 0.1908,
+          "ild_unique_genres_at_k": 0.245,
+          "ild_16d_at_k": 0.1547,
+          "catalog_coverage": 0.3192,
+          "novelty": 0.1685,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0031,
+          "artist_gini": 0.0689,
+          "context_relevance": 0.8271
+        },
+        {
+          "seed": 404,
+          "precision_at_k": 0.1,
+          "recall_at_k": 0.04,
+          "ndcg_at_k": 0.0495,
+          "ild_unique_artists": 0.9188,
+          "ild_unique_genres": 0.1908,
+          "ild_unique_genres_at_k": 0.245,
+          "ild_16d_at_k": 0.1547,
+          "catalog_coverage": 0.3192,
+          "novelty": 0.1685,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0031,
+          "artist_gini": 0.0689,
+          "context_relevance": 0.8271
+        }
+      ]
+    },
+    "m6_v1": {
+      "metrics": {
+        "precision_at_k": {
+          "mean": 0.364,
+          "std": 0.016,
+          "ci95": 0.014,
+          "n": 5
+        },
+        "recall_at_k": {
+          "mean": 0.1456,
+          "std": 0.0064,
+          "ci95": 0.0056,
+          "n": 5
+        },
+        "ndcg_at_k": {
+          "mean": 0.2291,
+          "std": 0.008,
+          "ci95": 0.007,
+          "n": 5
+        },
+        "ild_unique_artists": {
+          "mean": 1.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_unique_genres": {
+          "mean": 0.3501,
+          "std": 0.0085,
+          "ci95": 0.0075,
+          "n": 5
+        },
+        "ild_unique_genres_at_k": {
+          "mean": 0.381,
+          "std": 0.0065,
+          "ci95": 0.0057,
+          "n": 5
+        },
+        "ild_16d_at_k": {
+          "mean": 0.1682,
+          "std": 0.0026,
+          "ci95": 0.0023,
+          "n": 5
+        },
+        "catalog_coverage": {
+          "mean": 0.6008,
+          "std": 0.0117,
+          "ci95": 0.0102,
+          "n": 5
+        },
+        "novelty": {
+          "mean": 0.4179,
+          "std": 0.0035,
+          "ci95": 0.0031,
+          "n": 5
+        },
+        "duplicate_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "negative_preference_violation_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "artist_gini": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "context_relevance": {
+          "mean": 0.8759,
+          "std": 0.001,
+          "ci95": 0.0009,
+          "n": 5
+        }
+      },
+      "calibration": {
+        "brier_score": 0.558,
+        "ece_10bin": 0.5794,
+        "pearson_r": 0.2299,
+        "mean_pred": 0.9434,
+        "base_rate": 0.364
+      },
+      "non_catalog_track_fraction": 0.0994,
+      "per_seed": [
+        {
+          "seed": 42,
+          "precision_at_k": 0.36,
+          "recall_at_k": 0.144,
+          "ndcg_at_k": 0.2344,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3625,
+          "ild_unique_genres_at_k": 0.39,
+          "ild_16d_at_k": 0.1691,
+          "catalog_coverage": 0.6,
+          "novelty": 0.4176,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8754
+        },
+        {
+          "seed": 101,
+          "precision_at_k": 0.355,
+          "recall_at_k": 0.142,
+          "ndcg_at_k": 0.2208,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3407,
+          "ild_unique_genres_at_k": 0.375,
+          "ild_16d_at_k": 0.1661,
+          "catalog_coverage": 0.5846,
+          "novelty": 0.4133,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8746
+        },
+        {
+          "seed": 202,
+          "precision_at_k": 0.345,
+          "recall_at_k": 0.138,
+          "ndcg_at_k": 0.2327,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3438,
+          "ild_unique_genres_at_k": 0.375,
+          "ild_16d_at_k": 0.1648,
+          "catalog_coverage": 0.6077,
+          "novelty": 0.4214,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8771
+        },
+        {
+          "seed": 303,
+          "precision_at_k": 0.375,
+          "recall_at_k": 0.15,
+          "ndcg_at_k": 0.2373,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3501,
+          "ild_unique_genres_at_k": 0.385,
+          "ild_16d_at_k": 0.1705,
+          "catalog_coverage": 0.6154,
+          "novelty": 0.4213,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8757
+        },
+        {
+          "seed": 404,
+          "precision_at_k": 0.385,
+          "recall_at_k": 0.154,
+          "ndcg_at_k": 0.2202,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3532,
+          "ild_unique_genres_at_k": 0.38,
+          "ild_16d_at_k": 0.1707,
+          "catalog_coverage": 0.5962,
+          "novelty": 0.416,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8769
+        }
+      ]
+    },
+    "m7_v2": {
+      "metrics": {
+        "precision_at_k": {
+          "mean": 0.39,
+          "std": 0.0281,
+          "ci95": 0.0246,
+          "n": 5
+        },
+        "recall_at_k": {
+          "mean": 0.156,
+          "std": 0.0112,
+          "ci95": 0.0098,
+          "n": 5
+        },
+        "ndcg_at_k": {
+          "mean": 0.2494,
+          "std": 0.0309,
+          "ci95": 0.0271,
+          "n": 5
+        },
+        "ild_unique_artists": {
+          "mean": 1.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_unique_genres": {
+          "mean": 0.3524,
+          "std": 0.0092,
+          "ci95": 0.0081,
+          "n": 5
+        },
+        "ild_unique_genres_at_k": {
+          "mean": 0.392,
+          "std": 0.0091,
+          "ci95": 0.008,
+          "n": 5
+        },
+        "ild_16d_at_k": {
+          "mean": 0.1695,
+          "std": 0.0029,
+          "ci95": 0.0025,
+          "n": 5
+        },
+        "catalog_coverage": {
+          "mean": 0.5731,
+          "std": 0.0098,
+          "ci95": 0.0086,
+          "n": 5
+        },
+        "novelty": {
+          "mean": 0.4115,
+          "std": 0.0035,
+          "ci95": 0.0031,
+          "n": 5
+        },
+        "duplicate_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "negative_preference_violation_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "artist_gini": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "context_relevance": {
+          "mean": 0.8932,
+          "std": 0.0017,
+          "ci95": 0.0015,
+          "n": 5
+        }
+      },
+      "calibration": {
+        "brier_score": 0.5313,
+        "ece_10bin": 0.5513,
+        "pearson_r": 0.2435,
+        "mean_pred": 0.9413,
+        "base_rate": 0.39
+      },
+      "non_catalog_track_fraction": 0.0519,
+      "per_seed": [
+        {
+          "seed": 42,
+          "precision_at_k": 0.375,
+          "recall_at_k": 0.15,
+          "ndcg_at_k": 0.2058,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3624,
+          "ild_unique_genres_at_k": 0.405,
+          "ild_16d_at_k": 0.1738,
+          "catalog_coverage": 0.5692,
+          "novelty": 0.4106,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8909
+        },
+        {
+          "seed": 101,
+          "precision_at_k": 0.37,
+          "recall_at_k": 0.148,
+          "ndcg_at_k": 0.2364,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3437,
+          "ild_unique_genres_at_k": 0.39,
+          "ild_16d_at_k": 0.168,
+          "catalog_coverage": 0.5769,
+          "novelty": 0.4089,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8951
+        },
+        {
+          "seed": 202,
+          "precision_at_k": 0.37,
+          "recall_at_k": 0.148,
+          "ndcg_at_k": 0.2697,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3468,
+          "ild_unique_genres_at_k": 0.39,
+          "ild_16d_at_k": 0.17,
+          "catalog_coverage": 0.5577,
+          "novelty": 0.4158,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8947
+        },
+        {
+          "seed": 303,
+          "precision_at_k": 0.4,
+          "recall_at_k": 0.16,
+          "ndcg_at_k": 0.2492,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3624,
+          "ild_unique_genres_at_k": 0.395,
+          "ild_16d_at_k": 0.1696,
+          "catalog_coverage": 0.5808,
+          "novelty": 0.4146,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8931
+        },
+        {
+          "seed": 404,
+          "precision_at_k": 0.435,
+          "recall_at_k": 0.174,
+          "ndcg_at_k": 0.2861,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3468,
+          "ild_unique_genres_at_k": 0.38,
+          "ild_16d_at_k": 0.166,
+          "catalog_coverage": 0.5808,
+          "novelty": 0.4077,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.8924
+        }
+      ]
+    },
+    "m8_v3_candidate": {
+      "metrics": {
+        "precision_at_k": {
+          "mean": 0.433,
+          "std": 0.0239,
+          "ci95": 0.0209,
+          "n": 5
+        },
+        "recall_at_k": {
+          "mean": 0.1732,
+          "std": 0.0095,
+          "ci95": 0.0084,
+          "n": 5
+        },
+        "ndcg_at_k": {
+          "mean": 0.2705,
+          "std": 0.0132,
+          "ci95": 0.0116,
+          "n": 5
+        },
+        "ild_unique_artists": {
+          "mean": 1.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "ild_unique_genres": {
+          "mean": 0.385,
+          "std": 0.0138,
+          "ci95": 0.0121,
+          "n": 5
+        },
+        "ild_unique_genres_at_k": {
+          "mean": 0.506,
+          "std": 0.0143,
+          "ci95": 0.0126,
+          "n": 5
+        },
+        "ild_16d_at_k": {
+          "mean": 0.1604,
+          "std": 0.002,
+          "ci95": 0.0017,
+          "n": 5
+        },
+        "catalog_coverage": {
+          "mean": 0.6277,
+          "std": 0.0171,
+          "ci95": 0.015,
+          "n": 5
+        },
+        "novelty": {
+          "mean": 0.4361,
+          "std": 0.0037,
+          "ci95": 0.0032,
+          "n": 5
+        },
+        "duplicate_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "negative_preference_violation_rate": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "artist_gini": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci95": 0.0,
+          "n": 5
+        },
+        "context_relevance": {
+          "mean": 0.9084,
+          "std": 0.0007,
+          "ci95": 0.0006,
+          "n": 5
+        }
+      },
+      "calibration": {
+        "brier_score": 0.2631,
+        "ece_10bin": 0.1396,
+        "pearson_r": 0.089,
+        "mean_pred": 0.5726,
+        "base_rate": 0.433
+      },
+      "non_catalog_track_fraction": 0.0612,
+      "per_seed": [
+        {
+          "seed": 42,
+          "precision_at_k": 0.435,
+          "recall_at_k": 0.174,
+          "ndcg_at_k": 0.2512,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3969,
+          "ild_unique_genres_at_k": 0.525,
+          "ild_16d_at_k": 0.1619,
+          "catalog_coverage": 0.6,
+          "novelty": 0.44,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.9092
+        },
+        {
+          "seed": 101,
+          "precision_at_k": 0.415,
+          "recall_at_k": 0.166,
+          "ndcg_at_k": 0.2667,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3656,
+          "ild_unique_genres_at_k": 0.49,
+          "ild_16d_at_k": 0.1583,
+          "catalog_coverage": 0.6269,
+          "novelty": 0.434,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.908
+        },
+        {
+          "seed": 202,
+          "precision_at_k": 0.405,
+          "recall_at_k": 0.162,
+          "ndcg_at_k": 0.275,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3812,
+          "ild_unique_genres_at_k": 0.505,
+          "ild_16d_at_k": 0.159,
+          "catalog_coverage": 0.6462,
+          "novelty": 0.4356,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.908
+        },
+        {
+          "seed": 303,
+          "precision_at_k": 0.465,
+          "recall_at_k": 0.186,
+          "ndcg_at_k": 0.2874,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3999,
+          "ild_unique_genres_at_k": 0.515,
+          "ild_16d_at_k": 0.1629,
+          "catalog_coverage": 0.6308,
+          "novelty": 0.4395,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.9089
+        },
+        {
+          "seed": 404,
+          "precision_at_k": 0.445,
+          "recall_at_k": 0.178,
+          "ndcg_at_k": 0.2724,
+          "ild_unique_artists": 1.0,
+          "ild_unique_genres": 0.3812,
+          "ild_unique_genres_at_k": 0.495,
+          "ild_16d_at_k": 0.1598,
+          "catalog_coverage": 0.6346,
+          "novelty": 0.4314,
+          "duplicate_rate": 0.0,
+          "negative_preference_violation_rate": 0.0,
+          "artist_gini": 0.0,
+          "context_relevance": 0.9077
+        }
+      ]
+    }
+  }
+}
