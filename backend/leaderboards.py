@@ -335,7 +335,7 @@ class ScoreCalculator:
             + WEIGHT_CALIBRATIONS      * c
             + WEIGHT_PLAYLIST_GENERATION * p
             + WEIGHT_COMPATIBILITY     * x
-            + WEIGHT_ENGAGEMENT        * e
+            + WEIGHT_SOCIAL_ENGAGEMENT * e
         ) * MAX_SCORE
 
         return {

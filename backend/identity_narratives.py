@@ -1440,6 +1440,26 @@ def generate_compatibility(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: caller must be one of the compared users.",
         )
+    existing = (
+        db.query(CompatibilityReading)
+        .filter(CompatibilityReading.comparison_id == comparison_id)
+        .first()
+    )
+    if existing is not None:
+        existing_participants = {
+            str(existing.user_a_id).lower(),
+            str(existing.user_b_id).lower(),
+        }
+        if caller_id.lower() not in existing_participants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: you are not a participant in this compatibility reading.",
+            )
+        if participants != existing_participants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: comparison_id belongs to a different user pair.",
+            )
     return IdentityNarrativeService(db).get_compatibility(comparison_id, req)
 
 
