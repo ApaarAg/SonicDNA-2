@@ -265,3 +265,151 @@ def test_region_conditioning_japanese_vs_global():
         jp_tracks = {(t["track_name"].lower(), t["artist_name"].lower()) for t in res_jp["tracks"]}
         gl_tracks = {(t["track_name"].lower(), t["artist_name"].lower()) for t in res_gl["tracks"]}
         assert jp_tracks != gl_tracks, "Japanese region should inject regional pool tracks distinct from global"
+
+
+def test_m6_evaluation_metrics_precision_recall_ndcg_duplicate_violation_ild():
+    from evaluation import (
+        compute_duplicate_rate,
+        compute_ndcg_at_k,
+        compute_negative_preference_violation_rate,
+        compute_precision_at_k,
+        compute_recall_at_k,
+        evaluate_recommendation_slate,
+        intra_list_diversity,
+    )
+
+    slate = [
+        {"id": "t1", "track_name": "Track One", "artist_name": "Artist A", "genre": "ambient", "popularity": 30},
+        {"id": "t2", "track_name": "Track Two", "artist_name": "Artist B", "genre": "jazz", "popularity": 40},
+        {"id": "t1", "track_name": "Track One", "artist_name": "Artist A", "genre": "ambient", "popularity": 30},  # duplicate
+        {"id": "t3", "track_name": "Disliked Song", "artist_name": "Artist C", "genre": "electronic", "popularity": 50},
+        {"id": "t4", "track_name": "Track Four", "artist_name": "Blocked Artist", "genre": "folk", "popularity": 25},
+    ]
+
+    relevant_ids = {"t1", "t2", "t5"}
+    graded = {"t1": 3.0, "t2": 2.0, "t5": 1.0}
+
+    assert compute_precision_at_k(slate, relevant_ids, k=5) == 0.4  # 2 unique hits / 5
+    assert compute_recall_at_k(slate, relevant_ids, k=5) == round(2 / 3, 4)
+    ndcg = compute_ndcg_at_k(slate, graded, k=5)
+    assert 0.8 < ndcg <= 1.0
+    assert compute_duplicate_rate(slate) == 0.2
+    assert compute_negative_preference_violation_rate(
+        slate,
+        disliked_tracks=["Disliked Song"],
+        disliked_artists=["Blocked Artist"],
+    ) == 0.4
+
+    ild = intra_list_diversity(slate)
+    assert ild["unique_genres_ratio"] > 0.5
+    assert ild["unique_artists_ratio"] > 0.5
+
+    report = evaluate_recommendation_slate(
+        slate,
+        relevant_ids=relevant_ids,
+        graded_relevance=graded,
+        disliked_tracks=["Disliked Song"],
+        disliked_artists=["Blocked Artist"],
+        k=5,
+    )
+    assert report["count"] == 5
+    assert report["duplicate_rate"] == 0.2
+    assert report["negative_preference_violation_rate"] == 0.4
+    assert report["precision_at_k"] == 0.4
+    assert report["ndcg_at_k"] == ndcg
+
+
+def test_m6_five_discovery_modes_distinct_slates_and_experimental_ceiling():
+    from evaluation import evaluate_recommendation_slate, novelty
+
+    genome = {
+        "energy": 0.60,
+        "danceability": 0.58,
+        "valence": 0.50,
+        "acousticness": 0.35,
+        "instrumentalness": 0.25,
+        "speechiness": 0.05,
+        "tempo": 115.0,
+    }
+    modes = (
+        "comfort",
+        "adjacent_discovery",
+        "cultural_exploration",
+        "experimental_discovery",
+        "mood_discovery",
+    )
+
+    with SessionLocal() as db:
+        uid = _create_user_with_snapshot(db, genome, "Sonic Explorer")
+        svc = RecommendationService(db)
+
+        slates: Dict[str, List[Dict[str, Any]]] = {}
+        novelties: Dict[str, Dict[str, float]] = {}
+
+        for mode in modes:
+            exp_ratio = 0.55 if mode == "experimental_discovery" else 0.15
+            res = svc.generate(
+                RecRequest(
+                    user_id=uid,
+                    mode=mode,
+                    exploration_ratio=exp_ratio,
+                    disliked_tracks=["NonExistent Disliked Track"],
+                    disliked_artists=["NonExistent Disliked Artist"],
+                    use_cache=False,
+                )
+            )
+            tracks = res["tracks"]
+            assert len(tracks) >= 8, f"Mode {mode} returned fewer than 8 tracks"
+            report = evaluate_recommendation_slate(
+                tracks,
+                disliked_tracks=["NonExistent Disliked Track"],
+                disliked_artists=["NonExistent Disliked Artist"],
+                k=10,
+            )
+            assert report["duplicate_rate"] == 0.0
+            assert report["negative_preference_violation_rate"] == 0.0
+            slates[mode] = tracks
+            novelties[mode] = novelty(tracks)
+
+        slate_orders = {
+            m: [(t["track_name"].lower(), t["artist_name"].lower()) for t in tracks]
+            for m, tracks in slates.items()
+        }
+        assert slate_orders["comfort"] != slate_orders["experimental_discovery"]
+        assert slate_orders["comfort"] != slate_orders["cultural_exploration"]
+        assert len({tuple(s) for s in slate_orders.values()}) >= 3
+
+        # Experimental discovery accepts exploration_ratio > 0.20 and exceeds 0.20 novelty
+        assert novelties["experimental_discovery"]["inverse_popularity"] > 0.20
+
+
+def test_m6_context_conditioning_focus_vs_exercise():
+    genome = {
+        "energy": 0.62,
+        "danceability": 0.60,
+        "valence": 0.55,
+        "acousticness": 0.30,
+        "instrumentalness": 0.20,
+        "speechiness": 0.05,
+        "tempo": 118.0,
+    }
+    with SessionLocal() as db:
+        uid = _create_user_with_snapshot(db, genome, "Adaptive Listener")
+        svc = RecommendationService(db)
+
+        res_focus = svc.generate(
+            RecRequest(user_id=uid, context_tag="focus_study", use_cache=False)
+        )
+        res_exercise = svc.generate(
+            RecRequest(user_id=uid, context_tag="exercise_high_energy", use_cache=False)
+        )
+
+        focus_bpm = sum(t["bpm"] for t in res_focus["tracks"]) / len(res_focus["tracks"])
+        exercise_bpm = sum(t["bpm"] for t in res_exercise["tracks"]) / len(res_exercise["tracks"])
+        assert exercise_bpm > focus_bpm, (
+            f"Expected exercise_high_energy avg BPM ({exercise_bpm:.1f}) > focus_study ({focus_bpm:.1f})"
+        )
+
+        focus_order = [(t["track_name"], t["artist_name"]) for t in res_focus["tracks"]]
+        exercise_order = [(t["track_name"], t["artist_name"]) for t in res_exercise["tracks"]]
+        assert focus_order != exercise_order
