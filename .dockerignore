@@ -1,0 +1,46 @@
+# Version control & CI
+.git
+.gitignore
+.github/
+
+# Python caches & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+
+# Local databases & runtime feedback logs
+*.db
+*.sqlite
+*.sqlite*
+backend/data/feedback_events.jsonl
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+!backend/.env.production.example
+
+# Documentation & notes
+docs/
+*.md
+!README.md
+
+# Scratch / temporary / editor artifacts
+scratch/
+tmp/
+temp/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/
