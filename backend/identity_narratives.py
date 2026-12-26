@@ -837,10 +837,24 @@ class CompatibilityNarrativeEngine:
         kb_b = ARCHETYPE_KB.get(arch_b, ARCHETYPE_KB["unknown"])
 
         # --- Scores ---
+        has_genome_a = genome_a is not None
+        has_genome_b = genome_b is not None
+        has_both_genomes = has_genome_a and has_genome_b
+
+        energy_a = genome_a.energy if (genome_a is not None and genome_a.energy is not None) else 0.5
+        energy_b = genome_b.energy if (genome_b is not None and genome_b.energy is not None) else 0.5
+        valence_a = genome_a.valence if (genome_a is not None and genome_a.valence is not None) else 0.5
+        valence_b = genome_b.valence if (genome_b is not None and genome_b.valence is not None) else 0.5
+
         g_score = precomputed_genome_score
-        if g_score is None and genome_a and genome_b and genome_a.genome_vector and genome_b.genome_vector:
+        if (
+            g_score is None
+            and has_both_genomes
+            and genome_a.genome_vector
+            and genome_b.genome_vector
+        ):
             g_score = cls._cosine(genome_a.genome_vector, genome_b.genome_vector)
-        g_score = g_score or 0.5
+        g_score = 0.5 if g_score is None else g_score
 
         a_score   = _archetype_affinity(arch_a, arch_b)
         # Tension: productive difference between shadow and primary
@@ -851,16 +865,19 @@ class CompatibilityNarrativeEngine:
         shared: List[str] = []
         if arch_a == arch_b:
             shared.append(f"You are both {arch_a}s — you'll recognise each other's obsessions instantly.")
-        if abs((genome_a.energy or 0.5) - (genome_b.energy or 0.5)) < 0.15:
-            shared.append("Your energy levels are closely matched — you'll agree on when to turn it up and when to scale back.")
-        if abs((genome_a.valence or 0.5) - (genome_b.valence or 0.5)) < 0.15:
-            shared.append("You share a similar emotional register — the same songs will likely hit you both.")
+        if has_both_genomes:
+            if abs(energy_a - energy_b) < 0.15:
+                shared.append("Your energy levels are closely matched — you'll agree on when to turn it up and when to scale back.")
+            if abs(valence_a - valence_b) < 0.15:
+                shared.append("You share a similar emotional register — the same songs will likely hit you both.")
+        else:
+            shared.append("Insufficient genome snapshot data for one or both listeners — trait overlap is based on archetype affinity.")
         if not shared:
             shared.append("Your differences are more prominent than your overlaps — which is where the interest lies.")
 
         # --- Tension points ---
         tensions: List[str] = []
-        if abs((genome_a.energy or 0.5) - (genome_b.energy or 0.5)) > 0.35:
+        if has_both_genomes and abs(energy_a - energy_b) > 0.35:
             tensions.append("One of you reaches for intensity while the other seeks restraint — a recurring negotiation in shared listening.")
         if arch_a != arch_b and a_score < 0.6:
             tensions.append(
@@ -880,16 +897,24 @@ class CompatibilityNarrativeEngine:
             else "moderate" if overall >= 45
             else "challenging but interesting"
         )
-        _genome_sim_label = "close enough that you'll often want the same song" if g_score > 0.65 else "different enough that you'll expand each other"
-        narrative = (
-            f"The compatibility between {user_a.username} ({arch_a}) and "
-            f"{user_b.username} ({arch_b}) is {score_label} at {overall:.0f}/100. "
-            f"Genome similarity runs at {g_score * 100:.0f}% \u2014 "
-            f"{_genome_sim_label}. "
-            f"Archetypally, {arch_a} and {arch_b} share an affinity of {a_score * 100:.0f}% \u2014 "
-            f"{'a natural alignment of listening instincts' if a_score > 0.7 else 'a relationship that requires more active bridging'}."
-        )
-
+        if has_both_genomes:
+            _genome_sim_label = "close enough that you'll often want the same song" if g_score > 0.65 else "different enough that you'll expand each other"
+            narrative = (
+                f"The compatibility between {user_a.username} ({arch_a}) and "
+                f"{user_b.username} ({arch_b}) is {score_label} at {overall:.0f}/100. "
+                f"Genome similarity runs at {g_score * 100:.0f}% \u2014 "
+                f"{_genome_sim_label}. "
+                f"Archetypally, {arch_a} and {arch_b} share an affinity of {a_score * 100:.0f}% \u2014 "
+                f"{'a natural alignment of listening instincts' if a_score > 0.7 else 'a relationship that requires more active bridging'}."
+            )
+        else:
+            narrative = (
+                f"The compatibility between {user_a.username} ({arch_a}) and "
+                f"{user_b.username} ({arch_b}) is {score_label} at {overall:.0f}/100 "
+                f"(insufficient genome snapshot data; using neutral baseline for missing genome features). "
+                f"Archetypally, {arch_a} and {arch_b} share an affinity of {a_score * 100:.0f}% \u2014 "
+                f"{'a natural alignment of listening instincts' if a_score > 0.7 else 'a relationship that requires more active bridging'}."
+            )
 
         growth_together = (
             f"Your shadows ({shad_a} and {shad_b}) represent what each of you suppresses. "
@@ -897,15 +922,21 @@ class CompatibilityNarrativeEngine:
             f"is where the most unexpected discoveries will come from."
         )
 
-        chemistry_words = {
-            (True, True):   "High energy, high mood — your shared sessions will feel like acceleration.",
-            (True, False):  "Your energy aligns but your emotional tones diverge — expect productive argument.",
-            (False, True):  "You agree on mood but not intensity — a tension that generates interesting middle ground.",
-            (False, False): "Low energy, introspective mood — your shared listening will be slow-burning and deep.",
-        }
-        energy_aligned  = abs((genome_a.energy  or 0.5) - (genome_b.energy  or 0.5)) < 0.25
-        valence_aligned = abs((genome_a.valence or 0.5) - (genome_b.valence or 0.5)) < 0.25
-        listening_chemistry = chemistry_words.get((energy_aligned, valence_aligned), "Complex chemistry — hard to predict, worth discovering.")
+        if not has_both_genomes:
+            listening_chemistry = (
+                "Insufficient genome snapshot data to determine audio chemistry yet — "
+                "complete calibration snapshots for both listeners to unlock full detail."
+            )
+        else:
+            chemistry_words = {
+                (True, True):   "High energy, high mood — your shared sessions will feel like acceleration.",
+                (True, False):  "Your energy aligns but your emotional tones diverge — expect productive argument.",
+                (False, True):  "You agree on mood but not intensity — a tension that generates interesting middle ground.",
+                (False, False): "Low energy, introspective mood — your shared listening will be slow-burning and deep.",
+            }
+            energy_aligned  = abs(energy_a - energy_b) < 0.25
+            valence_aligned = abs(valence_a - valence_b) < 0.25
+            listening_chemistry = chemistry_words.get((energy_aligned, valence_aligned), "Complex chemistry — hard to predict, worth discovering.")
 
         return {
             "overall_score":       overall,
@@ -971,17 +1002,69 @@ class IdentityNarrativeService:
         return (latest.version + 1) if latest else 1
 
     def _reading_to_out(self, reading: IdentityReading) -> IdentityReadingOut:
-        scores = NarrativeScores(
-            openness_score   = reading.openness_score,
-            depth_score      = reading.depth_score,
-            energy_score     = reading.energy_score,
-            valence_score    = reading.valence_score,
-            complexity_score = reading.complexity_score,
-            evolution_rate   = reading.evolution_rate,
+        import json
+
+        def _score_val(val: Any) -> float:
+            try:
+                num = float(val if val is not None else 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+            return min(max(num, 0.0), 100.0)
+
+        raw_scores = getattr(reading, "scores", None)
+        if isinstance(raw_scores, str):
+            try:
+                raw_scores = json.loads(raw_scores)
+            except json.JSONDecodeError:
+                raw_scores = None
+
+        if isinstance(raw_scores, NarrativeScores):
+            scores = raw_scores
+        elif isinstance(raw_scores, dict):
+            scores = NarrativeScores(
+                openness_score   = _score_val(raw_scores.get("openness_score", reading.openness_score)),
+                depth_score      = _score_val(raw_scores.get("depth_score", reading.depth_score)),
+                energy_score     = _score_val(raw_scores.get("energy_score", reading.energy_score)),
+                valence_score    = _score_val(raw_scores.get("valence_score", reading.valence_score)),
+                complexity_score = _score_val(raw_scores.get("complexity_score", reading.complexity_score)),
+                evolution_rate   = raw_scores.get("evolution_rate", reading.evolution_rate),
+            )
+        else:
+            scores = NarrativeScores(
+                openness_score   = _score_val(reading.openness_score),
+                depth_score      = _score_val(reading.depth_score),
+                energy_score     = _score_val(reading.energy_score),
+                valence_score    = _score_val(reading.valence_score),
+                complexity_score = _score_val(reading.complexity_score),
+                evolution_rate   = reading.evolution_rate,
+            )
+
+        archetype = getattr(reading, "archetype", None)
+        if archetype is None:
+            archetype = reading.archetype_at_gen
+        shadow_archetype = getattr(reading, "shadow_archetype", None)
+        if shadow_archetype is None:
+            shadow_archetype = reading.shadow_at_gen
+
+        return IdentityReadingOut(
+            id                    = reading.id,
+            user_id               = str(reading.user_id),
+            version               = reading.version,
+            identity_statement    = reading.identity_statement,
+            hidden_trait          = reading.hidden_trait,
+            emotional_pattern     = reading.emotional_pattern,
+            strength              = reading.strength,
+            blind_spot            = reading.blind_spot,
+            growth_direction      = reading.growth_direction,
+            music_relationship    = reading.music_relationship,
+            compatibility_summary = reading.compatibility_summary,
+            scores                = scores,
+            archetype             = archetype,
+            shadow_archetype      = shadow_archetype,
+            snapshot_count        = reading.snapshot_count,
+            generated_by          = reading.generated_by,
+            created_at            = reading.created_at,
         )
-        out = IdentityReadingOut.model_validate(reading)
-        out.scores = scores
-        return out
 
     def _resolve_inputs(self, user: User, req: GenerateIdentityRequest):
         """Merge request overrides with user model defaults."""
@@ -1263,6 +1346,39 @@ class IdentityNarrativeService:
             current_reading     = self._reading_to_out(current) if current else None,
         )
 
+    @staticmethod
+    def _compat_to_out(record: CompatibilityReading) -> CompatibilityReadingOut:
+        import json
+
+        def _parse_list(val: Any) -> List[str]:
+            if isinstance(val, list):
+                return [str(item) for item in val]
+            if isinstance(val, str):
+                try:
+                    parsed = json.loads(val)
+                    if isinstance(parsed, list):
+                        return [str(item) for item in parsed]
+                except json.JSONDecodeError:
+                    pass
+            return []
+
+        return CompatibilityReadingOut(
+            comparison_id       = record.comparison_id,
+            user_a_id           = str(record.user_a_id),
+            user_b_id           = str(record.user_b_id),
+            overall_score       = record.overall_score,
+            genome_score        = record.genome_score,
+            archetype_score     = record.archetype_score,
+            tension_score       = record.tension_score,
+            narrative           = record.narrative,
+            shared_traits       = _parse_list(record.shared_traits),
+            tension_points      = _parse_list(record.tension_points),
+            growth_together     = record.growth_together,
+            listening_chemistry = record.listening_chemistry,
+            generated_by        = record.generated_by,
+            created_at          = record.created_at,
+        )
+
     def get_compatibility(
         self,
         comparison_id: str,
@@ -1275,7 +1391,7 @@ class IdentityNarrativeService:
             .first()
         )
         if existing and (req is None or not req.force_regenerate):
-            return CompatibilityReadingOut.model_validate(existing)
+            return self._compat_to_out(existing)
 
         if req is None:
             raise HTTPException(status_code=404, detail="Compatibility reading not found.")
@@ -1306,7 +1422,7 @@ class IdentityNarrativeService:
             existing.generated_by = "deterministic"
             self.db.commit()
             self.db.refresh(existing)
-            return CompatibilityReadingOut.model_validate(existing)
+            return self._compat_to_out(existing)
 
         record = CompatibilityReading(
             user_a_id       = uid_lo,
@@ -1318,7 +1434,7 @@ class IdentityNarrativeService:
         self.db.add(record)
         self.db.commit()
         self.db.refresh(record)
-        return CompatibilityReadingOut.model_validate(record)
+        return self._compat_to_out(record)
 
 
 # ---------------------------------------------------------------------------

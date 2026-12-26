@@ -77,7 +77,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, relationship
 
 # ---------------------------------------------------------------------------
@@ -419,7 +419,7 @@ class LeaderboardService:
         user: Optional[User] = self.db.get(User, entry.user_id)
         data = LeaderboardEntryOut(
             rank             = rank,
-            user_id          = entry.user_id,
+            user_id          = str(entry.user_id),
             username         = user.username if user else None,
             archetype        = entry.archetype,
             shadow_archetype = entry.shadow_archetype,
@@ -646,7 +646,16 @@ class LeaderboardService:
         import time
         started = time.monotonic()
 
-        log = LeaderboardRecalcLog(triggered_by=requested_by)
+        # Only attach triggered_by if it references an existing user (avoids FK errors).
+        safe_triggered_by: Optional[str] = None
+        if requested_by:
+            try:
+                if self.db.get(User, requested_by) is not None:
+                    safe_triggered_by = requested_by
+            except Exception:
+                safe_triggered_by = None
+
+        log = LeaderboardRecalcLog(triggered_by=safe_triggered_by)
         self.db.add(log)
         self.db.flush()
 
@@ -661,11 +670,18 @@ class LeaderboardService:
 
         except Exception as exc:
             self.db.rollback()
-            log.finished_at  = datetime.now(timezone.utc)
-            log.success      = False
-            log.error_detail = str(exc)
-            self.db.add(log)
-            self.db.commit()
+            err_log = LeaderboardRecalcLog(
+                triggered_by = safe_triggered_by,
+                started_at   = log.started_at,
+                finished_at  = datetime.now(timezone.utc),
+                success      = False,
+                error_detail = f"Internal error ({type(exc).__name__})",
+            )
+            try:
+                self.db.add(err_log)
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Recalculation failed due to an internal error.",
@@ -774,19 +790,22 @@ class LeaderboardService:
         )
 
     def _safe_count(self, sql: str, user_id: str) -> int:
-        """Executes a raw count query; returns 0 if the table doesn't exist."""
+        """Executes a raw count query inside a savepoint; returns 0 if the table/column doesn't exist."""
         try:
-            result = self.db.execute(text(sql), {"uid": user_id}).scalar()
-            return int(result or 0)
-        except OperationalError:
+            with self.db.begin_nested():
+                result = self.db.execute(text(sql), {"uid": user_id}).scalar()
+                return int(result or 0)
+        except (OperationalError, ProgrammingError):
             return 0
 
     def _upsert_batch(self, batch: List[Dict[str, Any]]) -> None:
         """
-        Postgres-native upsert.  Falls back to delete+insert for SQLite
-        (dev / test environments).
+        Postgres-native upsert on PostgreSQL; ORM delete/update+insert on SQLite.
         """
-        try:
+        bind = self.db.get_bind()
+        dialect_name = bind.dialect.name if bind is not None else ""
+
+        if dialect_name == "postgresql":
             stmt = pg_insert(LeaderboardEntry).values(batch)
             stmt = stmt.on_conflict_do_update(
                 index_elements=["user_id"],
@@ -802,20 +821,21 @@ class LeaderboardService:
             )
             self.db.execute(stmt)
             self.db.flush()
-        except Exception:
-            # SQLite fallback
-            for row in batch:
-                existing = (
-                    self.db.query(LeaderboardEntry)
-                    .filter(LeaderboardEntry.user_id == row["user_id"])
-                    .first()
-                )
-                if existing:
-                    for k, v in row.items():
-                        setattr(existing, k, v)
-                else:
-                    self.db.add(LeaderboardEntry(**row))
-            self.db.flush()
+            return
+
+        # SQLite / generic dialect upsert
+        for row in batch:
+            existing = (
+                self.db.query(LeaderboardEntry)
+                .filter(LeaderboardEntry.user_id == row["user_id"])
+                .first()
+            )
+            if existing:
+                for k, v in row.items():
+                    setattr(existing, k, v)
+            else:
+                self.db.add(LeaderboardEntry(**row))
+        self.db.flush()
 
     def _update_rank_columns(self) -> None:
         """
