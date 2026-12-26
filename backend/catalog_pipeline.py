@@ -1698,12 +1698,33 @@ class CatalogIngestionPipeline:
                 return None, "path_outside_allowed_roots"
             return resolved, None
 
+        mount_dirs = (
+            ("/real-audio/", BACKEND_DIR / "data" / "real_catalog_previews"),
+            ("/real-assessment-audio/", BACKEND_DIR / "data" / "real_assessment_audio"),
+            ("/assessment-audio/", BACKEND_DIR / "data" / "assessment_audio"),
+        )
+        for prefix, mount_root in mount_dirs:
+            if raw.startswith(prefix):
+                rel_raw = unquote(raw[len(prefix):]).lstrip("/\\")
+                if ".." in re.split(r"[/\\]+", rel_raw):
+                    return None, "path_traversal_rejected"
+                mount_resolved = mount_root.resolve()
+                resolved = (mount_resolved / rel_raw).resolve()
+                if not resolved.is_relative_to(mount_resolved):
+                    return None, "path_outside_allowed_roots"
+                return resolved, None
+
         unquoted = unquote(raw)
         if ".." in re.split(r"[/\\]+", unquoted):
             return None, "path_traversal_rejected"
 
         candidate = Path(unquoted)
-        resolved = candidate.resolve() if candidate.is_absolute() else (self.clips_dir / candidate).resolve()
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+        elif unquoted.lstrip("/\\").startswith("data/") or unquoted.lstrip("/\\").startswith("data\\"):
+            resolved = (BACKEND_DIR / unquoted.lstrip("/\\")).resolve()
+        else:
+            resolved = (self.clips_dir / candidate).resolve()
         if not any(resolved.is_relative_to(root) for root in self._allowed_local_roots()):
             return None, "path_outside_allowed_roots"
         return resolved, None

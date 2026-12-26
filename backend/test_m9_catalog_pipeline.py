@@ -696,7 +696,10 @@ def test_audit_m9_assets_classifies_all_six_classes(tmp_path: Path) -> None:
     })
     real_music_path.write_text(json.dumps(raw), encoding="utf-8")
 
-    synth_audit = run_m9_asset_audit(real_catalog_path=real_music_path)
+    synth_audit = run_m9_asset_audit(
+        real_catalog_path=real_music_path,
+        real_assessment_catalog_path=tmp_path / "missing_real_assess.json",
+    )
     synth_counts = synth_audit["summary"]["counts_by_class"]
     assert synth_counts["verified_real_recording"] == 1
     assert synth_counts["unavailable_recording"] == 1

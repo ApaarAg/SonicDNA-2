@@ -80,6 +80,14 @@ def _resolve_local_path(raw_ref: str, *, clips_dir: Path, backend_dir: Path) -> 
         resolved = (root / rel).resolve()
         return resolved if resolved.is_relative_to(root) else None
 
+    if ref.startswith("/real-audio/"):
+        rel = unquote(ref[len("/real-audio/"):]).lstrip("/\\")
+        if ".." in re.split(r"[/\\]+", rel):
+            return None
+        root = (backend_dir / "data" / "real_catalog_previews").resolve()
+        resolved = (root / rel).resolve()
+        return resolved if resolved.is_relative_to(root) else None
+
     unquoted = unquote(ref)
     if ".." in re.split(r"[/\\]+", unquoted):
         return None
@@ -298,10 +306,21 @@ def run_m9_asset_audit(
             ra_payload.get("clips") or ra_payload.get("tracks") or []
         )
         for row in ra_rows:
+            normalized_row = dict(row)
+            normalized_row.setdefault("track_id", normalized_row.get("asset_id") or "")
+            normalized_row.setdefault("track_name", normalized_row.get("title") or "")
+            normalized_row.setdefault(
+                "provenance",
+                normalized_row.get("experiment_tier") or normalized_row.get("source_id") or "",
+            )
+            normalized_row.setdefault(
+                "license",
+                normalized_row.get("license_id") or normalized_row.get("usage_rights") or "",
+            )
             _record(
                 "real_assessment_catalog",
                 _classify_real_record(
-                    row,
+                    normalized_row,
                     source_file_label=str(eff_real_assess_path),
                     clips_dir=eff_clips_dir,
                     backend_dir=eff_real_assess_path.parent.parent,
