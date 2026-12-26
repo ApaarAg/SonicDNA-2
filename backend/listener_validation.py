@@ -589,6 +589,75 @@ class ListenerValidationService:
                                 str(r.get("timestamp") or _utc_now_iso()),
                             ),
                         )
+                elif etype == "rate_comparison":
+                    exists = conn.execute(
+                        "SELECT 1 FROM participants WHERE participant_id = ?",
+                        (pid,),
+                    ).fetchone()
+                    if not exists:
+                        continue
+                    audio_source = str(r.get("audio_source", "")).strip()
+                    preference_choice = str(r.get("preference_choice", "")).strip()
+                    if audio_source not in AUDIO_SOURCES or preference_choice not in PREFERENCE_CHOICES:
+                        continue
+                    notes = r.get("notes")
+                    created_at = str(r.get("timestamp") or _utc_now_iso())
+                    conn.execute(
+                        """
+                        INSERT INTO comparison_ratings (
+                            participant_id, pair_id, audio_source,
+                            intended_dimension, perceptual_clarity_rating,
+                            preference_choice, notes, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            pid,
+                            str(r["pair_id"]),
+                            audio_source,
+                            str(r["intended_dimension"]),
+                            int(r["perceptual_clarity_rating"]),
+                            preference_choice,
+                            notes,
+                            created_at,
+                        ),
+                    )
+                    if notes:
+                        conn.execute(
+                            """
+                            INSERT INTO preference_feedback (
+                                participant_id, feedback_type, notes, created_at
+                            ) VALUES (?, 'comparison_notes', ?, ?)
+                            """,
+                            (pid, str(notes), created_at),
+                        )
+                elif etype == "assessment_complete":
+                    exists = conn.execute(
+                        "SELECT 1 FROM participants WHERE participant_id = ?",
+                        (pid,),
+                    ).fetchone()
+                    if not exists:
+                        continue
+                    completed = bool(r.get("assessment_completed", True))
+                    ts = str(r.get("timestamp") or _utc_now_iso())
+                    conn.execute(
+                        """
+                        UPDATE participants
+                        SET assessment_completed = ?,
+                            audio_source = ?,
+                            comparisons_completed = ?,
+                            confidence_score = ?,
+                            assessment_completed_at = ?
+                        WHERE participant_id = ?
+                        """,
+                        (
+                            1 if completed else 0,
+                            r.get("audio_source"),
+                            int(r.get("comparisons_completed", 0)),
+                            r.get("confidence_score"),
+                            ts if completed else None,
+                            pid,
+                        ),
+                    )
 
     def _require_enrolled_participant_unlocked(
         self, conn: sqlite3.Connection, participant_id: str
@@ -646,10 +715,12 @@ class ListenerValidationService:
                 "validation until you request deletion."
             ),
             "deletion_instructions": (
-                "Send DELETE /validation/participant/{participant_id} using your "
-                "anonymous participant_id (or matching owner session token) to "
-                "cascade-delete your participant record, comparison ratings, "
-                "slate ratings, and preference feedback immediately."
+                "Send DELETE /validation/participant/{participant_id} with your "
+                "secret participant_seed (via ?participant_seed=... or "
+                "X-Participant-Seed header), a matching authenticated session "
+                "token, or a valid X-Admin-Token to cascade-delete your "
+                "participant record, comparison ratings, slate ratings, and "
+                "preference feedback immediately."
             ),
             "comparison_protocol": {
                 "audio_sources": list(AUDIO_SOURCES),
@@ -1623,11 +1694,12 @@ def _authorize_participant_delete(
     request: Request,
     service: ListenerValidationService,
     participant_id: str,
-    confirm_participant_id: Optional[str] = None,
     participant_seed: Optional[str] = None,
 ) -> None:
-    """Validate optional ownership proof on participant deletion."""
-    if request.headers.get("x-admin-token"):
+    """Require non-optional admin, session owner, or secret participant_seed proof."""
+    target_id = participant_id.strip()
+
+    if (request.headers.get("x-admin-token") or "").strip():
         router_auth.require_admin_request(request)
         return
 
@@ -1638,29 +1710,16 @@ def _authorize_participant_delete(
     )
     if has_session_cred:
         auth_user_id = router_auth.require_authenticated_user(request)
-        matches_direct = auth_user_id.strip() == participant_id.strip()
+        matches_direct = auth_user_id.strip() == target_id
         matches_hashed = (
-            service.anonymize_participant_id(auth_user_id)
-            == participant_id.strip()
+            service.anonymize_participant_id(auth_user_id) == target_id
         )
         if not (matches_direct or matches_hashed):
             raise HTTPException(
                 status_code=403,
                 detail="Forbidden: authenticated user does not match participant_id.",
             )
-
-    header_pid = (request.headers.get("x-participant-id") or "").strip()
-    if header_pid and header_pid != participant_id.strip():
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: X-Participant-Id does not match participant_id.",
-        )
-
-    if confirm_participant_id is not None and confirm_participant_id.strip() != participant_id.strip():
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: confirm_participant_id does not match participant_id.",
-        )
+        return
 
     seed_candidate = (
         participant_seed
@@ -1668,11 +1727,20 @@ def _authorize_participant_delete(
         or ""
     ).strip()
     if seed_candidate:
-        if service.anonymize_participant_id(seed_candidate) != participant_id.strip():
+        if service.anonymize_participant_id(seed_candidate) != target_id:
             raise HTTPException(
                 status_code=403,
                 detail="Forbidden: participant_seed does not match participant_id.",
             )
+        return
+
+    raise HTTPException(
+        status_code=401,
+        detail=(
+            "Authentication required: provide X-Admin-Token, a matching "
+            "session token, or your secret participant_seed."
+        ),
+    )
 
 
 def create_validation_router(
@@ -1759,14 +1827,12 @@ def create_validation_router(
     def delete_participant(
         participant_id: str,
         request: Request,
-        confirm_participant_id: Optional[str] = Query(default=None),
         participant_seed: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
         _authorize_participant_delete(
             request=request,
             service=active_service,
             participant_id=participant_id,
-            confirm_participant_id=confirm_participant_id,
             participant_seed=participant_seed,
         )
         try:

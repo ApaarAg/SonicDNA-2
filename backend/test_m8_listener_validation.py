@@ -6,8 +6,10 @@ All fixtures below are explicitly synthetic and written exclusively to isolated
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
+import hmac
 import io
 import json
 import sqlite3
@@ -715,14 +717,35 @@ def test_privacy_safe_export_json_and_csv(tmp_path: Path):
     assert bad_format.status_code == 422
 
 
-def test_delete_participant_cascades_sqlite_and_enforces_ownership(tmp_path: Path):
-    client, service, storage_path = _make_test_app(tmp_path)
+def _make_signed_session_token(user_id: str, secret: str) -> str:
+    payload = base64.urlsafe_b64encode(user_id.encode("ascii")).decode("ascii").rstrip("=")
+    sig = base64.urlsafe_b64encode(
+        hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    ).decode("ascii").rstrip("=")
+    return f"sd1.{payload}.{sig}"
 
-    # Not found -> 404
-    assert client.delete("/validation/participant/nonexistent-id").status_code == 404
+
+def test_delete_participant_cascades_sqlite_and_enforces_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, service, storage_path = _make_test_app(tmp_path)
+    monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "test-m9-admin-secret")
+    session_secret = lv.router_auth._get_session_secret()
+
+    # Bare DELETE with no credentials must return 401
+    assert client.delete("/validation/participant/nonexistent-id").status_code == 401
+    # Authorized admin DELETE for unknown participant returns 404
+    assert (
+        client.delete(
+            "/validation/participant/nonexistent-id",
+            headers={"X-Admin-Token": "test-m9-admin-secret"},
+        ).status_code
+        == 404
+    )
 
     p1_seed = "synthetic-delete-p1"
     p2_seed = "synthetic-keep-p2"
+    p3_seed = "synthetic-admin-p3"
     p1_id = client.post(
         "/validation/enroll",
         json={
@@ -745,8 +768,19 @@ def test_delete_participant_cascades_sqlite_and_enforces_ownership(tmp_path: Pat
             "mood": "energetic",
         },
     ).json()["participant_id"]
+    p3_id = client.post(
+        "/validation/enroll",
+        json={
+            "participant_seed": p3_seed,
+            "consent_given": True,
+            "familiarity": 2,
+            "novelty_openness": 5,
+            "primary_context": "commute",
+            "mood": "focused",
+        },
+    ).json()["participant_id"]
 
-    for seed, pid in ((p1_seed, p1_id), (p2_seed, p2_id)):
+    for seed, pid in ((p1_seed, p1_id), (p2_seed, p2_id), (p3_seed, p3_id)):
         assert (
             client.post(
                 "/validation/rate-slate",
@@ -781,14 +815,24 @@ def test_delete_participant_cascades_sqlite_and_enforces_ownership(tmp_path: Pat
             == 200
         )
 
-    # Mismatched ownership proofs must fail with 401/403 and preserve data
+    # Bare DELETE and X-Participant-Id-only DELETE must fail with 401 and preserve data
+    assert client.delete(f"/validation/participant/{p1_id}").status_code == 401
+    assert (
+        client.delete(
+            f"/validation/participant/{p1_id}",
+            headers={"X-Participant-Id": p1_id},
+        ).status_code
+        == 401
+    )
     assert (
         client.delete(
             f"/validation/participant/{p1_id}",
             headers={"X-Participant-Id": p2_id},
         ).status_code
-        == 403
+        == 401
     )
+
+    # Wrong participant_seed must fail with 403
     assert (
         client.delete(
             f"/validation/participant/{p1_id}",
@@ -799,20 +843,56 @@ def test_delete_participant_cascades_sqlite_and_enforces_ownership(tmp_path: Pat
     assert (
         client.delete(
             f"/validation/participant/{p1_id}",
+            headers={"X-Participant-Seed": p2_seed},
+        ).status_code
+        == 403
+    )
+
+    # Invalid / wrong-owner tokens must fail with 401 / 403
+    assert (
+        client.delete(
+            f"/validation/participant/{p1_id}",
             headers={"Authorization": "Bearer invalid.token.value"},
         ).status_code
         == 401
     )
+    wrong_session_tok = _make_signed_session_token(p2_seed, session_secret)
+    assert (
+        client.delete(
+            f"/validation/participant/{p1_id}",
+            headers={"Authorization": f"Bearer {wrong_session_tok}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"/validation/participant/{p1_id}",
+            headers={"X-Admin-Token": "wrong-admin-token"},
+        ).status_code
+        == 401
+    )
 
-    # Delete P1 cleanly
-    del_resp = client.delete(f"/validation/participant/{p1_id}")
+    # Confirm P1 is still completely intact after all rejected attempts
+    assert client.get("/validation/participants").json()["participant_count"] == 3
+
+    # Delete P1 cleanly using matching X-Participant-Seed
+    del_resp = client.delete(
+        f"/validation/participant/{p1_id}",
+        headers={"X-Participant-Seed": p1_seed},
+    )
     assert del_resp.status_code == 200, del_resp.text
     assert del_resp.json() == {"deleted": True, "participant_id": p1_id}
 
-    # Deleting again returns 404
-    assert client.delete(f"/validation/participant/{p1_id}").status_code == 404
+    # Deleting P1 again with valid proof returns 404
+    assert (
+        client.delete(
+            f"/validation/participant/{p1_id}",
+            params={"participant_seed": p1_seed},
+        ).status_code
+        == 404
+    )
 
-    # Verify SQLite cascade across all 4 tables: P1 == 0, P2 intact
+    # Verify SQLite cascade across all 4 tables: P1 == 0, P2 & P3 intact
     with sqlite3.connect(str(service.db_path)) as conn:
         for table in (
             "participants",
@@ -835,20 +915,101 @@ def test_delete_participant_cascades_sqlite_and_enforces_ownership(tmp_path: Pat
     assert p1_id not in storage_path.read_text(encoding="utf-8")
     assert p2_id in storage_path.read_text(encoding="utf-8")
 
-    # Verify export & participants now reflect only P2
-    exported = client.get("/validation/export").json()
-    assert exported["real_participant_count"] == 1
-    assert [p["participant_id"] for p in exported["participants"]] == [p2_id]
-
-    # Delete P2 using matching participant_seed verification -> summary returns to awaiting
+    # Delete P2 using matching authenticated session token
+    p2_session_tok = _make_signed_session_token(p2_seed, session_secret)
     del_p2 = client.delete(
         f"/validation/participant/{p2_id}",
-        params={"participant_seed": p2_seed},
+        headers={"Authorization": f"Bearer {p2_session_tok}"},
     )
-    assert del_p2.status_code == 200
+    assert del_p2.status_code == 200, del_p2.text
     assert del_p2.json() == {"deleted": True, "participant_id": p2_id}
+
+    # Verify export & participants now reflect only P3
+    exported = client.get("/validation/export").json()
+    assert exported["real_participant_count"] == 1
+    assert [p["participant_id"] for p in exported["participants"]] == [p3_id]
+
+    # Delete P3 using valid X-Admin-Token -> summary returns to awaiting
+    del_p3 = client.delete(
+        f"/validation/participant/{p3_id}",
+        headers={"X-Admin-Token": "test-m9-admin-secret"},
+    )
+    assert del_p3.status_code == 200, del_p3.text
+    assert del_p3.json() == {"deleted": True, "participant_id": p3_id}
 
     final_summary = client.get("/validation/summary").json()
     assert final_summary["status"] == "awaiting_real_participants"
     assert final_summary["participant_count"] == 0
     assert final_summary["synthetic_participants_allowed"] is False
+
+
+def test_sqlite_rebuild_from_jsonl_replays_comparison_and_assessment(tmp_path: Path):
+    client, service, storage_path = _make_test_app(tmp_path)
+
+    pid = client.post(
+        "/validation/enroll",
+        json={
+            "participant_seed": "synthetic-replay-01",
+            "consent_given": True,
+            "familiarity": 3,
+            "novelty_openness": 4,
+            "primary_context": "focus",
+            "mood": "calm",
+        },
+    ).json()["participant_id"]
+
+    assert (
+        client.post(
+            "/validation/rate-comparison",
+            json={
+                "participant_id": pid,
+                "pair_id": "replay_pair_01",
+                "audio_source": "real_music",
+                "intended_dimension": "energy",
+                "perceptual_clarity_rating": 5,
+                "preference_choice": "prefer_a",
+                "notes": "replayed note",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/validation/assessment-complete",
+            json={
+                "participant_id": pid,
+                "assessment_completed": True,
+                "audio_source": "real_music",
+                "comparisons_completed": 1,
+                "confidence_score": 0.91,
+            },
+        ).status_code
+        == 200
+    )
+
+    # Remove SQLite file and trigger rebuild from JSONL via a fresh service
+    service.db_path.unlink()
+    assert not service.db_path.exists()
+
+    rebuilt = lv.ListenerValidationService(
+        storage_path=storage_path, salt="synthetic-test-salt"
+    )
+    # Trigger a write (second participant) to force SQLite creation + JSONL replay
+    rebuilt.enroll(
+        {
+            "participant_seed": "synthetic-replay-02",
+            "consent_given": True,
+            "familiarity": 2,
+            "novelty_openness": 3,
+            "primary_context": "commute",
+            "mood": "neutral",
+        }
+    )
+
+    exported = rebuilt.export_dataset()
+    assert exported["real_participant_count"] == 2
+    assert len(exported["comparison_ratings"]) == 1
+    assert exported["comparison_ratings"][0]["pair_id"] == "replay_pair_01"
+    p1 = next(p for p in exported["participants"] if p["participant_id"] == pid)
+    assert p1["assessment_completed"] is True
+    assert p1["confidence_score"] == pytest.approx(0.91)
