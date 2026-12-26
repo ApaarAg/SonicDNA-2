@@ -1,0 +1,727 @@
+"""
+playback_service.py — Provider-Independent Audio Playback Resolution Service (M9).
+
+Resolves catalog tracks and assessment clips into deterministic `PlaybackResolution`
+objects across 6 explicit availability states:
+  1. `verified_playable`
+  2. `verified_preview_only`
+  3. `metadata_only`
+  4. `temporarily_unavailable`
+  5. `rights_unverified`
+  6. `quarantined`
+
+Security & Integrity Controls:
+- Strict path traversal prevention: rejects `..` segments, null bytes, and any
+  path escaping canonicalized mount bases or explicit `allowed_roots`.
+- Strict URL scheme allowlist: rejects `javascript:`, `data:`, `file:`, `ftp:`, etc.
+  regardless of `verify_disk_assets`.
+- SSRF prevention on HTTP/HTTPS URLs: blocks `localhost`, `.local`, `.internal`,
+  loopback, RFC1918 private, link-local (`169.254.0.0/16`), multicast, reserved,
+  and unspecified IP literals and DNS-resolved addresses.
+- Comprehensive Spotify exclusion across all URL, ID, provenance, and license fields.
+- Normalized license gate & fail-closed allowlist (`CC0-1.0`, `PDM-1.0`, `CC-BY-3.0`,
+  `CC-BY-4.0`, `JAMENDO-COMMERCIAL`); unrecognized states and unallowlisted licenses
+  fail closed to `rights_unverified` / `quarantined`.
+- Rejects legacy silent placeholder MP3s (`cd0f7e9949f84e1f`), repeated silent MPEG
+  dummy frames, empty files, and zero-amplitude WAVs (including 24-bit PCM).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import math
+import re
+import socket
+import wave
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import unquote, urlsplit
+
+import numpy as np
+
+BACKEND_DIR = Path(__file__).resolve().parent
+DATA_DIR = BACKEND_DIR / "data"
+
+LEGACY_SILENT_MP3_PREFIX = "cd0f7e9949f84e1f"
+
+AVAILABILITY_STATES: Tuple[str, ...] = (
+    "verified_playable",
+    "verified_preview_only",
+    "metadata_only",
+    "temporarily_unavailable",
+    "rights_unverified",
+    "quarantined",
+)
+
+PLAYABLE_STATES: frozenset[str] = frozenset({
+    "verified_playable",
+    "verified_preview_only",
+})
+
+ALLOWED_PLAYABLE_LICENSES: frozenset[str] = frozenset({
+    "CC0-1.0",
+    "PDM-1.0",
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "JAMENDO-COMMERCIAL",
+})
+
+SPOTIFY_URL_HOSTS: Tuple[str, ...] = (
+    "spotify.com",
+    "scdn.co",
+)
+
+SPOTIFY_RECORD_FIELDS: Tuple[str, ...] = (
+    "url",
+    "playback_url",
+    "local_audio_url",
+    "audio_url",
+    "preview_url",
+    "source_url",
+    "download_url",
+    "source_audio_url",
+    "spotify_uri",
+    "spotify_id",
+    "spotify_url",
+    "source_id",
+    "provenance",
+    "license_id",
+    "license",
+    "usage_rights",
+)
+
+BLOCKED_LICENSE_REGEXES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("non_commercial_nc", re.compile(r"(?:^|[^a-z0-9])nc(?:$|[^a-z0-9])")),
+    ("no_derivatives_nd", re.compile(r"(?:^|[^a-z0-9])nd(?:$|[^a-z0-9])")),
+    ("noncommercial", re.compile(r"non\s*-?\s*commercial")),
+    ("noderivatives", re.compile(r"no\s*-?\s*derivatives?")),
+    ("all_rights_reserved", re.compile(r"all\s+rights\s+reserved")),
+    ("proprietary_copyright", re.compile(r"(?:^|[^a-z0-9])(?:copyright|proprietary)(?:$|[^a-z0-9])")),
+    ("sampling_plus", re.compile(r"sampling")),
+    ("spotify", re.compile(r"spotify")),
+)
+
+BLOCKED_LOCAL_HOSTNAMES: frozenset[str] = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata",
+    "metadata.google.internal",
+})
+
+MIME_BY_EXT: Dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+}
+
+
+@dataclass(frozen=True)
+class PlaybackResolution:
+    track_id: str
+    availability_state: str
+    playable: bool
+    playback_url: Optional[str]
+    is_preview: bool
+    duration_sec: Optional[float]
+    license_id: Optional[str]
+    attribution: Optional[str]
+    source_id: Optional[str]
+    mime_type: Optional[str]
+    error_reason: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _infer_mime_type(url_or_path: Optional[str]) -> Optional[str]:
+    if not url_or_path:
+        return None
+    clean = url_or_path.split("?", 1)[0].split("#", 1)[0].lower()
+    for ext, mime in MIME_BY_EXT.items():
+        if clean.endswith(ext):
+            return mime
+    return "application/octet-stream"
+
+
+def _canonicalize_allowed_license(raw_license: Optional[str], raw_license_url: Optional[str] = None) -> Optional[str]:
+    """
+    Map verified license identifiers/URLs to canonical allowlisted IDs.
+    Returns None if not explicitly in the allowed set.
+    """
+    candidates = [s for s in (raw_license, raw_license_url) if s and str(s).strip()]
+    for cand in candidates:
+        s = str(cand).strip()
+        upper = s.upper()
+        if upper in ALLOWED_PLAYABLE_LICENSES:
+            return upper
+        low = s.lower()
+        norm = re.sub(r"[^a-z0-9]+", " ", low).strip()
+        if norm in {"cc0", "cc0 1 0", "cc0 1", "creative commons zero", "publicdomain zero 1 0"} or "creativecommons.org/publicdomain/zero/1.0" in low:
+            return "CC0-1.0"
+        if norm in {"pdm 1 0", "public domain mark 1 0", "public domain mark"} or "creativecommons.org/publicdomain/mark/1.0" in low:
+            return "PDM-1.0"
+        if norm in {"cc by 3 0", "cc by 3", "by 3 0"} or "creativecommons.org/licenses/by/3.0" in low:
+            return "CC-BY-3.0"
+        if norm in {"cc by 4 0", "cc by 4", "by 4 0"} or "creativecommons.org/licenses/by/4.0" in low:
+            return "CC-BY-4.0"
+        if norm in {"jamendo commercial", "jamendo licensing"}:
+            return "JAMENDO-COMMERCIAL"
+    return None
+
+
+def _detect_blocked_license(raw_strings: Iterable[Optional[str]]) -> Optional[str]:
+    for raw in raw_strings:
+        if not raw:
+            continue
+        low = str(raw).strip().lower()
+        for label, pattern in BLOCKED_LICENSE_REGEXES:
+            if pattern.search(low):
+                return f"blocked_license:{label}"
+    return None
+
+
+def _detect_spotify_contamination(record: Dict[str, Any]) -> Optional[str]:
+    for key in ("spotify_uri", "spotify_id", "spotify_url"):
+        val = record.get(key)
+        if val is not None and str(val).strip():
+            return f"prohibited_spotify_field:{key}"
+
+    for key in SPOTIFY_RECORD_FIELDS:
+        val = record.get(key)
+        if not val:
+            continue
+        s = str(val).strip().lower()
+        if s.startswith("spotify:") or "spotify" in s:
+            return f"prohibited_spotify_reference:{key}"
+        parsed = urlsplit(s)
+        host = (parsed.hostname or "").lower()
+        if any(host == dom or host.endswith("." + dom) for dom in SPOTIFY_URL_HOSTS):
+            return f"prohibited_spotify_host:{host}"
+        if "scdn.co" in s:
+            return f"prohibited_spotify_cdn:{key}"
+    return None
+
+
+def _is_non_public_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _validate_public_http_url(url: str) -> Optional[str]:
+    """
+    Validate an http/https URL against SSRF targets.
+    Returns an error reason string if unsafe, or None if valid & public.
+    """
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return f"unsafe_url_scheme:{scheme}"
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "ssrf_missing_hostname"
+    if host in BLOCKED_LOCAL_HOSTNAMES or host.endswith((".local", ".internal", ".localhost", ".localdomain")):
+        return f"ssrf_blocked_internal_host:{host}"
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _is_non_public_ip(ip_obj):
+            return f"ssrf_blocked_ip:{ip_obj}"
+        return None
+    except ValueError:
+        pass
+
+    if "." not in host:
+        return f"ssrf_blocked_single_label_host:{host}"
+
+    # DNS resolution check (blocks domains resolving to loopback/private/link-local IPs)
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            addr_str = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr_str)
+                if _is_non_public_ip(resolved_ip):
+                    return f"ssrf_blocked_resolved_ip:{resolved_ip}"
+            except ValueError:
+                continue
+    except socket.gaierror:
+        # Offline environments cannot resolve public domains like archive.org;
+        # literal private IPs and internal hostnames are already blocked above.
+        pass
+
+    return None
+
+
+def _has_traversal_segments(raw_path: str) -> bool:
+    if "\x00" in raw_path:
+        return True
+    decoded_once = unquote(raw_path)
+    decoded_twice = unquote(decoded_once)
+    for candidate in (raw_path, decoded_once, decoded_twice):
+        normalized = candidate.replace("\\", "/")
+        parts = [seg for seg in normalized.split("/") if seg]
+        if ".." in parts:
+            return True
+    return False
+
+
+def _is_silent_or_placeholder_file(path: Path) -> Tuple[bool, Optional[str]]:
+    """
+    Detect empty files, legacy silent placeholder MP3s (`cd0f7e9949f84e1f`),
+    repeated MPEG dummy frames, or zero-amplitude WAV waveforms (including 24-bit PCM).
+    """
+    if not path.exists() or not path.is_file():
+        return True, "audio_file_missing"
+
+    raw = path.read_bytes()
+    if len(raw) == 0:
+        return True, "empty_audio_file"
+
+    sha_prefix = hashlib.sha256(raw).hexdigest()[:16]
+    if sha_prefix == LEGACY_SILENT_MP3_PREFIX:
+        return True, f"legacy_silent_placeholder_rejected:{LEGACY_SILENT_MP3_PREFIX}"
+
+    ext = path.suffix.lower()
+    if ext == ".wav":
+        try:
+            with wave.open(str(path), "rb") as wf:
+                frames = wf.readframes(wf.getnframes())
+                sw = wf.getsampwidth()
+                if sw == 2:
+                    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float64) / 32768.0
+                elif sw == 3:
+                    raw_u8 = np.frombuffer(frames, dtype=np.uint8).reshape(-1, 3)
+                    padded = np.empty((raw_u8.shape[0], 4), dtype=np.uint8)
+                    padded[:, 1:] = raw_u8
+                    padded[:, 0] = 0
+                    samples = (padded.view("<i4").ravel() >> 8).astype(np.float64) / 8388608.0
+                elif sw == 4:
+                    samples = np.frombuffer(frames, dtype=np.int32).astype(np.float64) / 2147483648.0
+                elif sw == 1:
+                    samples = (np.frombuffer(frames, dtype=np.uint8).astype(np.float64) - 128.0) / 128.0
+                else:
+                    return True, f"unsupported_wav_sample_width:{sw}"
+
+                if samples.size == 0:
+                    return True, "wav_zero_frames"
+                rms = float(np.sqrt(np.mean(samples ** 2)))
+                rms_dbfs = 20.0 * math.log10(rms) if rms > 1e-12 else -120.0
+                if rms_dbfs < -55.0:
+                    return True, f"silent_wav_rejected:rms_dbfs={rms_dbfs:.2f}"
+                return False, None
+        except Exception as exc:
+            return True, f"wav_decode_error:{exc}"
+
+    zero_frac = raw.count(0) / len(raw)
+    dummy_sync = raw.count(b"\xff\xfb\x90\x00")
+    if (ext == ".mp3" and zero_frac > 0.95 and dummy_sync > 0) or zero_frac > 0.98:
+        return True, "silent_mpeg_placeholder_rejected"
+
+    return False, None
+
+
+class PlaybackService:
+    """
+    Provider-independent playback resolution and health state manager.
+    """
+
+    def __init__(
+        self,
+        *,
+        data_dir: Optional[Path] = None,
+        catalog_records: Optional[Iterable[Dict[str, Any]]] = None,
+        verify_disk_assets: bool = True,
+        allowed_roots: Optional[Sequence[Path]] = None,
+    ) -> None:
+        self.data_dir = Path(data_dir) if data_dir is not None else DATA_DIR
+        self.verify_disk_assets = verify_disk_assets
+        self._records_by_id: Dict[str, Dict[str, Any]] = {}
+        self._error_registry: Dict[str, Dict[str, str]] = {}
+
+        self._mount_map: Dict[str, Path] = {
+            "/real-audio/": (self.data_dir / "real_catalog_previews").resolve(),
+            "/real-assessment-audio/": (self.data_dir / "real_assessment_audio").resolve(),
+            "/assessment-audio/": (self.data_dir / "assessment_audio").resolve(),
+            "/audio/": (self.data_dir / "clips").resolve(),
+        }
+        default_roots = list(self._mount_map.values())
+        self._allowed_roots: Tuple[Path, ...] = tuple(
+            Path(r).resolve() for r in (allowed_roots if allowed_roots is not None else default_roots)
+        )
+
+        if catalog_records is not None:
+            self.register_records(catalog_records)
+
+    def load_catalog_file(self, path: Path) -> int:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(payload, list):
+            items = payload
+        elif isinstance(payload, dict):
+            items = payload.get("tracks") or payload.get("clips") or []
+        else:
+            items = []
+        self.register_records(items)
+        return len(items)
+
+    def register_records(self, records: Iterable[Dict[str, Any]]) -> None:
+        for rec in records:
+            tid = str(rec.get("track_id") or rec.get("asset_id") or "").strip()
+            if tid:
+                self._records_by_id[tid] = dict(rec)
+
+    def report_playback_error(self, track_id: str, reason: str = "playback_stream_error") -> PlaybackResolution:
+        """
+        Record a runtime playback / expired-URL error so subsequent resolutions
+        cleanly return `temporarily_unavailable` instead of falling back to fake audio.
+        """
+        tid = str(track_id).strip()
+        clean_reason = str(reason or "playback_stream_error").strip()
+        self._error_registry[tid] = {
+            "reason": clean_reason,
+            "reported_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        rec = self._records_by_id.get(tid, {"track_id": tid})
+        return self.resolve_track(rec)
+
+    def recover_track(
+        self,
+        track_id: str,
+        *,
+        new_playback_url: Optional[str] = None,
+        new_availability_state: Optional[str] = None,
+    ) -> PlaybackResolution:
+        """Clear a transient playback error (e.g. after refreshing an expired URL)."""
+        tid = str(track_id).strip()
+        self._error_registry.pop(tid, None)
+        rec = dict(self._records_by_id.get(tid, {"track_id": tid}))
+        if new_playback_url is not None:
+            rec["playback_url"] = new_playback_url
+        if new_availability_state is not None:
+            rec["availability_state"] = new_availability_state
+        if tid in self._records_by_id:
+            self._records_by_id[tid] = rec
+        return self.resolve_track(rec)
+
+    def _resolve_local_file(self, url_or_path: str) -> Tuple[Optional[Path], Optional[str]]:
+        """
+        Strictly resolve a mounted local audio URL or allowed file path.
+        Returns `(resolved_path, error_reason)`. Never returns paths outside
+        canonicalized mount bases or `self._allowed_roots`.
+        """
+        if _has_traversal_segments(url_or_path):
+            return None, "path_traversal_rejected"
+
+        for prefix, base_resolved in self._mount_map.items():
+            if url_or_path.startswith(prefix):
+                rel = unquote(url_or_path[len(prefix) :]).lstrip("/\\")
+                if not rel or _has_traversal_segments(rel):
+                    return None, "path_traversal_rejected"
+                target = (base_resolved / rel).resolve()
+                if not target.is_relative_to(base_resolved):
+                    return None, "path_traversal_outside_mount"
+                return target, None
+
+        # Non-mount local path: only allow if strictly inside explicit self._allowed_roots
+        parsed = urlsplit(url_or_path)
+        if parsed.scheme and len(parsed.scheme) > 1:
+            # Handled as URL elsewhere; never treat scheme URLs as local files
+            return None, f"unsafe_url_scheme:{parsed.scheme.lower()}"
+
+        raw_candidate = Path(unquote(url_or_path))
+        if raw_candidate.is_absolute():
+            resolved = raw_candidate.resolve()
+            if any(resolved.is_relative_to(root) for root in self._allowed_roots):
+                return resolved, None
+            return None, "path_outside_allowed_roots"
+
+        # Relative path fallback: resolve ONLY inside self.data_dir / allowed_roots
+        for root in self._allowed_roots:
+            resolved = (root / raw_candidate).resolve()
+            if resolved.is_relative_to(root) and resolved.exists():
+                return resolved, None
+        data_resolved = self.data_dir.resolve()
+        rel_in_data = (data_resolved / raw_candidate).resolve()
+        if rel_in_data.is_relative_to(data_resolved) and any(
+            rel_in_data.is_relative_to(root) for root in self._allowed_roots
+        ):
+            return rel_in_data, None
+        return None, "path_outside_allowed_roots"
+
+    def _validate_candidate_url(self, candidate_url: str) -> Tuple[str, Optional[Path], Optional[str]]:
+        """
+        Validate a candidate playback URL or local mount path BEFORE any disk check.
+        Returns `(kind, local_path_or_none, error_reason_or_none)` where `kind` is
+        `"local"`, `"remote"`, or `"invalid"`.
+        """
+        if any(candidate_url.startswith(prefix) for prefix in self._mount_map):
+            local_path, err = self._resolve_local_file(candidate_url)
+            if err:
+                return "invalid", None, err
+            return "local", local_path, None
+
+        parsed = urlsplit(candidate_url)
+        scheme = parsed.scheme.lower()
+
+        # Windows drive letters like C:\... have len(scheme) == 1
+        if scheme and len(scheme) > 1:
+            if scheme in {"http", "https"}:
+                ssrf_err = _validate_public_http_url(candidate_url)
+                if ssrf_err:
+                    return "invalid", None, ssrf_err
+                return "remote", None, None
+            return "invalid", None, f"unsafe_url_scheme:{scheme}"
+
+        local_path, err = self._resolve_local_file(candidate_url)
+        if err:
+            return "invalid", None, err
+        return "local", local_path, None
+
+    def _extract_license_info(self, rec: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        license_id = rec.get("license_id") or rec.get("license") or rec.get("usage_rights")
+        attribution = rec.get("attribution")
+        source_id = rec.get("source_id") or rec.get("provenance")
+        return (
+            str(license_id).strip() if license_id else None,
+            str(attribution).strip() if attribution else None,
+            str(source_id).strip() if source_id else None,
+        )
+
+    def resolve_by_id(self, track_id: str) -> PlaybackResolution:
+        tid = str(track_id).strip()
+        if tid not in self._records_by_id:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="temporarily_unavailable",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=None,
+                license_id=None,
+                attribution=None,
+                source_id=None,
+                mime_type=None,
+                error_reason="track_not_found",
+            )
+        return self.resolve_track(self._records_by_id[tid])
+
+    def resolve_track(self, record: Dict[str, Any]) -> PlaybackResolution:
+        tid = str(record.get("track_id") or record.get("asset_id") or "").strip()
+        license_id, attribution, source_id = self._extract_license_info(record)
+        duration_raw = record.get("duration_sec")
+        duration_sec = float(duration_raw) if isinstance(duration_raw, (int, float)) else None
+
+        candidate_url_raw = (
+            record.get("playback_url")
+            or record.get("local_audio_url")
+            or record.get("audio_url")
+            or record.get("preview_url")
+            or record.get("url")
+            or record.get("source_audio_url")
+            or ""
+        )
+        candidate_url = str(candidate_url_raw).strip() or None
+
+        # 1. Runtime error registry (expired URL / stream failure)
+        if tid and tid in self._error_registry:
+            err = self._error_registry[tid]["reason"]
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="temporarily_unavailable",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=err,
+            )
+
+        # 2. Comprehensive Spotify & blocked-license check -> quarantined
+        spotify_err = _detect_spotify_contamination(record)
+        blocked_lic_err = _detect_blocked_license(
+            [license_id, record.get("license_url"), record.get("usage_rights"), record.get("license")]
+        )
+        declared_state = str(record.get("availability_state") or record.get("availability") or "").strip()
+
+        if spotify_err or blocked_lic_err or declared_state == "quarantined" or bool(record.get("quarantined")):
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="quarantined",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=spotify_err or blocked_lic_err or str(record.get("error_reason") or "quarantined_record"),
+            )
+
+        # 3. Fail closed on unrecognized declared availability state
+        if declared_state and declared_state not in AVAILABILITY_STATES:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="quarantined",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=f"unrecognized_availability_state:{declared_state}",
+            )
+
+        # 4. Explicit metadata_only or temporarily_unavailable
+        if declared_state == "metadata_only":
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="metadata_only",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=record.get("error_reason") or "metadata_only_no_audio_rights",
+            )
+
+        if declared_state == "temporarily_unavailable":
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="temporarily_unavailable",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=record.get("error_reason") or "source_temporarily_unavailable",
+            )
+
+        # 5. Rights unverified / fail-closed license allowlist gate
+        canonical_license = _canonicalize_allowed_license(license_id, record.get("license_url"))
+        if declared_state == "rights_unverified" or canonical_license is None:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="rights_unverified",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=str(record.get("error_reason") or "unverified_or_non_allowlisted_license"),
+            )
+
+        # 6. No audio URL -> metadata_only
+        if not candidate_url:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="metadata_only",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=canonical_license,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason="no_playable_audio_url",
+            )
+
+        # 7. Validate URL scheme, SSRF, and path traversal BEFORE any disk verification
+        url_kind, local_path, url_err = self._validate_candidate_url(candidate_url)
+        if url_kind == "invalid" or url_err is not None:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="quarantined",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=canonical_license,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=url_err or "invalid_playback_url",
+            )
+
+        # 8. Verify local disk asset (rejects missing files and silent dummy MP3s!)
+        if url_kind == "local" and local_path is not None and self.verify_disk_assets:
+            if not local_path.exists():
+                return PlaybackResolution(
+                    track_id=tid,
+                    availability_state="temporarily_unavailable",
+                    playable=False,
+                    playback_url=None,
+                    is_preview=False,
+                    duration_sec=duration_sec,
+                    license_id=canonical_license,
+                    attribution=attribution,
+                    source_id=source_id,
+                    mime_type=None,
+                    error_reason=f"audio_file_missing:{local_path.name}",
+                )
+            is_bad, bad_reason = _is_silent_or_placeholder_file(local_path)
+            if is_bad:
+                return PlaybackResolution(
+                    track_id=tid,
+                    availability_state="metadata_only",
+                    playable=False,
+                    playback_url=None,
+                    is_preview=False,
+                    duration_sec=duration_sec,
+                    license_id=canonical_license,
+                    attribution=attribution,
+                    source_id=source_id,
+                    mime_type=None,
+                    error_reason=bad_reason,
+                )
+
+        # 9. Valid playable or preview-only stream
+        final_state = (
+            declared_state
+            if declared_state in PLAYABLE_STATES
+            else ("verified_preview_only" if bool(record.get("is_preview")) else "verified_playable")
+        )
+        is_preview = True if final_state == "verified_preview_only" else bool(record.get("is_preview", False))
+
+        return PlaybackResolution(
+            track_id=tid,
+            availability_state=final_state,
+            playable=True,
+            playback_url=candidate_url,
+            is_preview=is_preview,
+            duration_sec=duration_sec,
+            license_id=canonical_license,
+            attribution=attribution,
+            source_id=source_id,
+            mime_type=record.get("mime_type") or _infer_mime_type(candidate_url),
+            error_reason=None,
+        )
