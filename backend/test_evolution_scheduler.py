@@ -61,9 +61,24 @@ def test_evolution_scheduler(tmp_path, monkeypatch):
 
             user_id_str = str(user.id)
 
+        from starlette.requests import Request
+        import main
+
+        token = main.make_session_token(user_id_str)
+        fake_req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": f"/evolution/timeline/{user_id_str}",
+                "headers": [(b"authorization", f"Bearer {token}".encode("utf-8"))],
+                "query_string": b"",
+            }
+        )
+
         with TestSessionLocal() as db:
             timeline = get_timeline(
                 user_id_str,
+                fake_req,
                 since=None,
                 until=None,
                 downsample=None,

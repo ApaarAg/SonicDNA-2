@@ -196,7 +196,7 @@ def test_workflow_2_and_6_demo_mode_analysis_and_sonic_dna_persistence():
         assert len(timeline) >= 1
         assert timeline[0].get("archetype_id") == 0
 
-        evo = client.get(f"/evolution/history/{uid}")
+        evo = client.get(f"/evolution/history/{uid}", params={"session_token": token})
         assert evo.status_code == 200
         snapshots = evo.json().get("snapshots", [])
         assert len(snapshots) >= 1

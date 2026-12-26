@@ -1,44 +1,41 @@
-# SonicDNA-2 — M6 Verification & Test Results
+# SonicDNA-2 — M7 Verification & Test Results
 
-**Verified Commit:** `57c9c67` (`recovery/integration`)  
+**Code State:** `recovery/integration` (`0252eb9` + M7 QA test updates)  
 **Python Environment:** `C:\Users\apaar\.gemini\antigravity\brain\e29ba54d-4513-4a5a-8bac-c881c4c208d9\scratch\audit_venv\Scripts\python.exe` (Python `3.14.10`, `pytest 8.4.2`)  
 **Live Server:** `uvicorn main:app --host 127.0.0.1 --port 8000` (`DISABLE_EMAIL_SCHEDULER=1`)
 
 ---
 
-## 1. Automated Backend, Adaptive Listeners & Evaluation Suite
+## 1. Automated Backend, Security, Catalog & Evaluation Suites
 
-Executed in `C:\Users\apaar\.gemini\antigravity\scratch\SonicDNA-2\backend` on `57c9c67`:
 ```powershell
-& $py -m pytest -v --ignore=test_live_e2e_suite.py
+Set-Location backend
+& $py -m pytest -q --ignore=test_live_e2e_suite.py
 ```
-- **Result:** **144 passed, 0 failed** (53 warnings) in **37.43s** (exit code `0`)
-- **M6 Suite Highlights:**
-  - `test_m6_adaptive_listeners.py` (**13 passed**): all 10 Phase 11 synthetic listener personas (`consistent`, `contradictory`, `genre_restricted`, `exploratory`, `instrumental_only`, `multilingual`, `frequent_skipper`, `answer_altering_back`, `early_exit_incomplete`, `returning_user_versions_feedback_reset`), `/assessment/compare` & `/assessment/answer` replay idempotency, 24-WAV `RIFF` streaming (`verify_assessment_audio_catalog()` `ok: true`), and mocked `GeminiProviderAdapter` retry/timeout/Pydantic/privacy/Spotify-block checks.
-  - `test_recommendation_evaluation.py` (**9 passed**): Precision@K, Recall@K, NDCG@K, `duplicate_rate == 0.0`, `negative_preference_violation_rate == 0.0`, scalar `genre` ILD, all 5 discovery modes, `experimental_discovery` exceeding old `0.20` cap, and `focus_study` vs `exercise_high_energy` context conditioning.
-  - `hybrid_recommendation_test.py` (**3 passed**): non-Spotify `independent_catalog` provenance, zero `spotify.com` / `spotify:track:` leakage, DB cache hits/clear.
-  - All existing M0–M5 regression, OAuth, calibration, contracts, diagnostics, flow, and workflow suites: **119 passed**.
+- **Result:** **150 passed, 0 failed** (54 warnings) in **35.47s** (exit code `0`)
+  - Includes all 144 M0–M6 tests + 6 new tests in `backend/test_m7_security_and_catalog.py` (secondary router auth/IDOR, `POST /feedback/events` raw-token non-leak, `token_security.py` Groq decoupling, `SONICDNA_REQUIRE_POSTGRES=1` guard, 260-track catalog integrity, continuous personalization dedup/context/skip neutrality).
 
----
+## 2. Live HTTP E2E Suite (`http://127.0.0.1:8000`)
 
-## 2. Live HTTP E2E Suite & Static Checks
+```powershell
+& $py -m pytest -v test_live_e2e_suite.py
+```
+- **Result:** **4 passed, 0 failed** (1 warning) in **1.36s**.
 
-- **`pytest -v test_live_e2e_suite.py` (`http://127.0.0.1:8000`):** **4 passed, 0 failed** (1 warning) in **1.13s**
-- **`node --check` on inline `<script>` blocks:**
-  - `PASS frontend/login.html` (`2` scripts)
-  - `PASS frontend/index.html` (`22` scripts)
-- **Route uniqueness:** `DUPS: {}` across `main.app.routes`
+## 3. Reproducible M7 Evaluation Benchmark (`run_m7_benchmark.py --k 10`)
 
----
+- **Command:** `python run_m7_benchmark.py --k 10 --output ..\docs\product\m7_benchmark_results.json`
+- **`baseline_popularity`:** P@10 `0.0950`, R@10 `0.0380`, NDCG@10 `0.0603`, ILD_G `0.191`, Cov `0.3192`, NegV% `0.31%`, CtxRel `0.8271`
+- **`m6_v1`:** P@10 `0.5300`, R@10 `0.2120`, NDCG@10 `0.3646`, ILD_G `0.353`, Cov `0.5885`, NegV% `0.00%`, CtxRel `0.8765`
+- **`m7_v2`:** P@10 **`0.5450`**, R@10 **`0.2180`**, NDCG@10 **`0.3882`**, ILD_G **`0.353`**, Cov `0.5692`, Dup% **`0.00%`**, NegV% **`0.00%`**, Gini **`0.000`**, CtxRel **`0.8937`**
 
-## 3. Live Chrome Browser Verification (M6)
+## 4. Static, Syntax & Docker Config Checks
 
-Verified end to end at `http://127.0.0.1:8000/` (`m6live_1798093000@example.com`, desktop `1280x960` & mobile `390x844`):
-- **Step 01 Boundary & Start:** Spotify/Demo explicitly framed as showcase/export only; `Japan` selected; `POST /assessment/start` returned `200`.
-- **A/B Audio Comparison:** `#clip-a-card` vs `#clip-b-card`, `#pair-why-banner`, adaptive range `8–30` telemetry, 6 response buttons, `/assessment-audio/clip_a07.wav` streamed HTTP `206` (`audio/wav`), Replay fired `is_replay: true` (`200`) without advancing, `Skip` kept count/confidence neutral, live 16D drawer updated.
-- **Adaptive Question & Back:** `#adaptive-question-text`, `#question-why-pill`, `.adaptive-opt-btn`, `#quiz-prev` (`POST /assessment/back` `200`) restored previous comparison cleanly, 2 adaptive questions submitted via `POST /assessment/answer` (`200`).
-- **16D Sonic DNA, Blend & Versioning:** `POST /assessment/complete` (`200`) rendered 16D panel with confidence/uncertainty/explanations, softmax archetype blend (`50%/20%/12%...`), `VERSIONS: 1 -> 2` on `.dim-adjust-save` (`POST /profile/correct` `200`).
-- **5 Discovery Modes & Feedback:** `#rec-intent` contained all 5 modes; `experimental_discovery` refresh returned `200`; clicking card opened no `sonicdna:track:` URL; `like`, `skip` (`is_explicit: false`, neutral), and `dislike` (`is_explicit: true`, `version_number: 4`, filtered track) all returned `200`.
-- **Reload Persistence & Mobile `390x844`:** Reload restored `profile_v2` (`VERSIONS: 4`, 16 sliders) via `GET /auth/me`; mobile `390x844` had `scrollWidth: 390`, `overflowPx: 0`, header unclipped.
-- **Console Errors:** **0** (`1` standard Tailwind CDN warning)
-- **HTTP `>=400` Failures:** **0**
+- **`node --check`:** `PASS frontend/login.html (2 scripts)`, `PASS frontend/index.html (22 scripts)`
+- **FastAPI Route Uniqueness:** `DUPS: {}`
+- **`docker compose config --quiet`:** exit code **`0`**
+- **`docker info`:** exit code `1` (Docker Desktop daemon `dockerDesktopLinuxEngine` not running locally; live `docker build` deferred to CI/host with running daemon).
+
+## 5. Live Chrome Browser Verification Status
+
+- Chrome DevTools MCP (`list_pages`) timed out waiting for the **"Allow remote debugging?"** confirmation dialog in Chrome (`context deadline exceeded`). Browser visual re-verification of the M7 `390px` `#sonic-16d-panel` slider fix is pending user approval of that dialog (prior M6 Chrome E2E verification passed cleanly with 0 console/HTTP errors).

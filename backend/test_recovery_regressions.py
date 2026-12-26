@@ -213,6 +213,7 @@ def test_uuid_str_support_across_routers():
 
         client.post("/leaderboard/recalculate")
 
+        headers = {"Authorization": f"Bearer {token}"}
         for path in [
             f"/evolution/history/{uid}",
             f"/identity/{uid}",
@@ -220,7 +221,7 @@ def test_uuid_str_support_across_routers():
             f"/leaderboard/me?user_id={uid}",
             f"/share-manager/my-links?user_id={uid}",
         ]:
-            res = client.get(path)
+            res = client.get(path, headers=headers)
             if path in (f"/identity/{uid}", f"/leaderboard/me?user_id={uid}"):
                 assert res.status_code in (200, 404), f"GET {path} returned {res.status_code}: {res.text}"
             else:

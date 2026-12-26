@@ -77,3 +77,22 @@
 - **`m6/qa-adaptive-suites` (`0d2de5c`, `d156cfc` -> merged `57c9c67`)**
   - Created `backend/test_m6_adaptive_listeners.py` (all 10 Phase 11 synthetic listener personas, 24-WAV streaming, replay idempotency, mocked Gemini retries/compliance/logging), expanded `backend/test_recommendation_evaluation.py` (9 tests incl. IR metrics, 5 modes, context conditioning), and updated `backend/hybrid_recommendation_test.py` for non-Spotify compliance.
   - Review fix (`d156cfc`): fixed `_default_question_chooser` bank lookup, Listener 2 polarity, Listener 5/2 non-vacuous branch/probe assertions, `/assessment/answer` idempotency, `mode` field name, and `SonicDnaExplanationResponse` mock keys.
+
+---
+
+## M7 Recommendation Intelligence, Catalog Expansion & Production Readiness (`d8ec82d` .. `0252eb9`)
+
+- **`m7/router-auth-hardening` (`e562554`, `08f362e` -> merged `eeb4a0d`)**
+  - Created `backend/router_auth.py` (`require_authenticated_user`, `require_admin_request`).
+  - Hardened all 6 secondary modular routers (`genome_evolution.py`, `share_manager.py`, `leaderboards.py`, `identity_narratives.py`, `social_constellation.py`, `music_atlas.py`), fixing `share_manager.get_share_stats` scoping leak, sanitizing `leaderboards` HTTP `500` details, replacing undefined `WEIGHT_ENGAGEMENT` with `WEIGHT_SOCIAL_ENGAGEMENT`, and closing `POST /identity/compatibility/generate` `comparison_id` IDOR (`08f362e`).
+- **`m7/spotify-and-mobile-fixes` (`d8ec82d` -> merged `7401b45`)**
+  - Fixed `POST /feedback/events` raw `session_token` logging (`sha256[:16]`), fixed `share_mgr_router` startup log typo (`/share-manager/...`), hardened `POST /recommendations/playlist` token refresh (`401`), added `access_tier_note` to `GET /spotify/capabilities`, removed `GROQ_API_KEY` from `backend/token_security.py`, and honored `SONICDNA_REQUIRE_POSTGRES=1` in `backend/app_database.py`.
+- **`m7/infra-and-mobile-ui` (`afe730c` -> merged `76610e2`)**
+  - Created `.dockerignore`, hardened `Dockerfile` (`USER sonicdna`, `HEALTHCHECK`), updated `docker-compose.yml` env pass-through & healthcheck, added `postgres16-schema-check` job in `.github/workflows/ci.yml`, aligned `.env.example` & `backend/.env.production.example`, fixed `390px` `#sonic-16d-panel` `.dim-adjust-slider` + `Adjust` vertical stacking & tap targets, and added `:focus-visible` & `aria-label` accessibility polish in `frontend/index.html`.
+- **`m7/catalog-and-ranking` (`25d05b9`, `bbb41ac` -> merged `0252eb9`)**
+  - Expanded `backend/independent_catalog.py` from 104 to **260** zero-duplicate tracks (20 × 13 regions, 260 artists, 33 languages, `availability`, `album`, `subgenre`, `duration_sec`, integrity validators).
+  - Hardened `backend/preference_schema.py` (deduplication, decay, weighting, context isolation, long-term vs short-term EMA separation).
+  - Structured `backend/recommendations.py` into 8 deterministic ranking stages supporting `m7_v2`, `m6_v1`, and `baseline_popularity`, standardized canonical `acoustic_vs_electronic` polarity across catalog/recs/benchmark, and forwarded `event_id` + 30-day `decay_factor` (`bbb41ac`).
+  - Added `compute_catalog_coverage`, `compute_artist_concentration`, `compute_context_relevance` to `backend/evaluation.py` and created `backend/run_m7_benchmark.py`.
+- **M7 QA & Regression Updates (`backend/test_m7_security_and_catalog.py`, `hybrid_recommendation_test.py`, `test_m5_product_workflows.py`, `test_evolution_scheduler.py`, `test_recovery_regressions.py`):**
+  - Added 6 targeted M7 tests, added `sonicdna_original_catalog_v2` to `hybrid_recommendation_test.py` allowlist, and updated legacy router tests to supply valid owner `session_token` headers after enforcing `SD2-002` auth.
