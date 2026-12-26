@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import (
     JSON,
@@ -55,6 +55,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -744,8 +745,10 @@ router = APIRouter(
 )
 def create_snapshot(
     payload: SnapshotCreate,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> SnapshotOut:
+    require_authenticated_user(request, expected_user_id=payload.user_id)
     service = EvolutionService(db)
     snap = service.create_snapshot(payload)
     return SnapshotOut.model_validate(snap)
@@ -763,6 +766,7 @@ def create_snapshot(
 )
 def get_history(
     user_id: str,
+    request: Request,
     limit: int = Query(
         MAX_HISTORY_LIMIT,
         ge=1,
@@ -777,6 +781,7 @@ def get_history(
     ),
     db: Session = Depends(get_db),
 ) -> HistoryResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = EvolutionService(db)
     return service.get_history(user_id=user_id, limit=limit, since=since, until=until)
 
@@ -789,8 +794,10 @@ def get_history(
 )
 def get_latest(
     user_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> SnapshotOut:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = EvolutionService(db)
     return service.get_latest(user_id=user_id)
 
@@ -809,6 +816,7 @@ def get_latest(
 )
 def get_timeline(
     user_id: str,
+    request: Request,
     since: Optional[datetime] = Query(None, description="Start of window (ISO-8601)."),
     until: Optional[datetime] = Query(None, description="End of window (ISO-8601)."),
     downsample: Optional[int] = Query(
@@ -822,6 +830,7 @@ def get_timeline(
     ),
     db: Session = Depends(get_db),
 ) -> TimelineResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = EvolutionService(db)
     return service.get_timeline(
         user_id=user_id,
@@ -848,10 +857,12 @@ def get_timeline(
 )
 def get_trends(
     user_id: str,
+    request: Request,
     since: Optional[datetime] = Query(None, description="Start of analysis window (ISO-8601)."),
     until: Optional[datetime] = Query(None, description="End of analysis window (ISO-8601)."),
     db: Session = Depends(get_db),
 ) -> TrendsResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = EvolutionService(db)
     return service.get_trends(user_id=user_id, since=since, until=until)
 

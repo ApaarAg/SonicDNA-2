@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (
     JSON,
@@ -62,6 +62,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -838,6 +839,7 @@ def get_constellation(
 )
 def get_neighbours(
     user_id: str,
+    request: Request,
     limit: int = Query(
         DEFAULT_NEIGHBOURS,
         ge=1,
@@ -859,6 +861,7 @@ def get_neighbours(
     ),
     db: Session = Depends(get_db),
 ) -> NeighboursResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = ConstellationService(db)
     return service.get_neighbours(
         user_id=user_id,
@@ -880,8 +883,10 @@ def get_neighbours(
 )
 def get_cluster(
     user_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> ClusterResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = ConstellationService(db)
     return service.get_cluster(user_id=user_id)
 

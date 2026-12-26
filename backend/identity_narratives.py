@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (
     JSON,
@@ -66,6 +66,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -1348,8 +1349,10 @@ router = APIRouter(
 )
 def generate_identity(
     req: GenerateIdentityRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> IdentityReadingOut:
+    require_authenticated_user(request, expected_user_id=req.user_id)
     return IdentityNarrativeService(db).generate(req)
 
 
@@ -1361,8 +1364,10 @@ def generate_identity(
 )
 def get_identity(
     user_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> IdentityReadingOut:
+    require_authenticated_user(request, expected_user_id=user_id)
     return IdentityNarrativeService(db).get_latest(user_id)
 
 
@@ -1377,8 +1382,10 @@ def get_identity(
 )
 def get_evolution_narrative(
     user_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> EvolutionNarrativeOut:
+    require_authenticated_user(request, expected_user_id=user_id)
     return IdentityNarrativeService(db).get_evolution_narrative(user_id)
 
 
@@ -1390,8 +1397,22 @@ def get_evolution_narrative(
 )
 def get_compatibility(
     comparison_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> CompatibilityReadingOut:
+    caller_id = require_authenticated_user(request)
+    existing = (
+        db.query(CompatibilityReading)
+        .filter(CompatibilityReading.comparison_id == comparison_id)
+        .first()
+    )
+    if existing is not None:
+        participants = {str(existing.user_a_id).lower(), str(existing.user_b_id).lower()}
+        if caller_id.lower() not in participants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: you are not a participant in this compatibility reading.",
+            )
     return IdentityNarrativeService(db).get_compatibility(comparison_id)
 
 
@@ -1407,10 +1428,38 @@ def get_compatibility(
     ),
 )
 def generate_compatibility(
+    request: Request,
     comparison_id: str = Query(..., description="Stable identifier for this user pair."),
     req: GenerateCompatibilityRequest = ...,
     db: Session = Depends(get_db),
 ) -> CompatibilityReadingOut:
+    caller_id = require_authenticated_user(request)
+    participants = {str(req.user_a_id).lower(), str(req.user_b_id).lower()}
+    if caller_id.lower() not in participants:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: caller must be one of the compared users.",
+        )
+    existing = (
+        db.query(CompatibilityReading)
+        .filter(CompatibilityReading.comparison_id == comparison_id)
+        .first()
+    )
+    if existing is not None:
+        existing_participants = {
+            str(existing.user_a_id).lower(),
+            str(existing.user_b_id).lower(),
+        }
+        if caller_id.lower() not in existing_participants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: you are not a participant in this compatibility reading.",
+            )
+        if participants != existing_participants:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: comparison_id belongs to a different user pair.",
+            )
     return IdentityNarrativeService(db).get_compatibility(comparison_id, req)
 
 
