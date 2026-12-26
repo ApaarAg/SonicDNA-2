@@ -57,7 +57,7 @@ from enum import Enum
 from math import ceil
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import (
@@ -84,6 +84,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_admin_request, require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -667,7 +668,7 @@ class LeaderboardService:
             self.db.commit()
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Recalculation failed: {exc}",
+                detail="Recalculation failed due to an internal error.",
             )
 
         duration_ms = round((time.monotonic() - started) * 1000, 1)
@@ -962,9 +963,11 @@ def get_by_archetype(
     ),
 )
 def get_my_rank(
+    request: Request,
     user_id: str = Query(..., description="The authenticated user's ID."),
     db: Session = Depends(get_db),
 ) -> MyRankResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     return LeaderboardService(db).get_my_rank(user_id)
 
 
@@ -999,8 +1002,10 @@ def get_stats(
 def recalculate(
     payload: RecalculateRequest,
     background_tasks: BackgroundTasks,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> RecalculateResponse:
+    require_admin_request(request)
     return LeaderboardService(db).recalculate(
         requested_by = payload.requested_by_user_id,
         scope        = payload.scope,

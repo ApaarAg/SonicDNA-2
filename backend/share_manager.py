@@ -58,6 +58,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_admin_request, require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -354,7 +355,10 @@ class ShareManagerService:
     def _is_expired(self, link: ShareLink) -> bool:
         if link.expires_at is None:
             return False
-        return datetime.now(timezone.utc) > link.expires_at
+        exp = link.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) > exp
 
     def _build_share_url(self, code: str, share_type: ShareType) -> str:
         paths: Dict[ShareType, str] = {
@@ -551,16 +555,23 @@ class ShareManagerService:
 
         total_shares:      int   = q.count()
         total_active:      int   = q.filter(ShareLink.is_active == True).count()  # noqa: E712
-        total_clicks:      int   = self.db.query(func.coalesce(func.sum(ShareLink.clicks),      0)).scalar() or 0
-        total_completions: int   = self.db.query(func.coalesce(func.sum(ShareLink.completions), 0)).scalar() or 0
+        total_clicks:      int   = (
+            q.with_entities(func.coalesce(func.sum(ShareLink.clicks), 0)).scalar() or 0
+        )
+        total_completions: int   = (
+            q.with_entities(func.coalesce(func.sum(ShareLink.completions), 0)).scalar() or 0
+        )
         conversion_rate:   float = round(total_completions / total_clicks, 4) if total_clicks > 0 else 0.0
 
         # Top share type by completion count
+        top_type_q = self.db.query(
+            ShareLink.share_type,
+            func.sum(ShareLink.completions).label("total_completions"),
+        )
+        if user_id is not None:
+            top_type_q = top_type_q.filter(ShareLink.user_id == user_id)
         top_type_row = (
-            self.db.query(
-                ShareLink.share_type,
-                func.sum(ShareLink.completions).label("total_completions"),
-            )
+            top_type_q
             .group_by(ShareLink.share_type)
             .order_by(func.sum(ShareLink.completions).desc())
             .first()
@@ -677,8 +688,10 @@ compat_router = APIRouter(
 )
 def create_share_link(
     payload: ShareCreateRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> ShareLinkOut:
+    require_authenticated_user(request, expected_user_id=payload.user_id)
     service = ShareManagerService(db)
     link = service.create_link(payload)
     return ShareLinkOut.from_orm_with_rate(link)
@@ -694,10 +707,12 @@ def create_share_link(
     ),
 )
 def get_my_links(
+    request: Request,
     user_id: str = Query(..., description="The authenticated user's ID."),
     include_inactive: bool = Query(False, description="Include deactivated links."),
     db: Session = Depends(get_db),
 ) -> MyLinksResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = ShareManagerService(db)
     return service.get_my_links(user_id=user_id, include_inactive=include_inactive)
 
@@ -713,9 +728,14 @@ def get_my_links(
     ),
 )
 def get_share_stats(
+    request: Request,
     user_id: Optional[str] = Query(None, description="Scope to a specific user."),
     db: Session = Depends(get_db),
 ) -> ShareStatsResponse:
+    if user_id is not None:
+        require_authenticated_user(request, expected_user_id=user_id)
+    else:
+        require_admin_request(request)
     service = ShareManagerService(db)
     return service.get_share_stats(user_id=user_id)
 
@@ -753,8 +773,10 @@ def resolve_share_link(
 def complete_share(
     share_code: str,
     payload: ShareCompleteRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    require_authenticated_user(request, expected_user_id=payload.receiver_user_id)
     service = ShareManagerService(db)
     return service.complete_share(share_code=share_code, payload=payload)
 
@@ -771,9 +793,10 @@ def complete_share(
 )
 def deactivate_share_link(
     share_code: str,
-    requesting_user_id: str = Query(..., description="Must match the link owner's user ID."),
+    request: Request,
     db: Session = Depends(get_db),
 ) -> DeactivateResponse:
+    requesting_user_id = require_authenticated_user(request)
     service = ShareManagerService(db)
     return service.deactivate_link(
         share_code=share_code,
@@ -796,9 +819,11 @@ def deactivate_share_link(
     ),
 )
 def get_invites(
+    request: Request,
     user_id: str = Query(..., description="The authenticated user's ID."),
     db: Session = Depends(get_db),
 ) -> InviteListResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     service = ShareManagerService(db)
     return service.get_invites(user_id=user_id)
 

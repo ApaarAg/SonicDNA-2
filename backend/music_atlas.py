@@ -39,7 +39,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (
     Column,
@@ -60,6 +60,7 @@ from sqlalchemy.orm import Session, relationship
 # Shared database objects
 # ---------------------------------------------------------------------------
 from app_database import Base, SessionLocal, get_db, User, GUID
+from router_auth import require_admin_request, require_authenticated_user
 
 
 USER_ID_TYPE = User.id.type
@@ -1184,10 +1185,12 @@ def get_flows(
 )
 def get_discovery_paths(
     user_id: str,
+    request: Request,
     limit:   int               = Query(100, ge=1, le=1000),
     since:   Optional[datetime] = Query(None, description="Return paths at or after this ISO-8601 timestamp."),
     db: Session = Depends(get_db),
 ) -> DiscoveryPathsResponse:
+    require_authenticated_user(request, expected_user_id=user_id)
     return AtlasService(db).get_discovery_paths(user_id=user_id, limit=limit, since=since)
 
 
@@ -1257,8 +1260,10 @@ def get_atlas_stats(
 )
 def record_discovery_path(
     payload: DiscoveryPathCreate,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> DiscoveryPathOut:
+    require_authenticated_user(request, expected_user_id=payload.user_id)
     path = AtlasService(db).record_discovery_path(payload)
     return DiscoveryPathOut.model_validate(path)
 
@@ -1275,8 +1280,10 @@ def record_discovery_path(
     ),
 )
 def rebuild_flows(
+    request: Request,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    require_admin_request(request)
     return AtlasService(db).rebuild_flows()
 
 
