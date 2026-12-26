@@ -28,17 +28,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -75,21 +77,42 @@ BLOCKED_LICENSE_SUBSTRINGS: Tuple[str, ...] = (
     "-nd",
     "by-nc",
     "by-nd",
+    "cc by nc",
+    "cc by nd",
     "noncommercial",
+    "non-commercial",
+    "non commercial",
     "noderivatives",
     "no-derivatives",
+    "no derivatives",
     "spotify",
 )
 
 UNVERIFIED_LICENSE_TOKENS: Tuple[str, ...] = (
     "unverified",
     "rights_unverified",
+    "rights unverified",
     "unknown",
     "all rights reserved",
+    "all-rights-reserved",
     "proprietary",
     "copyrighted",
     "pending",
     "tbd",
+)
+
+_SECRET_QUERY_RE = re.compile(
+    r"(?i)\b(client_id|client_secret|api_key|apikey|access_token|refresh_token|token|secret|password|auth|key)=([^&\s'\"\)]+)"
+)
+_NC_WORD_RE = re.compile(r"\bnc\b", re.IGNORECASE)
+_ND_WORD_RE = re.compile(r"\bnd\b", re.IGNORECASE)
+
+BACKEND_DIR = Path(__file__).resolve().parent
+ALLOWED_LOCAL_AUDIO_ROOTS: Tuple[Path, ...] = (
+    CLIPS_DIR,
+    BACKEND_DIR / "data" / "assessment_audio",
+    BACKEND_DIR / "data" / "real_assessment_audio",
+    BACKEND_DIR / "data" / "real_catalog_previews",
 )
 
 BLOCKED_PROVENANCE_SUBSTRINGS: Tuple[str, ...] = (
@@ -204,6 +227,126 @@ def _parse_duration_sec(raw_length: Any) -> Optional[float]:
     return round(val, 2) if math.isfinite(val) and val > 0 else None
 
 
+def sanitize_url_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
+    """Redact sensitive query parameters (client_id, api_key, token, etc.) and explicit secrets."""
+    out = _SECRET_QUERY_RE.sub(r"\1=[REDACTED]", str(text))
+    for secret in extra_secrets:
+        s = str(secret or "").strip()
+        if s:
+            out = out.replace(s, "[REDACTED]")
+    return out
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_loopback
+        or ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
+def validate_remote_url(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    dns_resolver: Optional[Callable[[str], Sequence[str]]] = None,
+) -> Tuple[bool, str]:
+    """
+    Validate a remote HTTP/HTTPS URL against SSRF targets.
+
+    Blocks non-HTTP(S) schemes, localhost/internal domains, loopback, RFC1918
+    private networks, link-local / cloud metadata (169.254.0.0/16, fe80::/10),
+    multicast, reserved, and unspecified IPs.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return False, "empty_url"
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False, "malformed_url"
+
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return False, f"disallowed_scheme:{scheme or 'none'}"
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "missing_hostname"
+
+    if host in {"localhost", "localhost.localdomain", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal")
+    ):
+        return False, f"blocked_internal_host:{host}"
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if _is_disallowed_ip(ip_obj):
+            return False, f"blocked_ip:{ip_obj}"
+        return True, "ok"
+
+    if resolve_dns:
+        try:
+            if dns_resolver is not None:
+                resolved_ips = list(dns_resolver(host))
+            else:
+                infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+                resolved_ips = [info[4][0] for info in infos if info and info[4]]
+        except OSError as exc:
+            return False, f"dns_resolution_failed:{type(exc).__name__}"
+
+        if not resolved_ips:
+            return False, "dns_no_records"
+        for ip_str in resolved_ips:
+            try:
+                resolved_ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
+            except ValueError:
+                return False, f"invalid_resolved_ip:{ip_str}"
+            if _is_disallowed_ip(resolved_ip):
+                return False, f"blocked_resolved_ip:{resolved_ip}"
+
+    return True, "ok"
+
+
+def detect_blocked_license_tokens(text: str) -> List[str]:
+    """Detect -NC/-ND/Spotify/non-commercial/no-derivatives tokens across hyphenated or spaced forms."""
+    raw_lower = str(text or "").lower()
+    norm = re.sub(r"[-_/.,:;()+]+", " ", raw_lower)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    hits: List[str] = []
+
+    for tok in BLOCKED_LICENSE_SUBSTRINGS:
+        if tok in raw_lower or tok in norm:
+            hits.append(tok)
+
+    if _NC_WORD_RE.search(norm) and "-nc" not in hits and "cc by nc" not in hits:
+        hits.append("nc")
+    if _ND_WORD_RE.search(norm) and "-nd" not in hits and "cc by nd" not in hits:
+        hits.append("nd")
+    return list(dict.fromkeys(hits))
+
+
+def detect_unverified_license_tokens(text: str) -> List[str]:
+    raw_lower = str(text or "").lower()
+    norm = re.sub(r"[-_/.,:;()+]+", " ", raw_lower)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    hits: List[str] = []
+    for tok in UNVERIFIED_LICENSE_TOKENS:
+        if tok in raw_lower or tok in norm:
+            hits.append(tok)
+    return list(dict.fromkeys(hits))
+
+
 def normalize_license_id(raw_license: str, raw_url: str = "") -> Optional[str]:
     """
     Normalize a permissive license string or URL into a canonical SonicDNA license ID.
@@ -219,36 +362,37 @@ def normalize_license_id(raw_license: str, raw_url: str = "") -> Optional[str]:
     combined = f"{raw_license} {raw_url}".strip().lower()
     if not combined:
         return None
-    for tok in BLOCKED_LICENSE_SUBSTRINGS:
-        if tok in combined:
-            return None
-    for tok in UNVERIFIED_LICENSE_TOKENS:
-        if tok in combined:
-            return None
+    if detect_blocked_license_tokens(combined):
+        return None
+    if detect_unverified_license_tokens(combined):
+        return None
 
-    if "publicdomain/zero" in combined or "cc0" in combined:
+    norm = re.sub(r"[-_/.,:;()+]+", " ", combined)
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    if "publicdomain/zero" in combined or "cc0" in norm:
         return "CC0-1.0"
-    if "publicdomain/mark" in combined or "public domain mark" in combined or "pdm-1.0" in combined or "pdm 1.0" in combined:
+    if "publicdomain/mark" in combined or "public domain mark" in norm or "pdm 1 0" in norm or "pdm 1.0" in combined:
         return "PDM-1.0"
-    if "public domain" in combined or "publicdomain" in combined:
+    if "public domain" in norm or "publicdomain" in norm:
         return "PDM-1.0"
-    if "licenses/by-sa/4.0" in combined or "cc-by-sa-4.0" in combined or "cc by-sa 4.0" in combined:
+    if "licenses/by-sa/4.0" in combined or "cc by sa 4 0" in norm:
         return "CC-BY-SA-4.0"
-    if "licenses/by-sa/3.0" in combined or "cc-by-sa-3.0" in combined or "cc by-sa 3.0" in combined:
+    if "licenses/by-sa/3.0" in combined or "cc by sa 3 0" in norm:
         return "CC-BY-SA-3.0"
-    if "licenses/by/4.0" in combined or "cc-by-4.0" in combined or "cc by 4.0" in combined:
+    if "licenses/by/4.0" in combined or "cc by 4 0" in norm:
         return "CC-BY-4.0"
-    if "licenses/by/3.0" in combined or "cc-by-3.0" in combined or "cc by 3.0" in combined:
+    if "licenses/by/3.0" in combined or "cc by 3 0" in norm:
         return "CC-BY-3.0"
-    if "licenses/by/2.5" in combined or "cc-by-2.5" in combined or "cc by 2.5" in combined:
+    if "licenses/by/2.5" in combined or "cc by 2 5" in norm:
         return "CC-BY-2.5"
-    if "licenses/by/2.0" in combined or "cc-by-2.0" in combined or "cc by 2.0" in combined:
+    if "licenses/by/2.0" in combined or "cc by 2 0" in norm:
         return "CC-BY-2.0"
-    if "cc-by" in combined or "cc by" in combined:
+    if "cc by" in norm:
         return "CC-BY"
-    if "sonicdna original" in combined:
+    if "sonicdna original" in norm:
         return "CC0-1.0"
-    if "jamendo-commercial" in combined or "jamendo commercial" in combined:
+    if "jamendo commercial" in norm:
         return "JAMENDO-COMMERCIAL"
     return None
 
@@ -401,22 +545,47 @@ def _http_request_with_retries(
     headers: Optional[Dict[str, str]] = None,
     max_retries: int = 3,
     backoff_base_sec: float = 0.5,
+    max_redirects: int = 3,
     sleep_fn: Callable[[float], None] = time.sleep,
+    secret_values: Sequence[str] = (),
 ) -> httpx.Response:
     last_exc: Optional[Exception] = None
+    current_url = url
+    current_params = params
+
     for attempt in range(max_retries + 1):
+        ok_url, url_reason = validate_remote_url(current_url, resolve_dns=False)
+        if not ok_url:
+            raise ValueError(f"Blocked unsafe URL ({url_reason}): {sanitize_url_secrets(current_url, secret_values)}")
+
         try:
-            resp = client.request(method, url, params=params, headers=headers)
+            resp = client.request(method, current_url, params=current_params, headers=headers)
+            for _ in range(max_redirects):
+                if resp.status_code not in {301, 302, 303, 307, 308}:
+                    break
+                location = resp.headers.get("Location")
+                if not location:
+                    break
+                next_url = urljoin(current_url, location)
+                ok_redir, redir_reason = validate_remote_url(next_url, resolve_dns=False)
+                if not ok_redir:
+                    raise ValueError(f"Blocked unsafe redirect ({redir_reason}): {sanitize_url_secrets(next_url, secret_values)}")
+                current_url = next_url
+                current_params = None
+                resp = client.request(method, current_url, headers=headers)
         except httpx.HTTPError as exc:
             last_exc = exc
             if attempt >= max_retries:
-                raise
+                raise RuntimeError(sanitize_url_secrets(f"{type(exc).__name__}: {exc}", secret_values)) from None
             sleep_fn(backoff_base_sec * (2 ** attempt))
             continue
 
         if resp.status_code == 429 or 500 <= resp.status_code < 600:
             if attempt >= max_retries:
-                resp.raise_for_status()
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPError as exc:
+                    raise RuntimeError(sanitize_url_secrets(f"{type(exc).__name__}: {exc}", secret_values)) from None
             retry_after = resp.headers.get("Retry-After")
             delay = backoff_base_sec * (2 ** attempt)
             if retry_after:
@@ -427,10 +596,13 @@ def _http_request_with_retries(
             sleep_fn(delay)
             continue
 
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(sanitize_url_secrets(f"{type(exc).__name__}: {exc}", secret_values)) from None
         return resp
     assert last_exc is not None
-    raise last_exc
+    raise RuntimeError(sanitize_url_secrets(f"{type(last_exc).__name__}: {last_exc}", secret_values))
 
 
 @dataclass
@@ -695,7 +867,7 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
         client = self._http_client or httpx.Client(
             timeout=self.timeout_sec,
             headers={"User-Agent": self.user_agent},
-            follow_redirects=True,
+            follow_redirects=False,
         )
         records: List[Dict[str, Any]] = []
         skipped_counts: Dict[str, int] = {
@@ -741,7 +913,7 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
                         meta_resp = _http_request_with_retries(
                             client,
                             "GET",
-                            self.METADATA_URL_TEMPLATE.format(identifier=quote(identifier)),
+                            self.METADATA_URL_TEMPLATE.format(identifier=quote(identifier, safe="")),
                             headers={"User-Agent": self.user_agent},
                             max_retries=self.max_retries,
                             backoff_base_sec=self.backoff_base_sec,
@@ -816,7 +988,7 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
                         size_bytes = int(fobj.get("size") or 0)
                         encoded_file = quote(filename.lstrip("/"), safe="/")
                         audio_url = self.DOWNLOAD_URL_TEMPLATE.format(
-                            identifier=quote(identifier),
+                            identifier=quote(identifier, safe=""),
                             filename=encoded_file,
                         )
                         stem_slug = _slugify(entry["stem"])
@@ -846,7 +1018,7 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
                             "track_id": track_id,
                             "source_id": self.source_name,
                             "source_record_id": identifier,
-                            "source_url": f"https://archive.org/details/{quote(identifier)}",
+                            "source_url": f"https://archive.org/details/{quote(identifier, safe='')}",
                             "artist_name": artist_name,
                             "track_name": file_title,
                             "album": str(item_title),
@@ -943,9 +1115,9 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
             return []
 
         owns_client = self._http_client is None
-        client = self._http_client or httpx.Client(timeout=self.timeout_sec, follow_redirects=True)
+        client = self._http_client or httpx.Client(timeout=self.timeout_sec, follow_redirects=False)
         records: List[Dict[str, Any]] = []
-        skipped_counts = {"license_rejected": 0, "no_audio_url": 0}
+        skipped_counts = {"license_rejected": 0, "no_audio_url": 0, "unsafe_audio_url": 0}
         offset = 0
 
         try:
@@ -972,6 +1144,7 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
                         max_retries=self.max_retries,
                         backoff_base_sec=self.backoff_base_sec,
                         sleep_fn=self._sleep_fn,
+                        secret_values=(self.client_id,),
                     )
                     payload = resp.json()
                     headers_meta = payload.get("headers") or {}
@@ -982,7 +1155,10 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
                                 "status": "rate_limited",
                                 "source_id": self.source_name,
                                 "api_error_code": api_code,
-                                "api_error_message": headers_meta.get("error_message", ""),
+                                "api_error_message": sanitize_url_secrets(
+                                    str(headers_meta.get("error_message", "")),
+                                    (self.client_id,),
+                                ),
                                 "fetched_count": len(records),
                             }
                             return records
@@ -990,7 +1166,10 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
                         continue
                     if api_code != 0:
                         raise RuntimeError(
-                            f"Jamendo API error code {api_code}: {headers_meta.get('error_message', 'unknown')}"
+                            sanitize_url_secrets(
+                                f"Jamendo API error code {api_code}: {headers_meta.get('error_message', 'unknown')}",
+                                (self.client_id,),
+                            )
                         )
                     break
 
@@ -1004,29 +1183,41 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
                     tid = str(item.get("id") or "").strip()
                     lic_url = str(item.get("license_ccurl") or "").strip()
                     download_allowed = bool(item.get("audiodownload_allowed", False))
-                    lic_lower = lic_url.lower()
-                    has_nc_or_nd = any(tok in lic_lower for tok in ("-nc", "-nd", "by-nc", "by-nd", "/nc", "/nd"))
+                    has_nc_or_nd = bool(detect_blocked_license_tokens(lic_url))
 
                     license_id = normalize_license_id("", lic_url)
+                    original_license_url: Optional[str] = None
                     if self.allow_commercial_override:
                         # Commercial override allows Jamendo-licensed commercial usage even if free-tier CC-BY-NC.
                         if not lic_url and not download_allowed:
                             skipped_counts["license_rejected"] += 1
                             continue
-                        effective_license = license_id or "JAMENDO-COMMERCIAL"
-                        license_label = effective_license
+                        effective_license = "JAMENDO-COMMERCIAL"
+                        license_label = "JAMENDO-COMMERCIAL"
+                        if has_nc_or_nd or license_id is None:
+                            original_license_url = lic_url
+                            effective_license_url = "https://licensing.jamendo.com"
+                        else:
+                            effective_license = license_id
+                            license_label = license_id
+                            effective_license_url = lic_url
                     else:
                         if has_nc_or_nd or license_id is None or not download_allowed:
                             skipped_counts["license_rejected"] += 1
                             continue
                         effective_license = license_id
                         license_label = license_id
+                        effective_license_url = lic_url
 
                     audiodownload_url = str(item.get("audiodownload") or "").strip()
                     stream_url = str(item.get("audio") or "").strip()
                     audio_url = audiodownload_url if (download_allowed and audiodownload_url) else stream_url
                     if not audio_url:
                         skipped_counts["no_audio_url"] += 1
+                        continue
+                    ok_audio_url, _ = validate_remote_url(audio_url, resolve_dns=False)
+                    if not ok_audio_url:
+                        skipped_counts["unsafe_audio_url"] += 1
                         continue
 
                     is_preview_only = not (download_allowed and bool(audiodownload_url))
@@ -1075,7 +1266,8 @@ class JamendoCatalogAdapter(CatalogSourceAdapter):
                         "availability_state": "verified_preview_only" if is_preview_only else "verified_playable",
                         "license": license_label,
                         "license_id": effective_license,
-                        "license_url": lic_url,
+                        "license_url": effective_license_url,
+                        **({"original_license_url": original_license_url} if original_license_url else {}),
                         "usage_rights": license_label,
                         "commercial_override": self.allow_commercial_override,
                         "attribution": attribution,
@@ -1161,7 +1353,7 @@ class MusicBrainzEnrichmentAdapter(CatalogSourceAdapter):
         client = self._http_client or httpx.Client(
             timeout=self.timeout_sec,
             headers={"User-Agent": self.user_agent, "Accept": "application/json"},
-            follow_redirects=True,
+            follow_redirects=False,
         )
         records: List[Dict[str, Any]] = []
         offset = 0
@@ -1326,49 +1518,112 @@ class FreeMusicArchiveStatusAdapter(CatalogSourceAdapter):
         return out
 
 
-def default_remote_audio_verifier(url: str, timeout_sec: float = 10.0) -> Dict[str, Any]:
+def default_remote_audio_verifier(
+    url: str,
+    timeout_sec: float = 10.0,
+    *,
+    max_redirects: int = 3,
+    http_client: Optional[httpx.Client] = None,
+    dns_resolver: Optional[Callable[[str], Sequence[str]]] = None,
+) -> Dict[str, Any]:
     """
     Verify a remote audio URL via HTTP HEAD (falling back to Range GET bytes=0-1023).
 
-    Returns a dict with `reachable`, `status_code`, `content_type`, `content_length`, `reason`.
+    Enforces SSRF validation (HTTP/HTTPS only, blocks loopback/private/link-local/
+    metadata IPs via DNS resolution) and manual redirect following (max 3 hops,
+    re-validating every Location target).
     """
+    current_url = str(url or "").strip()
+    ok_init, init_reason = validate_remote_url(
+        current_url, resolve_dns=True, dns_resolver=dns_resolver
+    )
+    if not ok_init:
+        return {
+            "reachable": False,
+            "status_code": None,
+            "content_type": "",
+            "content_length": None,
+            "reason": f"ssrf_blocked:{init_reason}",
+        }
+
+    owns_client = http_client is None
+    client = http_client or httpx.Client(timeout=timeout_sec, follow_redirects=False)
     try:
-        with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
-            resp = client.head(url)
+        resp: Optional[httpx.Response] = None
+        for hop in range(max_redirects + 1):
+            resp = client.head(current_url)
             if resp.status_code in {405, 501}:
-                resp = client.get(url, headers={"Range": "bytes=0-1023"})
-            ok_status = resp.status_code in {200, 206}
-            ctype = str(resp.headers.get("Content-Type") or "").lower()
-            clen_raw = resp.headers.get("Content-Length")
-            try:
-                clen = int(clen_raw) if clen_raw is not None else None
-            except ValueError:
-                clen = None
-            non_empty = clen is None or clen > 0
-            is_audio_or_bin = (
-                not ctype
-                or "audio/" in ctype
-                or "application/octet-stream" in ctype
-                or "application/ogg" in ctype
-                or "video/ogg" in ctype
-            )
-            reachable = bool(ok_status and non_empty and is_audio_or_bin)
-            reason = "ok" if reachable else f"http_{resp.status_code}_ctype_{ctype or 'none'}"
-            return {
-                "reachable": reachable,
-                "status_code": resp.status_code,
-                "content_type": ctype,
-                "content_length": clen,
-                "reason": reason,
-            }
+                resp = client.get(current_url, headers={"Range": "bytes=0-1023"})
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                if hop >= max_redirects:
+                    return {
+                        "reachable": False,
+                        "status_code": resp.status_code,
+                        "content_type": "",
+                        "content_length": None,
+                        "reason": "too_many_redirects",
+                    }
+                location = resp.headers.get("Location")
+                if not location:
+                    return {
+                        "reachable": False,
+                        "status_code": resp.status_code,
+                        "content_type": "",
+                        "content_length": None,
+                        "reason": "redirect_missing_location",
+                    }
+                next_url = urljoin(current_url, location)
+                ok_redir, redir_reason = validate_remote_url(
+                    next_url, resolve_dns=True, dns_resolver=dns_resolver
+                )
+                if not ok_redir:
+                    return {
+                        "reachable": False,
+                        "status_code": resp.status_code,
+                        "content_type": "",
+                        "content_length": None,
+                        "reason": f"ssrf_blocked_redirect:{redir_reason}",
+                    }
+                current_url = next_url
+                continue
+            break
+
+        assert resp is not None
+        ok_status = resp.status_code in {200, 206}
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        clen_raw = resp.headers.get("Content-Length")
+        try:
+            clen = int(clen_raw) if clen_raw is not None else None
+        except ValueError:
+            clen = None
+        non_empty = clen is None or clen > 0
+        is_audio_or_bin = (
+            not ctype
+            or "audio/" in ctype
+            or "application/octet-stream" in ctype
+            or "application/ogg" in ctype
+            or "video/ogg" in ctype
+        )
+        reachable = bool(ok_status and non_empty and is_audio_or_bin)
+        reason = "ok" if reachable else f"http_{resp.status_code}_ctype_{ctype or 'none'}"
+        return {
+            "reachable": reachable,
+            "status_code": resp.status_code,
+            "content_type": ctype,
+            "content_length": clen,
+            "reason": reason,
+        }
     except Exception as exc:
         return {
             "reachable": False,
             "status_code": None,
             "content_type": "",
             "content_length": None,
-            "reason": f"network_error:{exc}",
+            "reason": sanitize_url_secrets(f"network_error:{type(exc).__name__}:{exc}"),
         }
+    finally:
+        if owns_client:
+            client.close()
 
 
 class CatalogIngestionPipeline:
@@ -1421,18 +1676,41 @@ class CatalogIngestionPipeline:
         key = f"quarantined_{stage}"
         result.stage_counts[key] = result.stage_counts.get(key, 0) + 1
 
-    def _resolve_audio_path(self, preview_url: str) -> Optional[Path]:
+    def _allowed_local_roots(self) -> Tuple[Path, ...]:
+        roots = [self.clips_dir.resolve(), *(p.resolve() for p in ALLOWED_LOCAL_AUDIO_ROOTS)]
+        return tuple(dict.fromkeys(roots))
+
+    def _resolve_audio_path_checked(self, preview_url: str) -> Tuple[Optional[Path], Optional[str]]:
         if not preview_url or not isinstance(preview_url, str):
-            return None
-        if preview_url.startswith(("http://", "https://")):
-            return None
-        if preview_url.startswith("/audio/"):
-            rel = unquote(preview_url[len("/audio/"):]).lstrip("/\\")
-            return self.clips_dir / rel
-        candidate = Path(preview_url)
-        if candidate.is_absolute():
-            return candidate
-        return self.clips_dir / candidate
+            return None, None
+        raw = preview_url.strip()
+        if not raw:
+            return None, None
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw):
+            return None, None
+
+        if raw.startswith("/audio/"):
+            rel_raw = unquote(raw[len("/audio/"):]).lstrip("/\\")
+            if ".." in re.split(r"[/\\]+", rel_raw):
+                return None, "path_traversal_rejected"
+            resolved = (self.clips_dir / rel_raw).resolve()
+            if not resolved.is_relative_to(self.clips_dir.resolve()):
+                return None, "path_outside_allowed_roots"
+            return resolved, None
+
+        unquoted = unquote(raw)
+        if ".." in re.split(r"[/\\]+", unquoted):
+            return None, "path_traversal_rejected"
+
+        candidate = Path(unquoted)
+        resolved = candidate.resolve() if candidate.is_absolute() else (self.clips_dir / candidate).resolve()
+        if not any(resolved.is_relative_to(root) for root in self._allowed_local_roots()):
+            return None, "path_outside_allowed_roots"
+        return resolved, None
+
+    def _resolve_audio_path(self, preview_url: str) -> Optional[Path]:
+        path, err = self._resolve_audio_path_checked(preview_url)
+        return None if err else path
 
     def _stage_provenance(
         self,
@@ -1452,8 +1730,12 @@ class CatalogIngestionPipeline:
 
     def _stage_license_gate(self, record: Dict[str, Any]) -> List[str]:
         issues: List[str] = []
-        license_raw = str(record.get("license") or record.get("usage_rights") or "").strip()
-        license_url_raw = str(record.get("license_url") or "").strip()
+        license_val = str(record.get("license") or "").strip()
+        usage_rights_val = str(record.get("usage_rights") or "").strip()
+        license_url_val = str(record.get("license_url") or "").strip()
+        license_id_val = str(record.get("license_id") or "").strip()
+        license_raw = license_val or usage_rights_val or license_id_val
+
         prov_raw = str(record.get("provenance") or "").strip()
         preview_raw = str(record.get("preview_url") or "").strip()
         audio_raw = str(record.get("audio_url") or "").strip()
@@ -1461,19 +1743,19 @@ class CatalogIngestionPipeline:
         if not license_raw:
             issues.append("missing_license")
         else:
-            lic_lower = license_raw.lower()
-            for tok in BLOCKED_LICENSE_SUBSTRINGS:
-                if tok in lic_lower:
-                    issues.append(f"blocked_license_token:{tok}")
-            for tok in UNVERIFIED_LICENSE_TOKENS:
-                if tok in lic_lower:
-                    issues.append(f"unverified_license:{tok}")
+            combined_license_text = " ".join(
+                p for p in (license_val, usage_rights_val, license_url_val, license_id_val) if p
+            )
+            for tok in detect_blocked_license_tokens(combined_license_text):
+                issues.append(f"blocked_license_token:{tok}")
+            for tok in detect_unverified_license_tokens(combined_license_text):
+                issues.append(f"unverified_license:{tok}")
             if not issues:
-                norm_id = normalize_license_id(license_raw, license_url_raw)
+                norm_id = normalize_license_id(license_raw, license_url_val)
                 if norm_id is not None:
                     record["license_id"] = norm_id
                 else:
-                    record["license_id"] = str(record.get("license_id") or "")
+                    record["license_id"] = license_id_val
 
         prov_lower = prov_raw.lower()
         for tok in BLOCKED_PROVENANCE_SUBSTRINGS:
@@ -1534,8 +1816,35 @@ class CatalogIngestionPipeline:
             record["audio_verification_reason"] = "metadata_only_source"
             return record, (["metadata_only_no_audio"] if self.require_real_audio else [])
 
-        # Remote HTTP(S) audio URL handling
-        if audio_url.startswith(("http://", "https://")):
+        # Explicit zero-byte or negative file size is never verified playable
+        raw_fsize = record.get("file_size_bytes")
+        if raw_fsize is not None:
+            try:
+                valid_fsize = int(raw_fsize) > 0
+            except (TypeError, ValueError):
+                valid_fsize = False
+        else:
+            valid_fsize = True
+
+        if not valid_fsize:
+            record["availability_state"] = "quarantined"
+            record["audio_verified"] = False
+            record["playable_real_audio"] = False
+            record["audio_truth_classification"] = "silent_or_invalid_placeholder"
+            record["audio_verification_reason"] = "zero_byte_audio_file"
+            return record, ["zero_byte_audio_file"]
+
+        # Any URI with a scheme (http://, https://, file://, ftp://, etc.)
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", audio_url):
+            ok_remote, remote_reason = validate_remote_url(audio_url, resolve_dns=False)
+            if not ok_remote:
+                record["availability_state"] = "quarantined"
+                record["audio_verified"] = False
+                record["playable_real_audio"] = False
+                record["audio_truth_classification"] = "ssrf_or_unsafe_url_rejected"
+                record["audio_verification_reason"] = f"unsafe_audio_url:{remote_reason}"
+                return record, [f"unsafe_audio_url:{remote_reason}"]
+
             is_preview_only = bool(record.get("is_preview_only", False)) or declared_state == "verified_preview_only"
             if license_id is None:
                 record["availability_state"] = "rights_unverified"
@@ -1571,7 +1880,7 @@ class CatalogIngestionPipeline:
                 return record, ([f"temporarily_unavailable:{record['audio_verification_reason']}"] if self.require_real_audio else [])
 
             # Official adapter metadata already verified file size > 0 and permissive license
-            if bool(record.get("audio_verified")) and int(record.get("file_size_bytes") or 1) > 0:
+            if bool(record.get("audio_verified")) and valid_fsize:
                 state = "verified_preview_only" if is_preview_only else "verified_playable"
                 record["availability_state"] = state
                 record["playable_real_audio"] = True
@@ -1586,8 +1895,15 @@ class CatalogIngestionPipeline:
             record["audio_verification_reason"] = "remote_audio_not_probed"
             return record, (["remote_audio_not_verified"] if self.require_real_audio else [])
 
-        # Local asset handling
-        audio_path = self._resolve_audio_path(preview_url)
+        # Local asset handling with path traversal confinement
+        audio_path, path_err = self._resolve_audio_path_checked(preview_url)
+        if path_err is not None:
+            record["audio_verified"] = False
+            record["playable_real_audio"] = False
+            record["availability_state"] = "quarantined"
+            record["audio_truth_classification"] = "path_traversal_rejected"
+            record["audio_verification_reason"] = path_err
+            return record, [path_err]
         if audio_path is None:
             record["audio_verified"] = False
             record["playable_real_audio"] = False
@@ -1930,10 +2246,12 @@ class CatalogIngestionPipeline:
                     allow_playable_promotion=True,
                 )
             except Exception as exc:
+                adapter_secret = getattr(adapter, "client_id", None)
+                extra = (str(adapter_secret),) if adapter_secret else ()
                 result.source_statuses[adapter.source_name] = {
                     "status": "failed",
                     "source_id": adapter.source_name,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": sanitize_url_secrets(f"{type(exc).__name__}: {exc}", extra),
                     "fetched_count": 0,
                 }
                 result.stage_counts["adapter_failures"] = result.stage_counts.get("adapter_failures", 0) + 1

@@ -24,7 +24,7 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 
-from audit_m9_assets import M9_ASSET_CLASSES, run_m9_asset_audit
+from audit_m9_assets import M9_ASSET_CLASSES, _resolve_local_path, run_m9_asset_audit
 from catalog_pipeline import (
     AVAILABILITY_STATES,
     PIPELINE_VERSION,
@@ -39,6 +39,8 @@ from catalog_pipeline import (
     PipelineReport,
     PipelineResult,
     QuarantinedRecord,
+    default_remote_audio_verifier,
+    validate_remote_url,
 )
 from independent_catalog import CANONICAL_DIMENSIONS
 from ingest_catalog import run_cli
@@ -702,3 +704,255 @@ def test_audit_m9_assets_classifies_all_six_classes(tmp_path: Path) -> None:
     assert synth_counts["original_synthesized_assessment_audio"] == 24
     assert synth_counts["illustrative_metadata"] == 260
     assert synth_counts["silent_or_invalid_placeholder"] == 16
+
+
+def test_ssrf_blocking_dns_and_redirect_validation() -> None:
+    for bad_url in (
+        "http://127.0.0.1/track.mp3",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost:8080/track.mp3",
+        "http://10.0.0.5/internal.mp3",
+        "http://[::1]/loopback.mp3",
+        "file:///etc/passwd",
+        "ftp://example.com/file.mp3",
+    ):
+        ok, _ = validate_remote_url(bad_url, resolve_dns=False)
+        assert ok is False, bad_url
+        probe = default_remote_audio_verifier(bad_url)
+        assert probe["reachable"] is False
+        assert probe["reason"].startswith("ssrf_blocked:")
+
+    # DNS resolution pointing to metadata/loopback IP must also be blocked
+    probe_dns = default_remote_audio_verifier(
+        "https://public.example/track.mp3",
+        dns_resolver=lambda _host: ["169.254.169.254"],
+    )
+    assert probe_dns["reachable"] is False
+    assert "blocked_resolved_ip" in probe_dns["reason"]
+
+    # Redirect from public host to 127.0.0.1 must be blocked without following
+    seen_urls: List[str] = []
+
+    def redir_handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if "public.example" in str(request.url):
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1/secret"})
+        return httpx.Response(200)
+
+    mock_client = httpx.Client(transport=httpx.MockTransport(redir_handler), follow_redirects=False)
+    redir_probe = default_remote_audio_verifier(
+        "https://public.example/track.mp3",
+        http_client=mock_client,
+        dns_resolver=lambda _host: ["93.184.216.34"],
+    )
+    assert redir_probe["reachable"] is False
+    assert "ssrf_blocked_redirect" in redir_probe["reason"]
+    assert len(seen_urls) == 1
+
+    # Pipeline quarantines SSRF / non-HTTP URLs even when require_real_audio=False
+    res = CatalogIngestionPipeline(require_real_audio=False).run(
+        JsonCatalogAdapter(
+            records=[
+                {
+                    "track_id": "ssrf_loop",
+                    "artist_name": "Attacker",
+                    "track_name": "Loopback",
+                    "region": "global_english",
+                    "genre": "ambient",
+                    "language": "Instrumental",
+                    "license": "CC0-1.0",
+                    "audio_url": "http://127.0.0.1:8000/admin",
+                    "audio_verified": True,
+                    "dimensions": _dims(0.5),
+                },
+                {
+                    "track_id": "ssrf_meta",
+                    "artist_name": "Attacker",
+                    "track_name": "Metadata",
+                    "region": "global_english",
+                    "genre": "ambient",
+                    "language": "Instrumental",
+                    "license": "CC0-1.0",
+                    "audio_url": "http://169.254.169.254/latest/meta-data/",
+                    "audio_verified": True,
+                    "dimensions": _dims(0.5),
+                },
+            ]
+        )
+    )
+    assert res.accepted_records == []
+    assert len(res.quarantined_records) == 2
+    assert all(q.stage == "audio_verifier" for q in res.quarantined_records)
+
+
+def test_jamendo_client_id_redaction_and_commercial_override_persistence(tmp_path: Path) -> None:
+    secret = "jamendo_super_secret_987654"
+
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, request=request, json={"error": "forbidden"})
+
+    bad_jamendo = JamendoCatalogAdapter(
+        client_id=secret,
+        http_client=httpx.Client(transport=httpx.MockTransport(err_handler), follow_redirects=False),
+        backoff_base_sec=0.01,
+    )
+    ckpt = tmp_path / "ckpt.json"
+    out_path = tmp_path / "out.json"
+    res = CatalogIngestionPipeline().run_sources([bad_jamendo], checkpoint_path=ckpt, incremental=True)
+    status_err = res.source_statuses["jamendo"]["error"]
+    assert res.source_statuses["jamendo"]["status"] == "failed"
+    assert secret not in status_err
+    assert "client_id=[REDACTED]" in status_err or "[REDACTED]" in status_err
+    assert secret not in ckpt.read_text(encoding="utf-8")
+
+    cli_summary = run_cli(
+        ["--sources", "jamendo", "--output", str(out_path), "--dry-run"],
+        adapter_overrides={"jamendo": bad_jamendo},
+    )
+    assert secret not in json.dumps(cli_summary)
+
+    # Commercial override with NC free-tier URL must validate & persist cleanly in real_catalog.py
+    def ok_override_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "headers": {"code": 0},
+                "results": [
+                    {
+                        "id": "555",
+                        "name": "Licensed Track",
+                        "artist_name": "Studio Artist",
+                        "duration": 180,
+                        "license_ccurl": "http://creativecommons.org/licenses/by-nc/3.0/",
+                        "audiodownload_allowed": True,
+                        "audiodownload": "https://cdn.jamendo.example/555.mp3",
+                    }
+                ],
+            },
+        )
+
+    override_adapter = JamendoCatalogAdapter(
+        client_id=secret,
+        limit=1,
+        allow_commercial_override=True,
+        http_client=httpx.Client(transport=httpx.MockTransport(ok_override_handler), follow_redirects=False),
+    )
+    pipe_res = CatalogIngestionPipeline().run(override_adapter)
+    assert len(pipe_res.accepted_records) == 1
+    rec = pipe_res.accepted_records[0]
+    assert rec["license_id"] == "JAMENDO-COMMERCIAL"
+    assert rec["original_license_url"] == "http://creativecommons.org/licenses/by-nc/3.0/"
+    save_real_catalog(pipe_res.accepted_records, catalog_path=out_path)
+    playable = get_playable_real_tracks(out_path)
+    assert [t["track_id"] for t in playable] == ["jamendo_555"]
+
+
+def test_path_traversal_license_edge_cases_and_zero_byte_rejection(tmp_path: Path) -> None:
+    # 1. Path traversal confinement in pipeline and audit_m9_assets
+    assert _resolve_local_path("/audio/../../etc/passwd", clips_dir=tmp_path, backend_dir=tmp_path) is None
+    assert _resolve_local_path("../../secret.wav", clips_dir=tmp_path, backend_dir=tmp_path) is None
+
+    records = [
+        {
+            "track_id": "trav_1",
+            "artist_name": "A",
+            "track_name": "T1",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC0-1.0",
+            "preview_url": "/audio/../../etc/passwd",
+            "dimensions": _dims(0.5),
+        },
+        {
+            "track_id": "trav_2",
+            "artist_name": "A",
+            "track_name": "T2",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC0-1.0",
+            "preview_url": "../../secret.wav",
+            "dimensions": _dims(0.5),
+        },
+        {
+            "track_id": "lic_spaced_nc",
+            "artist_name": "A",
+            "track_name": "T3",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC BY NC 4.0",
+            "dimensions": _dims(0.5),
+        },
+        {
+            "track_id": "lic_noncomm",
+            "artist_name": "A",
+            "track_name": "T4",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "non-commercial",
+            "dimensions": _dims(0.5),
+        },
+        {
+            "track_id": "lic_nod_url",
+            "artist_name": "A",
+            "track_name": "T5",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC BY 4.0",
+            "license_url": "https://creativecommons.org/licenses/by-nd/4.0/",
+            "dimensions": _dims(0.5),
+        },
+        {
+            "track_id": "zero_byte",
+            "artist_name": "A",
+            "track_name": "T6",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC0-1.0",
+            "audio_url": "https://archive.org/download/item/empty.mp3",
+            "audio_verified": True,
+            "file_size_bytes": 0,
+            "dimensions": _dims(0.5),
+        },
+    ]
+
+    res = CatalogIngestionPipeline(clips_dir=tmp_path, require_real_audio=False).run(
+        JsonCatalogAdapter(records=records)
+    )
+    assert res.accepted_records == []
+    q_by_id = {q.track_id: q for q in res.quarantined_records}
+    assert q_by_id["trav_1"].stage == "audio_verifier"
+    assert q_by_id["trav_2"].stage == "audio_verifier"
+    assert q_by_id["lic_spaced_nc"].stage == "license_gate"
+    assert q_by_id["lic_noncomm"].stage == "license_gate"
+    assert q_by_id["lic_nod_url"].stage == "license_gate"
+    assert q_by_id["zero_byte"].stage == "audio_verifier"
+    assert "zero_byte_audio_file" in q_by_id["zero_byte"].reasons
+
+    # real_catalog validator also rejects zero-byte and spaced CC BY NC
+    ok_zero, reasons_zero, _ = validate_real_catalog_record(
+        {
+            "track_id": "z",
+            "source_id": "internet_archive",
+            "provenance": "ia:z",
+            "attribution": "A - Z (CC0-1.0)",
+            "artist_name": "A",
+            "track_name": "Z",
+            "region": "global_english",
+            "genre": "ambient",
+            "language": "Instrumental",
+            "license": "CC0-1.0",
+            "license_id": "CC0-1.0",
+            "audio_url": "https://archive.org/download/z/z.mp3",
+            "availability_state": "verified_playable",
+            "file_size_bytes": 0,
+            "dimensions": _dims(0.5),
+        }
+    )
+    assert ok_zero is False
+    assert "zero_byte_audio_file" in reasons_zero

@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,12 +27,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from catalog_pipeline import (
     AVAILABILITY_STATES,
-    BLOCKED_LICENSE_SUBSTRINGS,
     BLOCKED_PROVENANCE_SUBSTRINGS,
     PLAYABLE_AVAILABILITY_STATES,
     REQUIRED_INGEST_FIELDS,
-    UNVERIFIED_LICENSE_TOKENS,
+    detect_blocked_license_tokens,
+    detect_unverified_license_tokens,
     normalize_license_id,
+    validate_remote_url,
 )
 from independent_catalog import CANONICAL_DIMENSIONS
 
@@ -86,32 +88,44 @@ def validate_real_catalog_record(record: Dict[str, Any]) -> Tuple[bool, List[str
     if not raw_lic:
         reasons.append("missing_license")
     else:
-        combined_lic = f"{raw_lic} {raw_lic_url} {explicit_lic_id}".lower()
-        for tok in BLOCKED_LICENSE_SUBSTRINGS:
-            if tok in combined_lic:
-                reasons.append(f"blocked_license:{tok}")
-        for tok in UNVERIFIED_LICENSE_TOKENS:
-            if tok in combined_lic:
-                reasons.append(f"unverified_license:{tok}")
+        combined_lic = f"{raw_lic} {raw_lic_url} {explicit_lic_id}".strip()
+        for tok in detect_blocked_license_tokens(combined_lic):
+            reasons.append(f"blocked_license:{tok}")
+        for tok in detect_unverified_license_tokens(combined_lic):
+            reasons.append(f"unverified_license:{tok}")
 
     norm_lic_id = normalize_license_id(raw_lic, raw_lic_url)
+    norm_explicit_id = normalize_license_id(explicit_lic_id, raw_lic_url) if explicit_lic_id else None
     if not explicit_lic_id:
         reasons.append("missing_license_id")
-    elif norm_lic_id is None:
+    elif norm_lic_id is None or norm_explicit_id is None:
         reasons.append("unverified_license_id")
     else:
-        rec["license_id"] = explicit_lic_id or norm_lic_id
+        rec["license_id"] = norm_explicit_id or norm_lic_id
 
-    # Spotify URL / field guard
+    # Spotify URL / field guard + remote SSRF scheme/IP guard
     audio_url = str(rec.get("audio_url") or rec.get("preview_url") or "").strip()
     preview_url = str(rec.get("preview_url") or audio_url).strip()
     for u in (audio_url, preview_url):
         if "spotify" in u.lower() or "scdn.co" in u.lower():
             reasons.append("blocked_spotify_url")
             break
+        if u and re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u):
+            ok_url, url_reason = validate_remote_url(u, resolve_dns=False)
+            if not ok_url:
+                reasons.append(f"unsafe_audio_url:{url_reason}")
+                break
     for key in ("spotify_uri", "spotify_id", "spotify_url"):
         if rec.get(key):
             reasons.append(f"blocked_field:{key}")
+
+    raw_fsize = rec.get("file_size_bytes")
+    if raw_fsize is not None:
+        try:
+            if int(raw_fsize) <= 0:
+                reasons.append("zero_byte_audio_file")
+        except (TypeError, ValueError):
+            reasons.append("invalid_file_size_bytes")
 
     # Availability state
     state = str(rec.get("availability_state") or "").strip()

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -23,6 +24,7 @@ from catalog_pipeline import (
     JamendoCatalogAdapter,
     JsonCatalogAdapter,
     MusicBrainzEnrichmentAdapter,
+    sanitize_url_secrets,
 )
 from real_catalog import DEFAULT_REAL_CATALOG_PATH, save_real_catalog
 
@@ -174,7 +176,18 @@ def run_ingestion_from_args(
         dry_run=bool(args.dry_run),
     )
 
-    merged_statuses = {**skipped_sources, **result.source_statuses}
+    def _sanitize_obj(obj: Any, secrets: Sequence[str]) -> Any:
+        if isinstance(obj, str):
+            return sanitize_url_secrets(obj, secrets)
+        if isinstance(obj, list):
+            return [_sanitize_obj(v, secrets) for v in obj]
+        if isinstance(obj, dict):
+            return {k: _sanitize_obj(v, secrets) for k, v in obj.items()}
+        return obj
+
+    env_secret = os.environ.get("JAMENDO_CLIENT_ID", "").strip()
+    extra_secrets = (env_secret,) if env_secret else ()
+    merged_statuses = _sanitize_obj({**skipped_sources, **result.source_statuses}, extra_secrets)
     by_state = {st: 0 for st in AVAILABILITY_STATES}
     by_source: Counter[str] = Counter()
     for rec in result.accepted_records:

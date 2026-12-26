@@ -22,10 +22,10 @@ Covers:
 from __future__ import annotations
 
 import json
-from collections import Counter
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import unquote
 
 from audit_catalog_truth import CLIPS_DIR, inspect_audio_asset
@@ -49,21 +49,45 @@ M9_ASSET_CLASSES: Tuple[str, ...] = (
 
 def _resolve_local_path(raw_ref: str, *, clips_dir: Path, backend_dir: Path) -> Optional[Path]:
     ref = str(raw_ref or "").strip()
-    if not ref or ref.startswith(("http://", "https://")):
+    if not ref or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", ref):
         return None
+
+    allowed_roots = (
+        clips_dir.resolve(),
+        (backend_dir / "data").resolve(),
+    )
+
     if ref.startswith("/audio/"):
         rel = unquote(ref[len("/audio/"):]).lstrip("/\\")
-        return clips_dir / rel
+        if ".." in re.split(r"[/\\]+", rel):
+            return None
+        resolved = (clips_dir / rel).resolve()
+        return resolved if resolved.is_relative_to(clips_dir.resolve()) else None
+
     if ref.startswith("/assessment-audio/"):
         rel = unquote(ref[len("/assessment-audio/"):]).lstrip("/\\")
-        return backend_dir / "data" / "assessment_audio" / rel
+        if ".." in re.split(r"[/\\]+", rel):
+            return None
+        root = (backend_dir / "data" / "assessment_audio").resolve()
+        resolved = (root / rel).resolve()
+        return resolved if resolved.is_relative_to(root) else None
+
     if ref.startswith("/real-assessment-audio/"):
         rel = unquote(ref[len("/real-assessment-audio/"):]).lstrip("/\\")
-        return backend_dir / "data" / "real_assessment_audio" / rel
-    p = Path(ref)
-    if p.is_absolute():
-        return p
-    return backend_dir / p
+        if ".." in re.split(r"[/\\]+", rel):
+            return None
+        root = (backend_dir / "data" / "real_assessment_audio").resolve()
+        resolved = (root / rel).resolve()
+        return resolved if resolved.is_relative_to(root) else None
+
+    unquoted = unquote(ref)
+    if ".." in re.split(r"[/\\]+", unquoted):
+        return None
+    p = Path(unquoted)
+    resolved = p.resolve() if p.is_absolute() else (backend_dir / p).resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        return None
+    return resolved
 
 
 def _classify_real_record(
