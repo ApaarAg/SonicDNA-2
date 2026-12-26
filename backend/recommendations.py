@@ -655,6 +655,9 @@ class RecommendationService:
             except Exception:
                 return False
 
+        seen_fb_ids: Set[str] = set()
+        now_utc = _utcnow_naive()
+
         for ev in feedback_events:
             signal = str(ev.get("signal_kind") or "").strip().lower()
             if not signal or signal in _NON_PENALIZING_SIGNALS:
@@ -686,6 +689,18 @@ class RecommendationService:
             if is_pre_epoch_db_event:
                 continue
 
+            # Exponential temporal decay (30-day half-life, floor 0.15)
+            decay_factor = 1.0
+            ev_dt = ev.get("created_at")
+            if ev_dt is not None:
+                try:
+                    ev_cmp = ev_dt.replace(tzinfo=None) if getattr(ev_dt, "tzinfo", None) else ev_dt
+                    age_days = max(0.0, (now_utc - ev_cmp).total_seconds() / 86400.0)
+                    decay_factor = max(0.15, min(1.0, math.exp(-math.log(2.0) * age_days / 30.0)))
+                except Exception:
+                    decay_factor = 1.0
+
+            ev_id = ev.get("event_id") or ev.get("id")
             if signal in {
                 "like", "dislike", "save", "more_like_this", "less_like_this", "too_familiar", "too_experimental"
             }:
@@ -695,6 +710,9 @@ class RecommendationService:
                         signal_kind=signal,
                         track_features=t_feats,
                         context_tag=ev.get("context_tag") or req.context_tag,
+                        event_id=str(ev_id) if ev_id is not None else None,
+                        decay_factor=decay_factor,
+                        seen_event_ids=seen_fb_ids,
                     )
                     for dim in DIMENSION_NAMES:
                         dims_16d[dim] = _clamp01(profile_v2.dimensions[dim].value)
@@ -800,6 +818,8 @@ class RecommendationService:
                         or getattr(row, "metadata_json", None)
                     )
                     events.append({
+                        "id": getattr(row, "id", None),
+                        "event_id": getattr(row, "event_id", None) or getattr(row, "id", None),
                         "signal_kind": signal,
                         "track_id": getattr(row, "track_id", None),
                         "track_name": getattr(row, "track_name", None),
@@ -826,6 +846,8 @@ class RecommendationService:
             if isinstance(feats, str):
                 feats = _parse_json_obj(feats)
             events.append({
+                "id": item.get("event_id") or item.get("id"),
+                "event_id": item.get("event_id") or item.get("id"),
                 "signal_kind": signal,
                 "track_id": item.get("track_id") or item.get("id"),
                 "track_name": item.get("track_name") or item.get("name"),
@@ -877,9 +899,10 @@ class RecommendationService:
 
     def _catalog_entry_to_candidate(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
         """Convert an independent_catalog 16D track into canonical candidate format."""
-        # independent_catalog encodes acoustic_vs_electronic as 1=acoustic, 0=electronic;
-        # canonical preference_schema uses 0=acoustic, 1=electronic.
-        acousticness = _clamp01(entry.get("acoustic_vs_electronic", 0.5))
+        # independent_catalog now uses canonical preference_schema polarity directly:
+        # acoustic_vs_electronic: 0.0 = Acoustic & Organic, 1.0 = Electronic & Synthetic.
+        canonical_ave = _clamp01(entry.get("acoustic_vs_electronic", 0.5))
+        acousticness = _clamp01(entry.get("acousticness", 1.0 - canonical_ave))
         vocal_vs_inst = _clamp01(entry.get("vocal_vs_instrumental", 0.5))
         energy = _clamp01(entry.get("energy", 0.5))
         valence = _clamp01(entry.get("emotional_valence", 0.5))
@@ -891,7 +914,7 @@ class RecommendationService:
             dim: _clamp01(entry.get(dim, 0.5))
             for dim in DIMENSION_NAMES
         }
-        dims_16d["acoustic_vs_electronic"] = _clamp01(1.0 - acousticness)
+        dims_16d["acoustic_vs_electronic"] = canonical_ave
 
         audio_features = {
             "danceability": round(_clamp01(0.65 * rhythm + 0.35 * energy), 3),

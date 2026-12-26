@@ -356,9 +356,8 @@ def _ground_truth_relevance(profile: Mapping[str, Any], k: int = 10) -> Tuple[se
         if tname in disliked_t or tid in disliked_t or aname in disliked_a:
             continue
 
-        # Convert catalog acoustic_vs_electronic (1=acoustic) -> canonical (1=electronic)
+        # independent_catalog uses canonical polarity directly (0=acoustic, 1=electronic)
         t_16d = dict(entry["dimensions"])
-        t_16d["acoustic_vs_electronic"] = 1.0 - float(t_16d.get("acoustic_vs_electronic", 0.5))
 
         errs = [(float(true_16d[d]) - float(t_16d.get(d, 0.5))) ** 2 for d in DIMENSION_NAMES]
         sim = max(0.0, 1.0 - math.sqrt(sum(errs) / len(DIMENSION_NAMES)))

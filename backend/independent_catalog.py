@@ -121,20 +121,29 @@ def _derive_dimensions(
     language: str,
     atmospheric_preference: float,
 ) -> Dict[str, float]:
-    """Compute a complete, consistent 16-dimension profile for a catalog track."""
+    """
+    Compute a complete, consistent 16-dimension profile for a catalog track.
+
+    NOTE: Tuple specs store raw acousticness (`1.0 = Acoustic`, `0.0 = Electronic`).
+    This helper converts it to the canonical SonicDNA polarity:
+      `acoustic_vs_electronic`: `0.0 = Acoustic & Organic`, `1.0 = Electronic & Synthetic`
+    and derives `instrumentation` and `timbre` coherently with `preference_schema.py`.
+    """
+    raw_acousticness = _clamp01(acoustic_vs_electronic)
+    canonical_ave = _clamp01(1.0 - raw_acousticness)
     tempo_pref = _clamp01((tempo_bpm - 60.0) / 115.0)
     familiarity_pref = _clamp01((popularity - 15.0) / 73.0)
     novelty_tol = _clamp01(novelty_score)
     cultural_open = _clamp01(0.45 if region == "global_english" else 0.72 + (novelty_score * 0.25))
     lang_pref = _clamp01(0.40 if language.lower() == "english" else (0.25 if language.lower() == "instrumental" else 0.85))
     lyrical_imp = _clamp01(vocal_vs_instrumental * 0.85 + (0.05 if language.lower() != "instrumental" else -0.25))
-    instrumentation = _clamp01(0.35 * acoustic_vs_electronic + 0.35 * melodic_complexity + 0.30 * (1.0 - production_density * 0.3))
-    timbre = _clamp01(0.5 * acoustic_vs_electronic + 0.3 * atmospheric_preference + 0.2 * melodic_complexity)
+    instrumentation = _clamp01(0.45 * melodic_complexity + 0.35 * production_density + 0.20 * (1.0 - canonical_ave * 0.25))
+    timbre = _clamp01(0.55 * canonical_ave + 0.25 * energy + 0.20 * (1.0 - atmospheric_preference))
 
     return {
         "energy": _clamp01(energy),
         "emotional_valence": _clamp01(emotional_valence),
-        "acoustic_vs_electronic": _clamp01(acoustic_vs_electronic),
+        "acoustic_vs_electronic": canonical_ave,
         "vocal_vs_instrumental": _clamp01(vocal_vs_instrumental),
         "rhythmic_complexity": _clamp01(rhythmic_complexity),
         "melodic_complexity": _clamp01(melodic_complexity),
@@ -547,6 +556,7 @@ def _build_entry(idx: int, spec: Tuple[Any, ...], *, catalog_version: str, prove
         "popularity": int(popularity),
         "novelty_score": round(float(novelty_score), 3),
         "tempo_bpm": int(tempo_bpm),
+        "acousticness": _clamp01(acoustic_vs_electronic),
         "preview_url": preview_url if availability == "playable" else "",
         "availability": availability,
         "dimensions": dict(dims),
