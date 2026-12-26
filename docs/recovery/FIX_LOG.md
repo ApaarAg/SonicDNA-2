@@ -44,3 +44,36 @@
   - Created `backend/test_m5_product_workflows.py` (Workflows 1–6) and `backend/test_recommendation_evaluation.py` (6 measurable quality/diversity/conditioning checks); strengthened strict `bpm_energetic > bpm_calm` and `discovery` vs `familiarity` assertions in `52b36b9`.
 - **`m5/frontend-polish` (`bbdf299` -> merged `c0c4715`)**
   - Modified `frontend/index.html`: added session guard inside `updateUserLocation()` before/after `ipapi.co` lookup to eliminate post-sign-out `401` console errors, and added `@media (max-width: 640px)` header rules eliminating `390px` brand wrapping and `#header-begin-cta` right-edge clipping.
+
+---
+
+## M6 Adaptive Musical Intelligence Engine (`2c3955d` .. `57c9c67`)
+
+### Wave 1 — Audio Intelligence, 16D Bayesian Assessment Engine & Gemini/Compliance Boundaries
+- **`m6/audio-intelligence` (`2c3955d`, `59c70ad` -> merged `5ed8fa3`)**
+  - Created `backend/assessment_audio.py`, `backend/data/assessment_catalog.json`, and 24 original synthesized WAV stems (`backend/data/assessment_audio/clip_a01.wav`..`clip_a24.wav`, `10.0s`, `22050 Hz` PCM 16-bit mono, `-16.0 dBFS` RMS normalized, zero Spotify refs).
+  - Review fix (`59c70ad`): aligned `vocal_vs_instrumental` polarity (`0.0 = instrumental .. 1.0 = vocal`) and `language_preference` semantics with `preference_schema.py`.
+- **`m6/assessment-preferences` (`3e3f4d7`, `98208fc` -> merged `dabbc8d`)**
+  - Created `backend/preference_schema.py` (`SCHEMA_VERSION = "2.0"`, 16 canonical dimensions, Beta posteriors, `SonicDNAProfileV2`, softmax 7-archetype blend, `profile_to_legacy_7d_genome`, explicit vs implicit feedback, user correction/reset) and `backend/adaptive_assessment.py` (Bradley-Terry pairwise engine, EIG ceteris-paribus pair selector, 32-question conditional bank, contradiction/context detector, confidence-based stopping `8..30`, `step_back`).
+  - Review fix (`98208fc`): unwrapped envelope `assessment_catalog.json` (`clips[]`, `asset_id`), preserved audio metadata on `AudioClip`, aligned `clip_a01`..`clip_a24` IDs, routed `contradiction_probe` `context_tag` options to `context_evidence`, and snapshotted `processed_interaction_ids` before mutation for clean `step_back()`.
+- **`m6/gemini-spotify-boundaries` (`f44b187` -> merged `050b136`)**
+  - Created `backend/gemini_adapter.py` (`GeminiProviderAdapter` with `assert_no_spotify_data`, `sanitize_ai_payload`, timeouts, 429/5xx exponential backoff retries, Pydantic validation, privacy-safe `UsageLogEntry`, 5 M6 capabilities, offline fallbacks) and `backend/independent_catalog.py` (104 curated 16D tracks across 13 regions).
+  - Updated `backend/gemini_service.py` (delegating to adapter while preserving M0–M5 symbols) and `backend/taste_evolution.py` (removing Spotify OAuth/API taste-drift scraping).
+
+### Wave 2 — Backend API/DB, Non-Spotify Recommendations & Adaptive Frontend UI
+- **`m6/backend-assessment-api` (`8a0946e`, `0eb156e` -> merged `bbf07bb`)**
+  - Added `AssessmentSession`, `AssessmentEvent`, `ProfileVersion`, `PreferenceFeedbackEvent` ORM tables, safe migrations, merge re-indexing, `/assessment-audio` mount, authenticated `/assessment/*`, `/profile/*`, `/feedback/signal` endpoints, `profile_v2` in `/auth/me`, and removed `_blend_spotify_taste_into_result` from analysis/snapshot routes.
+  - Review fix (`0eb156e`): returned `profile_v2`, `profile_version`, and `implicit_counts` in `POST /feedback/signal` and preserved region cleanly on `POST /profile/reset`.
+- **`m6/recommendations-upgrade` (`33d9851`, `286bcb4` -> merged `95d83e4`)**
+  - Upgraded `backend/recommendations.py` (non-Spotify `independent_catalog` + regional pools, 16D profile/context/feedback scoring, 5 discovery modes, grounded explanations, compact `track_features`), `backend/playlist_generator.py` (uncapped `experimental_discovery` exploration, 8 unified moods), and `backend/evaluation.py` (Precision@K, Recall@K, NDCG@K, duplicate rate, negative-preference violation rate, scalar genre ILD).
+  - Review fix (`286bcb4`): read `track_features_json`, `version_number`, and `secondary_archetype` matching ORM columns, prevented feedback double-counting, and moved `context_tag` conditioning after feedback updates.
+- **`m6/frontend-adaptive-ui` (`4028018`, `2d515f1` -> merged `d9007ae`)**
+  - Upgraded `frontend/index.html` with A/B pairwise WAV comparison player (`Play`, `Replay`, 6 response buttons, `#pair-why-banner`), adaptive question UI with back-step preservation, honest adaptive telemetry (`8–30`), 16D posterior/confidence/uncertainty/contradiction/context/version/correction/reset panel (`#sonic-16d-panel`), blended archetype bars, 5 discovery modes, and explicit/implicit feedback buttons.
+  - Review fix (`2d515f1`): fixed `POST /profile/correct` `corrected_value`, non-Spotify `sonicdna:track:` card click / `toggleRecPreview` / `#btn-pl-spotify`, duplicate snapshot suppression, `stopAllAudio()` completeness, `POST /profile/reset` `region`, and `POST /feedback/signal` `track_features` + live refresh.
+
+### Wave 3 — Feedback Epoch Fix & Phase 11 QA Validation Suites
+- **`m6/recs-feedback-epoch-fix` (`f90a8e8` -> merged `cf8cff2`)**
+  - Fixed pre-epoch DB feedback replay across all `ProfileVersion` sources and cleared pre-reset DB feedback signals when `pv_source == "reset"`.
+- **`m6/qa-adaptive-suites` (`0d2de5c`, `d156cfc` -> merged `57c9c67`)**
+  - Created `backend/test_m6_adaptive_listeners.py` (all 10 Phase 11 synthetic listener personas, 24-WAV streaming, replay idempotency, mocked Gemini retries/compliance/logging), expanded `backend/test_recommendation_evaluation.py` (9 tests incl. IR metrics, 5 modes, context conditioning), and updated `backend/hybrid_recommendation_test.py` for non-Spotify compliance.
+  - Review fix (`d156cfc`): fixed `_default_question_chooser` bank lookup, Listener 2 polarity, Listener 5/2 non-vacuous branch/probe assertions, `/assessment/answer` idempotency, `mode` field name, and `SonicDnaExplanationResponse` mock keys.
