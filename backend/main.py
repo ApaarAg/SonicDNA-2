@@ -601,7 +601,7 @@ if _EVOLUTION_AVAILABLE and evolution_router:
 
 if _SHARE_MGR_AVAILABLE and share_mgr_router:
     app.include_router(share_mgr_router)
-    print("[startup.ok] Share Manager router registered (/share/...)")
+    print("[startup.ok] Share Manager router registered (/share-manager/...)")
 
 if _SHARE_MGR_AVAILABLE and compat_invites_router:
     app.include_router(compat_invites_router)
@@ -2613,7 +2613,12 @@ def record_feedback_events(payload: FeedbackEventsPayload):
 
     try:
         subject = _feedback_subject_for(payload)
-        session_id = payload.session_id or payload.session_token or "browser-session"
+        if payload.session_id:
+            session_id = payload.session_id
+        elif payload.session_token:
+            session_id = hashlib.sha256(payload.session_token.encode("utf-8")).hexdigest()[:16]
+        else:
+            session_id = "browser-session"
         store = JsonlFeedbackStore(_feedback_events_path())
         for raw_event in payload.events:
             store.record(_safe_feedback_event(raw_event, subject=subject, session_id=session_id))
@@ -4033,6 +4038,16 @@ def spotify_capabilities():
     return {
         "oauth_configured": bool(spotify_oauth and spotify_oauth.configured()),
         "demo_available": True,
+        "access_tier_note": {
+            "tier": "development_personal",
+            "max_5_authorized_users": True,
+            "kyb_required_for_business_tier": True,
+            "deprecated_endpoints_not_used": [
+                "/v1/audio-features",
+                "/v1/recommendations",
+                "/v1/artists/{id}/related-artists",
+            ],
+        },
         "presets": [
             {
                 "id": k,
@@ -4142,20 +4157,13 @@ def create_playlist(payload: PlaylistRequest, request: Request):
             "error": "Spotify export requires a live Spotify OAuth connection (Demo Mode is active).",
         }
 
-    # Refresh token if expired
-    if spotify_oauth.token_expired(conn):
-        new_tokens = spotify_oauth.refresh_access_token(conn["refresh_token"])
-        if "access_token" in new_tokens:
-            conn["access_token"] = new_tokens["access_token"]
-            save_spotify_connection(
-                user_id,
-                conn["spotify_user_id"],
-                conn["access_token"],
-                conn.get("refresh_token"),
-                int(new_tokens.get("expires_in", 3600)),
-            )
-
-    token = conn["access_token"]
+    # Refresh token if expired using shared helper
+    token = _ensure_spotify_access_token(user_id)
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Spotify connection needs re-authentication.",
+        )
     user_spotify_id = conn["spotify_user_id"]
 
     try:

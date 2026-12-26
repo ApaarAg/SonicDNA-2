@@ -24,7 +24,6 @@ def _configured_secret() -> str:
     return (
         os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY")
         or os.getenv("SESSION_TOKEN_SECRET")
-        or os.getenv("GROQ_API_KEY")
         or "sonicdna-local-token-encryption"
     )
 
