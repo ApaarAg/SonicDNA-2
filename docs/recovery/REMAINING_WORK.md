@@ -1,15 +1,14 @@
-# SonicDNA-2 — Remaining Work & External Blockers (Post-M7)
+# SonicDNA-2 — Remaining Work & External Blockers (Post-M8)
 
-## 1. External Environment / Approval Blockers
-- **Live Chrome Remote Debugging Prompt:** Click **"Allow"** on Chrome's `"Allow remote debugging?"` dialog to execute the live M7 browser screenshot check on the `390px` `.dim-adjust-slider` + `Adjust` layout and 5-mode UI flow.
-- **Docker Daemon Offline Locally:** Start Docker Desktop to run local `docker build -t sonicdna-2:ci .` / `docker compose up` (validated statically via `docker compose config --quiet` exit `0`).
-- **Live Gemini API (`GEMINI_API_KEY`):** Configure via deployment secret manager and smoke-test live calls across all 5 adapter capabilities.
-- **Spotify Business Tier / KYB & Credentials:** Public multi-user OAuth/export requires Spotify Business Tier KYB verification, `SPOTIFY_CLIENT_ID`/`SECRET`, and updating legacy export routes to Feb 2026 endpoints (`/v1/me/library`, `/v1/me/playlists`, `/v1/playlists/{id}/items`).
-- **Production PostgreSQL 16 + Backups + SMTP:** Provision managed Postgres (`DATABASE_URL`, `SONICDNA_REQUIRE_POSTGRES=1`), rotate legacy M0 credentials (`SD2-001`), configure SMTP/Resend, and enable automated daily backups.
+## 1. External Data, Credentials & Approvals
+- **Real Playable Music Audio:** Replace the 16 silent dummy legacy MP3 files (`cd0f7e9949f84e1f`) in `backend/data/clips/` with verified, commercially licensed or CC0/CC-BY real recordings ingested through `catalog_pipeline.py` (`require_real_audio=True`).
+- **Real Human Listener Recruitment:** Recruit opt-in participants to populate `/validation/enroll` and `/validation/rate-slate` (currently `0` participants, `"awaiting_real_participants"`).
+- **Live Gemini API:** Set `GEMINI_API_KEY` in deployment secrets and validate live responses across all 5 adapter capabilities.
+- **Spotify Business Tier / KYB & Export Migration:** Complete KYB verification for multi-user public launch, supply OAuth credentials, and migrate export calls to Feb 2026 endpoints (`/v1/me/library`, `/v1/me/playlists`, `/v1/playlists/{id}/items`).
+- **Production Postgres 16 + Backups + Docker Daemon:** Start Docker Desktop for local `docker build`; provision managed Postgres (`DATABASE_URL`, `SONICDNA_REQUIRE_POSTGRES=1`), rotate legacy M0 credentials (`SD2-001`), configure SMTP and automated backups.
+- **Chrome Remote Debugging:** Click **"Allow"** on Chrome's remote debugging dialog for live M8 visual verification.
 
-## 2. Pre-Existing Non-Blocking Bugs Noted During M7 Audit
-- **`identity_narratives._reading_to_out`:** Pydantic v2 validation error (`scores`, `archetype`, `shadow_archetype` missing) when serializing a persisted `IdentityReading` row after auth succeeds.
-- **`identity_narratives.CompatibilityNarrativeEngine.build`:** Raises `500` when a user has no `GenomeSnapshot` yet.
-- **`leaderboards.LeaderboardService.recalculate`:** Hits an internal error on fresh SQLite (now safely returns sanitized HTTP `500` without leaking `str(exc)`).
-- **Alembic & Deprecations:** Consider migrating from ad-hoc `migrate_database()` to versioned Alembic migrations, replacing runtime `cdn.tailwindcss.com` with a build-time CSS bundle, and migrating remaining `datetime.utcnow()` calls to timezone-aware `datetime.now(datetime.UTC)`.
-- **Human Listener Evaluation:** Run real opt-in listener A/B studies before making external recommendation-quality superiority claims.
+## 2. Optional Future Research & Hygiene
+- **Promote `m8_v3_candidate` Scoring Calibration:** Evaluated in `run_m8_benchmark.py` (ECE `0.5513 -> 0.1396`, P@10 `0.3900 -> 0.4330`); consider promoting calibrated probability scoring into `recommendations.py` once real listener data confirms cross-slate ranking calibration.
+- **Studio Single-Dimension Contrast Stems:** Tighten the 9/12 multi-dimension confounded audio pairs identified in `m8_audio_validation.json`.
+- **Alembic & Modernization:** Adopt Alembic migrations, build-time Tailwind CSS, and timezone-aware `datetime.now(datetime.UTC)` cleanup.

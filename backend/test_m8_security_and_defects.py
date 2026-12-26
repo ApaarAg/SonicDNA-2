@@ -524,22 +524,8 @@ def test_duplicate_feedback_signal_and_skip_neutrality():
 @pytest.mark.parametrize(
     "dimension,corrected_value",
     [
-        pytest.param(
-            "energy",
-            -0.1,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Known defect in main.py/preference_schema.py (outside Wave 1 owned files): POST /profile/correct clamps/accepts corrected_value < 0 with HTTP 200 instead of 400/422.",
-            ),
-        ),
-        pytest.param(
-            "energy",
-            1.5,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="Known defect in main.py/preference_schema.py (outside Wave 1 owned files): POST /profile/correct clamps/accepts corrected_value > 1 with HTTP 200 (and yields energy=1.9437 in genome_7d) instead of 400/422.",
-            ),
-        ),
+        ("energy", -0.1),
+        ("energy", 1.5),
         ("nonexistent_dimension", 0.5),
     ],
 )

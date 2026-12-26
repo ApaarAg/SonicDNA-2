@@ -96,3 +96,18 @@
   - Added `compute_catalog_coverage`, `compute_artist_concentration`, `compute_context_relevance` to `backend/evaluation.py` and created `backend/run_m7_benchmark.py`.
 - **M7 QA & Regression Updates (`backend/test_m7_security_and_catalog.py`, `hybrid_recommendation_test.py`, `test_m5_product_workflows.py`, `test_evolution_scheduler.py`, `test_recovery_regressions.py`):**
   - Added 6 targeted M7 tests, added `sonicdna_original_catalog_v2` to `hybrid_recommendation_test.py` allowlist, and updated legacy router tests to supply valid owner `session_token` headers after enforcing `SD2-002` auth.
+
+---
+
+## M8 Real-World Validation, Music Intelligence & Final Product Hardening (`1635e89` .. `224978e` + integration patch)
+
+- **`m8/benchmark-and-research` (`1635e89` -> merged `4d286eb`)**
+  - Created `backend/run_m8_benchmark.py` and `docs/product/m8_benchmark_results.json` (5 seeds × 20 noisy listeners, independent non-linear holdout relevance, 95% CIs, Brier/ECE calibration, `ILD_A`/`ILD_G` root causes, `m8_v3_candidate` comparison).
+- **`m8/real-listener-validation` (`5724c3a` -> merged `9a3362d`)**
+  - Created `backend/listener_validation.py` (`/validation/enroll`, `/validation/rate-slate`, `/validation/summary` with explicit consent, PII stripping, SHA-256 anonymization, blinded `A`/`B`/`C` codes, atomic JSONL, zero fabricated rows) and `backend/test_m8_listener_validation.py` (`6 passed`).
+- **`m8/catalog-truth-and-audio` (`9552a06` -> merged `43e76f4`)**
+  - Created `backend/audit_catalog_truth.py`, `backend/catalog_pipeline.py`, `backend/audit_audio_intelligence.py`, `backend/test_m8_catalog_and_audio.py`, `docs/product/m8_catalog_truth_audit.json`, and `docs/product/m8_audio_validation.json` (exposing silent dummy MP3s, CC0/license quarantine pipeline, 24-WAV DSP bounds, 3/12 clean vs 9/12 confounded contrast pairs).
+- **`m8/defects-and-hardening` (`1e362ef` -> merged `224978e`)**
+  - Fixed `identity_narratives._reading_to_out` Pydantic v2 serialization, `CompatibilityNarrativeEngine.build` on `None` snapshots, and `leaderboards.LeaderboardService.recalculate` on fresh SQLite (savepoints + dialect-aware upsert + sanitized audit logs); added `backend/test_m8_security_and_defects.py` (`15` tests).
+- **M8 Integration Patch (`backend/main.py`, `backend/test_m8_security_and_defects.py`):**
+  - Mounted `listener_validation.router` at `/validation/...`, added `Field(..., ge=0.0, le=1.0)` on `ProfileCorrectPayload.corrected_value` (`from pydantic import BaseModel, Field`), and removed the 2 strict `xfail` marks (`179 passed, 0 failed, 0 xfailed`).

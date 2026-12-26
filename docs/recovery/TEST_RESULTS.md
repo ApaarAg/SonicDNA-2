@@ -1,41 +1,33 @@
-# SonicDNA-2 — M7 Verification & Test Results
+# SonicDNA-2 — M8 Verification & Test Results
 
-**Code State:** `recovery/integration` (`0252eb9` + M7 QA test updates)  
+**Branch:** `recovery/integration` (`224978e` + `main.py` validation/bounds patch)  
 **Python Environment:** `C:\Users\apaar\.gemini\antigravity\brain\e29ba54d-4513-4a5a-8bac-c881c4c208d9\scratch\audit_venv\Scripts\python.exe` (Python `3.14.10`, `pytest 8.4.2`)  
 **Live Server:** `uvicorn main:app --host 127.0.0.1 --port 8000` (`DISABLE_EMAIL_SCHEDULER=1`)
 
 ---
 
-## 1. Automated Backend, Security, Catalog & Evaluation Suites
+## 1. Automated Backend, Security, Catalog, Audio & Listener Validation Suites
 
-```powershell
-Set-Location backend
-& $py -m pytest -q --ignore=test_live_e2e_suite.py
-```
-- **Result:** **150 passed, 0 failed** (54 warnings) in **35.47s** (exit code `0`)
-  - Includes all 144 M0–M6 tests + 6 new tests in `backend/test_m7_security_and_catalog.py` (secondary router auth/IDOR, `POST /feedback/events` raw-token non-leak, `token_security.py` Groq decoupling, `SONICDNA_REQUIRE_POSTGRES=1` guard, 260-track catalog integrity, continuous personalization dedup/context/skip neutrality).
+- **`pytest -q --ignore=test_live_e2e_suite.py`:** **179 passed, 0 failed, 0 xfailed** (54 warnings) in **38.42s** (exit code `0`)
+  - Includes `test_m8_listener_validation.py` (`6`), `test_m8_catalog_and_audio.py` (`8`), `test_m8_security_and_defects.py` (`15`, all `xfail`s resolved by `ProfileCorrectPayload` bounds fix), plus all 150 M0–M7 tests.
+- **`pytest -v test_live_e2e_suite.py` (`http://127.0.0.1:8000`):** **4 passed, 0 failed** in **1.15s**.
+- **Live Endpoint Check:** `GET http://127.0.0.1:8000/validation/summary` -> HTTP **`200`**, `status: "awaiting_real_participants"`, `participant_count: 0`.
+- **Route Uniqueness:** `DUPS: {}`.
+- **Inline JS Syntax (`node --check`):** `PASS frontend/login.html (2 scripts)`, `PASS frontend/index.html (22 scripts)`.
+- **Compose Config:** `docker compose config --quiet` -> exit code **`0`**.
 
-## 2. Live HTTP E2E Suite (`http://127.0.0.1:8000`)
+## 2. Reproducible Audits & Benchmarks
 
-```powershell
-& $py -m pytest -v test_live_e2e_suite.py
-```
-- **Result:** **4 passed, 0 failed** (1 warning) in **1.36s**.
+- **`run_m8_benchmark.py` (5 seeds × 20 noisy listeners, `K=10`):**
+  - `baseline_popularity`: P@10 `0.0970±0.010`, NDCG@10 `0.0513±0.004`, Brier `0.8607`, ECE `0.8776`
+  - `m6_v1`: P@10 `0.3640±0.014`, NDCG@10 `0.2291±0.007`, Brier `0.5580`, ECE `0.5794`
+  - `m7_v2`: P@10 `0.3900±0.025`, NDCG@10 `0.2494±0.027`, Brier `0.5313`, ECE `0.5513`
+  - `m8_v3_candidate`: P@10 `0.4330±0.021`, NDCG@10 `0.2705±0.012`, Brier `0.2631`, ECE `0.1396`
+- **`audit_catalog_truth.py`:** `260` audited, `0` duplicates, `0` schema errors, `0` verified real playable recordings (`260` illustrative curated metadata entries referencing 16 identical silent dummy MP3s `cd0f7e9949f84e1f`).
+- **`audit_audio_intelligence.py`:** `24/24` WAV stems pass DSP bounds (`10.0±0.05s`, `-16.0 dBFS`, `24/24` unique SHA-256); `3/12` clean contrast isolation, `9/12` multi-dim confounding.
 
-## 3. Reproducible M7 Evaluation Benchmark (`run_m7_benchmark.py --k 10`)
+## 3. External / Environment-Gated Checks
 
-- **Command:** `python run_m7_benchmark.py --k 10 --output ..\docs\product\m7_benchmark_results.json`
-- **`baseline_popularity`:** P@10 `0.0950`, R@10 `0.0380`, NDCG@10 `0.0603`, ILD_G `0.191`, Cov `0.3192`, NegV% `0.31%`, CtxRel `0.8271`
-- **`m6_v1`:** P@10 `0.5300`, R@10 `0.2120`, NDCG@10 `0.3646`, ILD_G `0.353`, Cov `0.5885`, NegV% `0.00%`, CtxRel `0.8765`
-- **`m7_v2`:** P@10 **`0.5450`**, R@10 **`0.2180`**, NDCG@10 **`0.3882`**, ILD_G **`0.353`**, Cov `0.5692`, Dup% **`0.00%`**, NegV% **`0.00%`**, Gini **`0.000`**, CtxRel **`0.8937`**
-
-## 4. Static, Syntax & Docker Config Checks
-
-- **`node --check`:** `PASS frontend/login.html (2 scripts)`, `PASS frontend/index.html (22 scripts)`
-- **FastAPI Route Uniqueness:** `DUPS: {}`
-- **`docker compose config --quiet`:** exit code **`0`**
-- **`docker info`:** exit code `1` (Docker Desktop daemon `dockerDesktopLinuxEngine` not running locally; live `docker build` deferred to CI/host with running daemon).
-
-## 5. Live Chrome Browser Verification Status
-
-- Chrome DevTools MCP (`list_pages`) timed out waiting for the **"Allow remote debugging?"** confirmation dialog in Chrome (`context deadline exceeded`). Browser visual re-verification of the M7 `390px` `#sonic-16d-panel` slider fix is pending user approval of that dialog (prior M6 Chrome E2E verification passed cleanly with 0 console/HTTP errors).
+- **Live Gemini API:** `GEMINI_API_KEY=UNSET` (mocked tests pass; live API unverified).
+- **Docker Build:** Docker Desktop daemon offline locally (`docker compose config` passed).
+- **Live Chrome DevTools Re-Check:** Timed out awaiting Chrome's `"Allow remote debugging?"` prompt (`context deadline exceeded`).

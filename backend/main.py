@@ -29,7 +29,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Load environment variables first. Try .env then .ENV in backend/
 # instead of relying on the process working directory.
@@ -622,6 +622,13 @@ if _IDENTITY_AVAILABLE and identity_router:
 if _RECOMMENDATIONS_AVAILABLE and recommendations_router:
     app.include_router(recommendations_router)
     print("[startup.ok] Recommendations router registered (/recommendations/...)")
+
+try:
+    from listener_validation import router as validation_router
+    app.include_router(validation_router)
+    print("[startup.ok] Listener Validation router registered (/validation/...)")
+except Exception as _lv_err:
+    print(f"[startup.warn] Listener Validation router unavailable: {_lv_err}")
 
 # ── Initialize Services ───────────────────────
 
@@ -4241,7 +4248,7 @@ class AssessmentCompletePayload(BaseModel):
 class ProfileCorrectPayload(BaseModel):
     session_token: Optional[str] = None
     dimension: str
-    corrected_value: float
+    corrected_value: float = Field(..., ge=0.0, le=1.0)
     reason: Optional[str] = None
 
 
