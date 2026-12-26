@@ -20,14 +20,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import tempfile
 import time
 import wave
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import miniaudio
@@ -59,6 +58,7 @@ CATALOG_DURATION_SEC = 15.0
 
 CONFOUNDING_DELTA_THRESHOLD = 0.20
 HUMAN_PERCEPTUAL_VALIDATION_STATUS = "pending_real_listener_study"
+REGION_PROVENANCE = "not_specified_by_source"
 
 ALLOWED_LICENSE_PATTERNS: Tuple[str, ...] = (
     "creativecommons.org/publicdomain/zero/",
@@ -95,7 +95,7 @@ class RealTrackSpec:
     contrast_group: Optional[str] = None
     intended_dimension: Optional[str] = None
     pair_role: Optional[str] = None
-    attribution_note: str = ""
+    expected_direction: Optional[str] = None  # "b_gt_a" or "a_gt_b"
 
 
 # ── 12 Real Assessment Recordings (6 Contrast Pairs, 10.0s each) ─────────────
@@ -110,14 +110,15 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Aaron Dunn (Chopin)",
         album="Musopen - The Complete Chopin Collection",
         genre="classical",
-        subgenre="romantic solo piano",
-        region="france",
+        subgenre="solo piano",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("calm", "romantic", "acoustic"),
         offset_hint_frac=0.25,
         contrast_group="real_acoustic_vs_electronic",
         intended_dimension="acoustic_vs_electronic",
         pair_role="acoustic_solo_piano",
+        expected_direction="b_gt_a",
     ),
     RealTrackSpec(
         slot_id="real_a02",
@@ -127,14 +128,15 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="1000 Names",
         album="Bonus Beat Blast 2011",
         genre="electronic",
-        subgenre="instrumental hip-hop beats",
-        region="electronic_underground",
+        subgenre="beats",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("electronic", "energetic", "beats"),
         offset_hint_frac=0.55,
         contrast_group="real_acoustic_vs_electronic",
         intended_dimension="acoustic_vs_electronic",
         pair_role="synthetic_electronic",
+        expected_direction="b_gt_a",
     ),
     # Pair 2: Sparse vs Dense Production
     RealTrackSpec(
@@ -146,13 +148,14 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         album="Analogues of Infinity",
         genre="jazz",
         subgenre="solo electric guitar",
-        region="classic_jazz_blues",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("sparse", "intimate", "improvised"),
         offset_hint_frac=0.30,
         contrast_group="real_sparse_vs_dense_production",
         intended_dimension="production_density",
         pair_role="sparse_solo_guitar",
+        expected_direction="b_gt_a",
     ),
     RealTrackSpec(
         slot_id="real_a04",
@@ -162,49 +165,52 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Rock harder",
         genre="rock",
-        subgenre="hard rock wall-of-sound",
-        region="global_english",
+        subgenre="rock harder",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("dense", "driving", "energetic"),
         offset_hint_frac=0.35,
         contrast_group="real_sparse_vs_dense_production",
         intended_dimension="production_density",
         pair_role="dense_rock_ensemble",
+        expected_direction="b_gt_a",
     ),
     # Pair 3: Vocal vs Instrumental
     RealTrackSpec(
         slot_id="real_a05",
         item_id="NicolasFalcon-NicolasFalconaaahh011",
-        filename="01ReliableSource.mp3",
-        title="Reliable Source",
+        filename="02TallOakTree.mp3",
+        title="Tall Oak Tree",
         artist="Nicolas Falcon",
         album="Nicolas Falcon",
         genre="indie",
-        subgenre="indie vocal rock",
-        region="global_english",
+        subgenre="indie vocal",
+        region="unspecified",
         language="English",
-        mood_tags=("vocal", "indie", "warm"),
-        offset_hint_frac=0.32,
+        mood_tags=("vocal", "indie", "acoustic"),
+        offset_hint_frac=0.50,
         contrast_group="real_vocal_vs_instrumental",
         intended_dimension="vocal_vs_instrumental",
         pair_role="vocal_lead_indie",
+        expected_direction="a_gt_b",
     ),
     RealTrackSpec(
         slot_id="real_a06",
-        item_id="Incompetech",
-        filename="mp3-royaltyfree/Achaidh Cheide.mp3",
-        title="Achaidh Cheide",
-        artist="Kevin MacLeod",
-        album="Celtic and Folk",
-        genre="folk",
-        subgenre="celtic instrumental",
-        region="uk",
+        item_id="bonus-beat-blast-2011",
+        filename="05 Anenon - Embers and Ashes.mp3",
+        title="Embers and Ashes",
+        artist="Anenon",
+        album="Bonus Beat Blast 2011",
+        genre="ambient",
+        subgenre="electronic ambient",
+        region="unspecified",
         language="Instrumental",
-        mood_tags=("instrumental", "acoustic", "folk"),
+        mood_tags=("instrumental", "atmospheric", "nocturnal"),
         offset_hint_frac=0.35,
         contrast_group="real_vocal_vs_instrumental",
         intended_dimension="vocal_vs_instrumental",
-        pair_role="instrumental_celtic_folk",
+        pair_role="instrumental_ambient",
+        expected_direction="a_gt_b",
     ),
     # Pair 4: Low vs High Energy
     RealTrackSpec(
@@ -215,14 +221,15 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Jangwa",
         album="Senility",
         genre="ambient",
-        subgenre="lofi ambient piano",
-        region="nordic",
+        subgenre="piano lofi ambient",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("calm", "ambient", "meditative"),
         offset_hint_frac=0.30,
         contrast_group="real_low_vs_high_energy",
         intended_dimension="energy",
         pair_role="low_energy_ambient",
+        expected_direction="b_gt_a",
     ),
     RealTrackSpec(
         slot_id="real_a08",
@@ -232,14 +239,15 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Scoring: Action",
         genre="electronic",
-        subgenre="action driving score",
-        region="global_english",
+        subgenre="scoring action",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("high_energy", "urgent", "percussive"),
         offset_hint_frac=0.40,
         contrast_group="real_low_vs_high_energy",
         intended_dimension="energy",
         pair_role="high_energy_action",
+        expected_direction="b_gt_a",
     ),
     # Pair 5: Organic Acoustic Piano vs Synthetic 8-bit Timbre
     RealTrackSpec(
@@ -250,14 +258,15 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Aaron Dunn (Chopin)",
         album="Musopen - The Complete Chopin Collection",
         genre="classical",
-        subgenre="solo acoustic piano",
-        region="france",
+        subgenre="solo piano",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("warm", "organic", "acoustic"),
         offset_hint_frac=0.30,
         contrast_group="real_organic_piano_vs_8bit_timbre",
         intended_dimension="timbre",
         pair_role="warm_acoustic_piano",
+        expected_direction="b_gt_a",
     ),
     RealTrackSpec(
         slot_id="real_a10",
@@ -267,54 +276,57 @@ REAL_ASSESSMENT_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Royalty Free",
         genre="chiptune",
-        subgenre="8-bit synthetic",
-        region="japan",
+        subgenre="8-bit synth",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("bright", "synthetic", "arcade"),
         offset_hint_frac=0.35,
         contrast_group="real_organic_piano_vs_8bit_timbre",
         intended_dimension="timbre",
         pair_role="bright_synthetic_chiptune",
+        expected_direction="b_gt_a",
     ),
-    # Pair 6: Simple Steady Ambient/Piano vs Complex Percussive Rhythm
+    # Pair 6: Simple Steady Guitar/Ambient vs Complex Percussive Rhythm
     RealTrackSpec(
         slot_id="real_a11",
-        item_id="musopen-chopin",
-        filename="Nocturne Op. 15 no. 1 In F major.mp3",
-        title="Nocturne Op. 15 No. 1 in F major",
-        artist="Aaron Dunn (Chopin)",
-        album="Musopen - The Complete Chopin Collection",
-        genre="classical",
-        subgenre="slow solo piano",
-        region="france",
+        item_id="analogues-of-infinity",
+        filename="03-Rings Around the Sun.mp3",
+        title="Rings Around the Sun",
+        artist="Vic Dillahay",
+        album="Analogues of Infinity",
+        genre="jazz",
+        subgenre="solo electric guitar",
+        region="unspecified",
         language="Instrumental",
-        mood_tags=("steady", "calm", "minimal"),
-        offset_hint_frac=0.25,
-        contrast_group="real_simple_steady_vs_complex_rhythm",
-        intended_dimension="rhythmic_complexity",
-        pair_role="simple_steady_piano",
-    ),
-    RealTrackSpec(
-        slot_id="real_a12",
-        item_id="bonus-beat-blast-2011",
-        filename="13 Co.fee - Calabash.mp3",
-        title="Calabash",
-        artist="Co.fee",
-        album="Bonus Beat Blast 2011",
-        genre="electronic",
-        subgenre="polyrhythmic beats",
-        region="electronic_underground",
-        language="Instrumental",
-        mood_tags=("percussive", "polyrhythmic", "beats"),
+        mood_tags=("steady", "intimate", "improvised"),
         offset_hint_frac=0.35,
         contrast_group="real_simple_steady_vs_complex_rhythm",
         intended_dimension="rhythmic_complexity",
-        pair_role="complex_percussive_beats",
+        pair_role="simple_steady_guitar",
+        expected_direction="b_gt_a",
+    ),
+    RealTrackSpec(
+        slot_id="real_a12",
+        item_id="Incompetech",
+        filename="mp3-royaltyfree/Back on Track.mp3",
+        title="Back on Track",
+        artist="Kevin MacLeod",
+        album="Latin Sounds",
+        genre="latin",
+        subgenre="latin sounds",
+        region="unspecified",
+        language="Instrumental",
+        mood_tags=("percussive", "rhythmic", "upbeat"),
+        offset_hint_frac=0.65,
+        contrast_group="real_simple_steady_vs_complex_rhythm",
+        intended_dimension="rhythmic_complexity",
+        pair_role="complex_percussive_rhythm",
+        expected_direction="b_gt_a",
     ),
 )
 
 
-# ── 22 Verified Real Playable Catalog Tracks (15.0s previews) ────────────────
+# ── 24 Verified Real Playable Catalog Tracks (15.0s previews) ────────────────
 
 REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
     # Classical Solo Piano (CC0)
@@ -326,8 +338,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Aaron Dunn (Chopin)",
         album="Musopen - The Complete Chopin Collection",
         genre="classical",
-        subgenre="romantic piano nocturne",
-        region="france",
+        subgenre="solo piano",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("calm", "romantic", "focus"),
         offset_hint_frac=0.55,
@@ -340,8 +352,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Aaron Dunn (Chopin)",
         album="Musopen - The Complete Chopin Collection",
         genre="classical",
-        subgenre="virtuoso piano",
-        region="france",
+        subgenre="solo piano",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("energetic", "expressive", "acoustic"),
         offset_hint_frac=0.30,
@@ -354,8 +366,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Aaron Dunn (Chopin)",
         album="Musopen - The Complete Chopin Collection",
         genre="classical",
-        subgenre="romantic piano prelude",
-        region="france",
+        subgenre="solo piano",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("bright", "flowing", "acoustic"),
         offset_hint_frac=0.25,
@@ -369,8 +381,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Jangwa",
         album="Senility",
         genre="ambient",
-        subgenre="lofi ambient piano",
-        region="nordic",
+        subgenre="piano lofi ambient",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("calm", "atmospheric", "melancholic"),
         offset_hint_frac=0.55,
@@ -383,8 +395,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Joel Putman",
         album="SweetDream",
         genre="ambient",
-        subgenre="microsample ambient",
-        region="nordic",
+        subgenre="electronic microsample",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("dreamy", "focus", "calm"),
         offset_hint_frac=0.50,
@@ -397,11 +409,11 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Anenon",
         album="Bonus Beat Blast 2011",
         genre="ambient",
-        subgenre="experimental electronic ambient",
-        region="electronic_underground",
+        subgenre="electronic ambient",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("nocturnal", "atmospheric", "chill"),
-        offset_hint_frac=0.35,
+        offset_hint_frac=0.55,
     ),
     # Lo-Fi / Chillhop
     RealTrackSpec(
@@ -413,7 +425,7 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         album="Moonbeams",
         genre="lo-fi",
         subgenre="chillhop instrumental",
-        region="japan",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("chill", "night_drive", "warm"),
         offset_hint_frac=0.35,
@@ -427,8 +439,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Royalty Free",
         genre="chiptune",
-        subgenre="8-bit arcade synth",
-        region="japan",
+        subgenre="8-bit synth",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("energetic", "arcade", "upbeat"),
         offset_hint_frac=0.55,
@@ -441,8 +453,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Medium Electronic",
         genre="electronic",
-        subgenre="medium electronic groove",
-        region="electronic_underground",
+        subgenre="medium electronic",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("electronic", "groove", "rhythmic"),
         offset_hint_frac=0.55,
@@ -455,8 +467,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Medium Electronic",
         genre="electronic",
-        subgenre="dark synth pulse",
-        region="electronic_underground",
+        subgenre="medium electronic",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("nocturnal", "driving", "electronic"),
         offset_hint_frac=0.35,
@@ -469,8 +481,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="1000 Names",
         album="Bonus Beat Blast 2011",
         genre="electronic",
-        subgenre="instrumental hip-hop beats",
-        region="electronic_underground",
+        subgenre="beats",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("beats", "rhythmic", "confident"),
         offset_hint_frac=0.35,
@@ -483,8 +495,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Benedek",
         album="Bonus Beat Blast 2011",
         genre="electronic",
-        subgenre="boogie synth funk",
-        region="electronic_underground",
+        subgenre="beats",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("funk", "upbeat", "retro"),
         offset_hint_frac=0.35,
@@ -497,8 +509,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Co.fee",
         album="Bonus Beat Blast 2011",
         genre="electronic",
-        subgenre="polyrhythmic future beats",
-        region="west_africa",
+        subgenre="beats",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("percussive", "groove", "polyrhythmic"),
         offset_hint_frac=0.55,
@@ -511,10 +523,10 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Onkyovizion",
         album="Bonus Beat Blast 2011",
         genre="electronic",
-        subgenre="experimental beat",
-        region="japan",
+        subgenre="beats",
+        region="unspecified",
         language="Instrumental",
-        mood_tags=("percussive", "festival", "experimental"),
+        mood_tags=("percussive", "experimental", "beats"),
         offset_hint_frac=0.35,
     ),
     # Indie Vocal / Singer-Songwriter
@@ -526,8 +538,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Nicolas Falcon",
         album="Nicolas Falcon",
         genre="indie",
-        subgenre="indie vocal rock",
-        region="global_english",
+        subgenre="indie vocal",
+        region="unspecified",
         language="English",
         mood_tags=("vocal", "indie", "warm"),
         offset_hint_frac=0.55,
@@ -540,11 +552,11 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Nicolas Falcon",
         album="Nicolas Falcon",
         genre="indie",
-        subgenre="indie folk vocal",
-        region="global_english",
+        subgenre="indie vocal",
+        region="unspecified",
         language="English",
         mood_tags=("vocal", "acoustic", "introspective"),
-        offset_hint_frac=0.35,
+        offset_hint_frac=0.30,
     ),
     RealTrackSpec(
         slot_id="real_cat_17",
@@ -554,8 +566,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Nicolas Falcon",
         album="Nicolas Falcon",
         genre="indie",
-        subgenre="melodic indie vocal",
-        region="global_english",
+        subgenre="indie vocal",
+        region="unspecified",
         language="English",
         mood_tags=("vocal", "melodic", "heartbreak"),
         offset_hint_frac=0.35,
@@ -569,8 +581,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Jazz",
         genre="jazz",
-        subgenre="lounge swing jazz",
-        region="classic_jazz_blues",
+        subgenre="jazz",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("warm", "groovy", "jazz"),
         offset_hint_frac=0.35,
@@ -583,8 +595,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Disco and Lounge",
         genre="jazz",
-        subgenre="acid jazz lounge",
-        region="classic_jazz_blues",
+        subgenre="disco and lounge",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("groovy", "upbeat", "lounge"),
         offset_hint_frac=0.35,
@@ -597,13 +609,13 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Vic Dillahay",
         album="Analogues of Infinity",
         genre="jazz",
-        subgenre="improvised solo guitar",
-        region="classic_jazz_blues",
+        subgenre="solo electric guitar",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("intimate", "improvised", "warm"),
-        offset_hint_frac=0.35,
+        offset_hint_frac=0.55,
     ),
-    # Folk / World / Rock / Action
+    # Folk / World / Latin / Rock
     RealTrackSpec(
         slot_id="real_cat_21",
         item_id="Incompetech",
@@ -612,8 +624,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Celtic and Folk",
         genre="folk",
-        subgenre="celtic acoustic folk",
-        region="uk",
+        subgenre="celtic and folk",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("acoustic", "folk", "warm"),
         offset_hint_frac=0.55,
@@ -626,10 +638,10 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="African",
         genre="world",
-        subgenre="african percussive ensemble",
-        region="west_africa",
+        subgenre="percussive ensemble",
+        region="unspecified",
         language="Instrumental",
-        mood_tags=("rhythmic", "percussive", "world"),
+        mood_tags=("rhythmic", "percussive", "ensemble"),
         offset_hint_frac=0.35,
     ),
     RealTrackSpec(
@@ -640,8 +652,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Latin Sounds",
         genre="latin",
-        subgenre="latin acoustic groove",
-        region="latin_america",
+        subgenre="latin sounds",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("upbeat", "warm", "dance"),
         offset_hint_frac=0.35,
@@ -654,8 +666,8 @@ REAL_CATALOG_SPECS: Tuple[RealTrackSpec, ...] = (
         artist="Kevin MacLeod",
         album="Rock harder",
         genre="rock",
-        subgenre="driving hard rock",
-        region="global_english",
+        subgenre="rock harder",
+        region="unspecified",
         language="Instrumental",
         mood_tags=("energetic", "workout", "driving"),
         offset_hint_frac=0.55,
@@ -716,26 +728,32 @@ def _download_file(url: str, dest_path: Path, timeout: int = 45, retries: int = 
     if dest_path.exists() and dest_path.stat().st_size > 1024:
         return dest_path
     dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_suffix(dest_path.suffix + ".part")
     last_err: Optional[Exception] = None
-    for attempt in range(retries):
-        try:
-            with requests.get(
-                url,
-                stream=True,
-                timeout=timeout,
-                headers={"User-Agent": "SonicDNA-M9-AudioPipeline/1.0"},
-            ) as resp:
-                resp.raise_for_status()
-                tmp = dest_path.with_suffix(dest_path.suffix + ".part")
-                with open(tmp, "wb") as fh:
-                    for chunk in resp.iter_content(chunk_size=65536):
-                        if chunk:
-                            fh.write(chunk)
-                tmp.replace(dest_path)
-            return dest_path
-        except Exception as exc:
-            last_err = exc
-            time.sleep(1.5 * (attempt + 1))
+    try:
+        for attempt in range(retries):
+            try:
+                with requests.get(
+                    url,
+                    stream=True,
+                    timeout=timeout,
+                    headers={"User-Agent": "SonicDNA-M9-AudioPipeline/1.0"},
+                ) as resp:
+                    resp.raise_for_status()
+                    with open(tmp, "wb") as fh:
+                        for chunk in resp.iter_content(chunk_size=65536):
+                            if chunk:
+                                fh.write(chunk)
+                    tmp.replace(dest_path)
+                return dest_path
+            except Exception as exc:
+                last_err = exc
+                if tmp.exists():
+                    tmp.unlink(missing_ok=True)
+                time.sleep(1.5 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
     raise RuntimeError(f"Failed downloading {url}: {last_err}")
 
 
@@ -753,7 +771,6 @@ def _select_musical_excerpt(
     if samples.size <= target_len:
         if samples.size == 0:
             raise ValueError("Decoded audio has 0 samples")
-        # Tile cleanly with crossfade only if source track is shorter than target
         out = np.zeros(target_len, dtype=np.float64)
         pos = 0
         while pos < target_len:
@@ -763,7 +780,6 @@ def _select_musical_excerpt(
         return out
 
     max_start = samples.size - target_len
-    # Search candidate positions between 12% and 78% of track to skip intros/outros
     lo = min(max_start, int(samples.size * 0.12))
     hi = max(lo, min(max_start, int(samples.size * 0.78)))
     hint_idx = int(max(lo, min(hi, round(samples.size * offset_hint_frac))))
@@ -781,7 +797,6 @@ def _select_musical_excerpt(
         rms = float(np.sqrt(np.mean(seg ** 2)))
         if rms < 1e-3:
             continue
-        # Check 1-second sub-windows to ensure there are no silent gaps inside excerpt
         sub_n = sr
         sub_rms = [
             float(np.sqrt(np.mean(seg[k : k + sub_n] ** 2)))
@@ -790,7 +805,6 @@ def _select_musical_excerpt(
         min_sub = min(sub_rms) if sub_rms else rms
         if min_sub < rms * 0.12:
             continue
-        # Favor proximity to hint_idx among healthy active segments
         dist_penalty = abs(pos - hint_idx) / max(1, samples.size)
         score = min(1.0, rms * 10.0) * 0.6 + min(1.0, min_sub / (rms + 1e-9)) * 0.4 - dist_penalty * 0.25
         if score > best_score:
@@ -824,7 +838,6 @@ def _normalize_excerpt(samples: np.ndarray, sr: int) -> np.ndarray:
         x = x * (target_rms / cur_rms)
         cur_peak = float(np.max(np.abs(x)))
         if cur_peak > max_peak:
-            # Smooth soft-knee tanh compression on peaks above 0.72 * max_peak
             knee = 0.72 * max_peak
             over = np.abs(x) > knee
             if np.any(over):
@@ -835,7 +848,6 @@ def _normalize_excerpt(samples: np.ndarray, sr: int) -> np.ndarray:
         else:
             break
 
-    # Final exact RMS & safety hard-ceiling check
     cur_rms = float(np.sqrt(np.mean(x ** 2)))
     if cur_rms > 1e-9:
         x = x * (target_rms / cur_rms)
@@ -870,9 +882,17 @@ def _audit_pair_isolation(
     feat_b: Dict[str, Any],
     declared_dims_a: Optional[Dict[str, float]] = None,
     declared_dims_b: Optional[Dict[str, float]] = None,
+    expected_direction: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Compute honest DSP deltas and confounding dimensions for a contrast pair.
+    Compute honest DSP deltas, directional polarity agreement, and confounding
+    dimensions for a contrast pair.
+
+    STRICT HONESTY RULE:
+    `clean_isolation` is assigned ONLY when:
+      1. ZERO confounding dimensions differ by >= CONFOUNDING_DELTA_THRESHOLD, AND
+      2. `intended_dimension_delta >= 0.12`, AND
+      3. Observed DSP polarity matches `expected_direction` (when specified).
     """
     dsp_a = feat_a["dsp_metrics"]
     dsp_b = feat_b["dsp_metrics"]
@@ -894,7 +914,26 @@ def _audit_pair_isolation(
         if dim != intended_dimension and delta >= CONFOUNDING_DELTA_THRESHOLD:
             confounding_dims.append(dim)
 
+    val_a = float(dims_a.get(intended_dimension, 0.5))
+    val_b = float(dims_b.get(intended_dimension, 0.5))
     intended_delta = all_dim_deltas.get(intended_dimension, 0.0)
+
+    # Infer expected direction from declared metadata on synthetic pairs if not provided
+    inferred_direction = expected_direction
+    if inferred_direction is None and declared_dims_a and declared_dims_b:
+        da = float(declared_dims_a.get(intended_dimension, 0.5))
+        db = float(declared_dims_b.get(intended_dimension, 0.5))
+        if db > da + 1e-4:
+            inferred_direction = "b_gt_a"
+        elif da > db + 1e-4:
+            inferred_direction = "a_gt_b"
+
+    polarity_matches = True
+    if inferred_direction == "b_gt_a":
+        polarity_matches = val_b > val_a
+    elif inferred_direction == "a_gt_b":
+        polarity_matches = val_a > val_b
+
     declared_intended_delta: Optional[float] = None
     declared_confounders: Optional[List[str]] = None
     if declared_dims_a and declared_dims_b:
@@ -909,8 +948,10 @@ def _audit_pair_isolation(
             and abs(float(declared_dims_a[dim]) - float(declared_dims_b[dim])) >= CONFOUNDING_DELTA_THRESHOLD
         ]
 
-    if len(confounding_dims) <= 2 and intended_delta >= 0.12:
+    if len(confounding_dims) == 0 and intended_delta >= 0.12 and polarity_matches:
         isolation_status = "clean_isolation"
+    elif not polarity_matches:
+        isolation_status = "polarity_mismatch_or_confounded"
     elif intended_delta < 0.08:
         isolation_status = "weak_intended_contrast_with_confounding" if confounding_dims else "insufficient_contrast"
     else:
@@ -927,6 +968,8 @@ def _audit_pair_isolation(
         "title_b": title_b,
         "intended_dimension": intended_dimension,
         "intended_dimension_delta": intended_delta,
+        "expected_direction": inferred_direction or "unspecified",
+        "polarity_matches": polarity_matches,
         "loudness_diff_db": loudness_diff_db,
         "tempo_diff_bpm": tempo_diff_bpm,
         "centroid_diff_hz": centroid_diff_hz,
@@ -943,6 +986,25 @@ def _audit_pair_isolation(
         report["declared_intended_dimension_delta"] = declared_intended_delta
         report["declared_confounding_dimensions"] = sorted(declared_confounders or [])
     return report
+
+
+audit_m9_pair_isolation = _audit_pair_isolation
+
+
+def _summarize_pair_tier(pair_reports: List[Dict[str, Any]]) -> Dict[str, int]:
+    isolated = sum(1 for p in pair_reports if p["isolation_status"] == "clean_isolation")
+    weak = sum(1 for p in pair_reports if p["isolation_status"] == "insufficient_contrast")
+    confounded = sum(
+        1
+        for p in pair_reports
+        if p["isolation_status"] not in {"clean_isolation", "insufficient_contrast"}
+    )
+    return {
+        "total_pairs": len(pair_reports),
+        "clean_isolation_count": isolated,
+        "confounded_count": confounded,
+        "weak_contrast_count": weak,
+    }
 
 
 def audit_synthetic_assessment_pairs(
@@ -1097,6 +1159,8 @@ def build_real_audio_and_catalogs(
                 "album": spec.album,
                 "genre": spec.genre,
                 "subgenre": spec.subgenre,
+                "region": spec.region,
+                "region_provenance": REGION_PROVENANCE,
                 "language": spec.language,
                 "mood_tags": list(spec.mood_tags),
                 "contrast_group": spec.contrast_group,
@@ -1148,6 +1212,7 @@ def build_real_audio_and_catalogs(
                     intended_dimension=sa.intended_dimension or "energy",
                     feat_a={"dsp_metrics": ca["dsp_metrics"], "dimensions": ca["dimensions"]},
                     feat_b={"dsp_metrics": cb["dsp_metrics"], "dimensions": cb["dimensions"]},
+                    expected_direction=sa.expected_direction,
                 )
             )
 
@@ -1159,6 +1224,7 @@ def build_real_audio_and_catalogs(
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "experiment_tier": "real_recording_comparison",
             "human_perceptual_validation_status": HUMAN_PERCEPTUAL_VALIDATION_STATUS,
+            "region_provenance": REGION_PROVENANCE,
             "sample_rate": SAMPLE_RATE,
             "channels": CHANNELS,
             "duration_sec": ASSESSMENT_DURATION_SEC,
@@ -1171,16 +1237,8 @@ def build_real_audio_and_catalogs(
             "real_contrast_pairs": real_pair_reports,
             "synthetic_contrast_pairs_audit": synthetic_pair_reports,
             "pair_isolation_summary": {
-                "real_recording_comparison": {
-                    "total_pairs": len(real_pair_reports),
-                    "clean_isolation_count": sum(1 for p in real_pair_reports if p["isolation_status"] == "clean_isolation"),
-                    "confounded_count": sum(1 for p in real_pair_reports if p["confounding_count"] >= 3),
-                },
-                "controlled_synthetic_experiment": {
-                    "total_pairs": len(synthetic_pair_reports),
-                    "clean_isolation_count": sum(1 for p in synthetic_pair_reports if p["isolation_status"] == "clean_isolation"),
-                    "confounded_count": sum(1 for p in synthetic_pair_reports if p["confounding_count"] >= 3),
-                },
+                "real_recording_comparison": _summarize_pair_tier(real_pair_reports),
+                "controlled_synthetic_experiment": _summarize_pair_tier(synthetic_pair_reports),
             },
         }
         REAL_ASSESSMENT_CATALOG_PATH.write_text(
@@ -1205,6 +1263,7 @@ def build_real_audio_and_catalogs(
                 "genre": spec.genre,
                 "subgenre": spec.subgenre,
                 "region": spec.region,
+                "region_provenance": REGION_PROVENANCE,
                 "language": spec.language,
                 "mood_tags": list(spec.mood_tags),
                 "duration_sec": dsp["duration_sec"],
@@ -1245,6 +1304,7 @@ def build_real_audio_and_catalogs(
             "catalog_id": "sonicdna_real_music_catalog_v1",
             "generated_at_utc": datetime.now(timezone.utc).isoformat(),
             "source_policy": "internet_archive_cc0_pdm_ccby_only_no_nc_no_nd_no_spotify",
+            "region_provenance": REGION_PROVENANCE,
             "feature_provenance": FEATURE_PROVENANCE,
             "non_inferable_from_audio": list(NON_INFERABLE_FROM_AUDIO),
             "track_count": len(catalog_tracks),

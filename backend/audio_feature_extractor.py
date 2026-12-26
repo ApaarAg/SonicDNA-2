@@ -80,6 +80,12 @@ def load_audio_samples(
 
         if sampwidth == 2:
             samples = np.frombuffer(frames, dtype=np.int16).astype(np.float64) / 32768.0
+        elif sampwidth == 3:
+            raw_u8 = np.frombuffer(frames, dtype=np.uint8).reshape(-1, 3)
+            padded = np.empty((raw_u8.shape[0], 4), dtype=np.uint8)
+            padded[:, 1:] = raw_u8
+            padded[:, 0] = 0
+            samples = (padded.view("<i4").ravel() >> 8).astype(np.float64) / 8388608.0
         elif sampwidth == 4:
             samples = np.frombuffer(frames, dtype=np.int32).astype(np.float64) / 2147483648.0
         elif sampwidth == 1:
