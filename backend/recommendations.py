@@ -238,6 +238,7 @@ class RecRequest(BaseModel):
     exploration_ratio: float = Field(0.1, ge=0.0, le=1.0)
     disliked_tracks: List[str] = Field(default_factory=list)
     disliked_artists: List[str] = Field(default_factory=list)
+    ranking_strategy: str = "m7_v2"  # "m7_v2" | "m6_v1" | "baseline_popularity"
     use_cache: bool = True
 
 
@@ -654,6 +655,9 @@ class RecommendationService:
             except Exception:
                 return False
 
+        seen_fb_ids: Set[str] = set()
+        now_utc = _utcnow_naive()
+
         for ev in feedback_events:
             signal = str(ev.get("signal_kind") or "").strip().lower()
             if not signal or signal in _NON_PENALIZING_SIGNALS:
@@ -685,6 +689,18 @@ class RecommendationService:
             if is_pre_epoch_db_event:
                 continue
 
+            # Exponential temporal decay (30-day half-life, floor 0.15)
+            decay_factor = 1.0
+            ev_dt = ev.get("created_at")
+            if ev_dt is not None:
+                try:
+                    ev_cmp = ev_dt.replace(tzinfo=None) if getattr(ev_dt, "tzinfo", None) else ev_dt
+                    age_days = max(0.0, (now_utc - ev_cmp).total_seconds() / 86400.0)
+                    decay_factor = max(0.15, min(1.0, math.exp(-math.log(2.0) * age_days / 30.0)))
+                except Exception:
+                    decay_factor = 1.0
+
+            ev_id = ev.get("event_id") or ev.get("id")
             if signal in {
                 "like", "dislike", "save", "more_like_this", "less_like_this", "too_familiar", "too_experimental"
             }:
@@ -694,6 +710,9 @@ class RecommendationService:
                         signal_kind=signal,
                         track_features=t_feats,
                         context_tag=ev.get("context_tag") or req.context_tag,
+                        event_id=str(ev_id) if ev_id is not None else None,
+                        decay_factor=decay_factor,
+                        seen_event_ids=seen_fb_ids,
                     )
                     for dim in DIMENSION_NAMES:
                         dims_16d[dim] = _clamp01(profile_v2.dimensions[dim].value)
@@ -739,6 +758,12 @@ class RecommendationService:
             "genome_snapshot_id": getattr(snap, "id", None),
             "profile_version_id": profile_version_id,
             "dims_16d": dims_16d,
+            "dim_confidence": {dim: _clamp01(profile_v2.dimensions[dim].confidence, 0.5) for dim in DIMENSION_NAMES},
+            "dim_uncertainty": {dim: _clamp01(profile_v2.dimensions[dim].uncertainty, 0.25) for dim in DIMENSION_NAMES},
+            "short_term_16d": {
+                dim: _clamp01((profile_v2.short_term_dimensions or {}).get(dim, dims_16d.get(dim, 0.5)))
+                for dim in DIMENSION_NAMES
+            },
             "legacy_genome": profile_to_legacy_7d_genome(dims_16d),
             "archetype": archetype,
             "shadow_archetype": shadow,
@@ -793,6 +818,8 @@ class RecommendationService:
                         or getattr(row, "metadata_json", None)
                     )
                     events.append({
+                        "id": getattr(row, "id", None),
+                        "event_id": getattr(row, "event_id", None) or getattr(row, "id", None),
                         "signal_kind": signal,
                         "track_id": getattr(row, "track_id", None),
                         "track_name": getattr(row, "track_name", None),
@@ -819,6 +846,8 @@ class RecommendationService:
             if isinstance(feats, str):
                 feats = _parse_json_obj(feats)
             events.append({
+                "id": item.get("event_id") or item.get("id"),
+                "event_id": item.get("event_id") or item.get("id"),
                 "signal_kind": signal,
                 "track_id": item.get("track_id") or item.get("id"),
                 "track_name": item.get("track_name") or item.get("name"),
@@ -851,8 +880,10 @@ class RecommendationService:
             json.dumps(disliked_payload, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()[:12]
         eff_region = (req.region or region or "global_english").strip().lower()
+        strategy = str(req.ranking_strategy or "m7_v2").strip().lower()
         parts = [
             f"r={eff_region[:24]}",
+            f"s={strategy[:12]}",
             f"m={req.mode or 'default'}",
             f"c={req.context_tag or 'none'}",
             f"md={req.mood or 'none'}",
@@ -868,9 +899,10 @@ class RecommendationService:
 
     def _catalog_entry_to_candidate(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
         """Convert an independent_catalog 16D track into canonical candidate format."""
-        # independent_catalog encodes acoustic_vs_electronic as 1=acoustic, 0=electronic;
-        # canonical preference_schema uses 0=acoustic, 1=electronic.
-        acousticness = _clamp01(entry.get("acoustic_vs_electronic", 0.5))
+        # independent_catalog now uses canonical preference_schema polarity directly:
+        # acoustic_vs_electronic: 0.0 = Acoustic & Organic, 1.0 = Electronic & Synthetic.
+        canonical_ave = _clamp01(entry.get("acoustic_vs_electronic", 0.5))
+        acousticness = _clamp01(entry.get("acousticness", 1.0 - canonical_ave))
         vocal_vs_inst = _clamp01(entry.get("vocal_vs_instrumental", 0.5))
         energy = _clamp01(entry.get("energy", 0.5))
         valence = _clamp01(entry.get("emotional_valence", 0.5))
@@ -882,7 +914,7 @@ class RecommendationService:
             dim: _clamp01(entry.get(dim, 0.5))
             for dim in DIMENSION_NAMES
         }
-        dims_16d["acoustic_vs_electronic"] = _clamp01(1.0 - acousticness)
+        dims_16d["acoustic_vs_electronic"] = canonical_ave
 
         audio_features = {
             "danceability": round(_clamp01(0.65 * rhythm + 0.35 * energy), 3),
@@ -902,6 +934,10 @@ class RecommendationService:
             "region": entry.get("region", "global_english"),
             "seed_region": entry.get("region", "global_english"),
             "genre": entry.get("genre", "indie"),
+            "subgenre": entry.get("subgenre") or entry.get("genre", "indie"),
+            "album": entry.get("album"),
+            "availability": entry.get("availability", "playable"),
+            "catalog_version": entry.get("catalog_version", "1.0.0"),
             "language": entry.get("language", "English"),
             "mood_tags": list(entry.get("mood_tags") or []),
             "popularity": int(entry.get("popularity", 50)),
@@ -992,7 +1028,10 @@ class RecommendationService:
             "album_image": candidate.get("album_image"),
             "spotify_url": None,
             "genre": resolved_genre,
+            "subgenre": str(candidate.get("subgenre") or raw_genre or resolved_genre),
             "raw_genre": str(raw_genre or resolved_genre),
+            "availability": str(candidate.get("availability") or ("playable" if preview_url else "metadata_only")),
+            "catalog_version": str(candidate.get("catalog_version") or "1.0.0"),
             "region": track_region,
             "mood_tags": list(candidate.get("mood_tags") or []),
             "source": candidate.get("source", "discovery"),
@@ -1015,7 +1054,7 @@ class RecommendationService:
         """
         pg = PlaylistGenerator()
         ind_lookup: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        for item in retrieve_independent_candidates(region=None, limit=200):
+        for item in retrieve_independent_candidates(region=None, limit=300):
             k = (str(item.get("track_name", "")).strip().lower(), str(item.get("artist_name", "")).strip().lower())
             ind_lookup[k] = item
 
@@ -1061,19 +1100,19 @@ class RecommendationService:
 
         raw_pool: List[Dict[str, Any]] = []
 
-        # 1. Independent Catalog retrieval
+        # 1. Independent Catalog retrieval (all 260 v1+v2 tracks across 13 regions)
         if mode == "cultural_exploration":
             if ind_region and ind_region != "global_english":
-                for entry in retrieve_independent_candidates(region=ind_region, mood=mood, mode="discovery", limit=16):
+                for entry in retrieve_independent_candidates(region=ind_region, mood=mood, mode="discovery", limit=24):
                     raw_pool.append(self._catalog_entry_to_candidate(entry))
             # Pull broad cross-regional catalog so cultural exploration covers diverse regions
-            for entry in retrieve_independent_candidates(region=None, mood=mood, mode="discovery", limit=80):
+            for entry in retrieve_independent_candidates(region=None, mood=mood, mode="discovery", limit=260):
                 raw_pool.append(self._catalog_entry_to_candidate(entry))
         else:
             if ind_region and ind_region != "global_english":
-                for entry in retrieve_independent_candidates(region=ind_region, mood=mood, mode=ind_mode, limit=16):
+                for entry in retrieve_independent_candidates(region=ind_region, mood=mood, mode=ind_mode, limit=24):
                     raw_pool.append(self._catalog_entry_to_candidate(entry))
-            for entry in retrieve_independent_candidates(region=None, mood=mood, mode=ind_mode, limit=104):
+            for entry in retrieve_independent_candidates(region=None, mood=mood, mode=ind_mode, limit=260):
                 raw_pool.append(self._catalog_entry_to_candidate(entry))
 
         # 2. PlaylistGenerator non-Spotify regional pools
@@ -1434,34 +1473,106 @@ class RecommendationService:
         scaled = 64.0 + ((combined - 0.35) / 0.57) * 35.0
         return int(round(max(64.0, min(99.0, scaled))))
 
-    # ── Ranking Engine ────────────────────────────────────────────────────────
+    # ── M7 8-Stage Deterministic Ranking Pipeline ─────────────────────────────
 
-    def _rank_candidates(
+    def retrieve_candidates(
         self,
         *,
-        profile_ctx: Dict[str, Any],
+        mode: Optional[str],
+        effective_region: str,
+        pool_region: str,
+        mood: Optional[str],
+        intent: Optional[str],
+        default_genre: str,
+        archetype: str,
+        target_moods: List[str],
+        adjacent_genres: List[str],
+    ) -> List[Dict[str, Any]]:
+        """Stage 1: Retrieve non-Spotify candidates from independent catalog + regional pools."""
+        return self._gather_candidates(
+            mode=mode,
+            effective_region=effective_region,
+            pool_region=pool_region,
+            mood=mood,
+            intent=intent,
+            default_genre=default_genre,
+            archetype=archetype,
+            target_moods=target_moods,
+            adjacent_genres=adjacent_genres,
+        )
+
+    def filter_eligibility(
+        self,
         candidates: List[Dict[str, Any]],
-        req: RecRequest,
+        *,
+        excluded_ids: Optional[Set[str]] = None,
+        require_playable: bool = False,
+        allowed_regions: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Stage 2: Filter candidates by availability separation, excluded IDs, and region rules."""
+        excluded = {str(x).strip().lower() for x in (excluded_ids or set()) if str(x).strip()}
+        regions = {str(r).strip().lower() for r in (allowed_regions or set()) if str(r).strip()}
+        eligible: List[Dict[str, Any]] = []
+        for track in candidates:
+            t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
+            if t_id and t_id in excluded:
+                continue
+            if require_playable and str(track.get("availability") or "playable").lower() != "playable":
+                continue
+            if regions:
+                t_reg = str(track.get("region") or "").strip().lower()
+                if t_reg not in regions:
+                    continue
+            eligible.append(track)
+        return eligible
+
+    def filter_negative_preferences(
+        self,
+        candidates: List[Dict[str, Any]],
+        *,
+        disliked_tracks: Set[str],
+        disliked_artists: Set[str],
+    ) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        """
+        Stage 7: Separate explicit disliked tracks / artists (`dislike`, `less_like_this`)
+        so they are excluded cleanly. Never penalizes skips or replays.
+        """
+        disliked_ids: Set[str] = set()
+        kept: List[Dict[str, Any]] = []
+        for track in candidates:
+            if self._is_disliked(track, disliked_tracks, disliked_artists):
+                t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
+                if t_id:
+                    disliked_ids.add(t_id)
+                continue
+            kept.append(track)
+        # Safety fallback: only keep disliked items if literally zero eligible items remain
+        return (kept if kept else list(candidates)), disliked_ids
+
+    def score_preferences(
+        self,
+        track: Mapping[str, Any],
+        *,
+        profile_ctx: Dict[str, Any],
         mode: Optional[str],
         mood_norm: Optional[str],
-        target_ind_region: Optional[str],
-    ) -> List[Dict[str, Any]]:
+        strategy: str,
+    ) -> Tuple[float, float, List[Tuple[str, float]]]:
+        """
+        Stage 3: Score preference alignment.
+        - baseline_popularity: popularity-driven baseline without 16D personalization.
+        - m6_v1: flat-weighted 16D similarity without confidence/short-term separation.
+        - m7_v2: confidence-weighted 16D similarity blending long-term Beta posteriors
+                 and short-term EMA preferences.
+        """
+        if strategy == "baseline_popularity":
+            pop = float(track.get("popularity", 50) or 50)
+            pop_score = max(0.0, min(1.0, (pop - 15.0) / 75.0))
+            return pop_score, pop_score, []
+
         user_16d = profile_ctx["dims_16d"]
-        archetype = profile_ctx["archetype"]
-        region = profile_ctx["region"]
-        liked_genres: Set[str] = profile_ctx["liked_genres"]
-        disliked_genres: Set[str] = profile_ctx["disliked_genres"]
+        t_16d = track.get("dimensions_16d") or {}
 
-        disliked_t_set = (
-            {str(t).strip().lower() for t in (req.disliked_tracks or []) if str(t).strip()}
-            | profile_ctx["disliked_tracks_extra"]
-        )
-        disliked_a_set = (
-            {str(a).strip().lower() for a in (req.disliked_artists or []) if str(a).strip()}
-            | profile_ctx["disliked_artists_extra"]
-        )
-
-        # Mode-specific dimension weighting
         dim_weights: Dict[str, float] = {}
         if mode == "mood_discovery" and mood_norm in UNIFIED_MOOD_TARGETS:
             for dim in UNIFIED_MOOD_TARGETS[mood_norm]:
@@ -1477,62 +1588,137 @@ class RecommendationService:
         elif mode == "comfort":
             dim_weights["familiarity_preference"] = 1.6
 
-        scored: List[Tuple[float, bool, int, int, List[Tuple[str, float]], Dict[str, Any]]] = []
-        non_disliked_count = 0
-
-        for track in candidates:
-            t_16d = track.get("dimensions_16d") or {}
-            feat = track.get("audio_features") or {}
+        if strategy == "m6_v1":
             sim_16d, dim_matches = self._compute_16d_similarity(user_16d, t_16d, weights=dim_weights)
-            mood_adj = self._compute_mood_fit(track, mood_norm)
-            mode_adj = self._compute_mode_adjustment(
-                mode=mode,
-                intent=req.intent,
-                discovery_ratio=req.discovery_ratio,
-                exploration_ratio=req.exploration_ratio,
-                user_16d=user_16d,
-                track=track,
-                sim_16d=sim_16d,
-                mood_adj=mood_adj,
-                target_ind_region=target_ind_region,
-            )
-
-            # Feedback genre adjustments (never from skips)
-            t_genre = str(track.get("genre") or "").lower()
-            fb_adj = 0.0
-            if t_genre and t_genre in liked_genres:
-                fb_adj += 0.08
-            if t_genre and t_genre in disliked_genres:
-                fb_adj -= 0.14
-
-            disliked = self._is_disliked(track, disliked_t_set, disliked_a_set)
-            if not disliked:
-                non_disliked_count += 1
-            dislike_penalty = -0.80 if disliked else 0.0
-
-            # Weight primary 16D similarity according to mode
             sim_weight = 0.55 if mode == "mood_discovery" else (0.72 if mode in {"comfort", "adjacent_discovery"} else 0.65)
-            total_score = (sim_16d * sim_weight) + mood_adj + mode_adj + fb_adj + dislike_penalty
+            return sim_16d * sim_weight, sim_16d, dim_matches
 
-            bpm = int(round(float(track.get("tempo_bpm") or feat.get("tempo") or 115.0)))
-            match_score = self._compute_match_score(sim_16d, mood_adj)
-            scored.append((total_score, disliked, bpm, match_score, dim_matches, track))
+        # m7_v2: Confidence-weighted long-term + short-term EMA preference blending
+        conf_map = profile_ctx.get("dim_confidence") or {}
+        short_term_map = profile_ctx.get("short_term_16d") or user_16d
+        blended_weights: Dict[str, float] = {}
+        for dim in DIMENSION_NAMES:
+            base_w = float(dim_weights.get(dim, 1.0))
+            conf = _clamp01(conf_map.get(dim, 0.5), 0.5)
+            # Certain dimensions anchor relevance strongly; uncertain dimensions still contribute
+            blended_weights[dim] = base_w * (0.55 + 0.75 * conf)
 
-        scored.sort(key=lambda x: x[0], reverse=True)
-        pool = [item for item in scored if not item[1]] if non_disliked_count > 0 else scored
+        sim_long, dim_matches = self._compute_16d_similarity(user_16d, t_16d, weights=blended_weights)
+        sim_short, _ = self._compute_16d_similarity(short_term_map, t_16d, weights=blended_weights)
+        sim_16d = max(0.0, min(1.0, 0.76 * sim_long + 0.24 * sim_short))
+        sim_weight = 0.56 if mode == "mood_discovery" else (0.74 if mode in {"comfort", "adjacent_discovery"} else 0.68)
+        return sim_16d * sim_weight, sim_16d, dim_matches
 
-        selected: List[Dict[str, Any]] = []
+    def adjust_context(
+        self,
+        track: Mapping[str, Any],
+        *,
+        mood_norm: Optional[str],
+        context_tag: Optional[str],
+        strategy: str,
+    ) -> Tuple[float, float]:
+        """
+        Stage 4: Adjust score for unified moods and listening contexts
+        (`focus_study`, `exercise_high_energy`, `late_night_unwind`, `commute_social`).
+        """
+        mood_adj = self._compute_mood_fit(track, mood_norm)
+        ctx_adj = 0.0
+        if strategy == "m7_v2" and context_tag:
+            ctx_key = str(context_tag).strip().lower()
+            ctx_target = _CANONICAL_CONTEXT_PRIORS.get(ctx_key)
+            t_16d = track.get("dimensions_16d") or {}
+            if ctx_target and t_16d:
+                errs = [abs(_clamp01(t_16d.get(d, 0.5)) - v) for d, v in ctx_target.items()]
+                mean_fit = 1.0 - (sum(errs) / max(1, len(errs)))
+                ctx_adj = max(-0.18, min(0.24, (mean_fit - 0.60) * 0.58))
+        return mood_adj, ctx_adj
+
+    def adjust_novelty_and_uncertainty(
+        self,
+        track: Mapping[str, Any],
+        *,
+        profile_ctx: Dict[str, Any],
+        req: RecRequest,
+        mode: Optional[str],
+        sim_16d: float,
+        mood_adj: float,
+        target_ind_region: Optional[str],
+        strategy: str,
+    ) -> float:
+        """
+        Stage 5: Novelty/familiarity mode balancing + uncertainty-guided exploration
+        for uncertain Beta dimensions (only in m7_v2; never overrides negative filters).
+        """
+        if strategy == "baseline_popularity":
+            return 0.0
+
+        mode_adj = self._compute_mode_adjustment(
+            mode=mode,
+            intent=req.intent,
+            discovery_ratio=req.discovery_ratio,
+            exploration_ratio=req.exploration_ratio,
+            user_16d=profile_ctx["dims_16d"],
+            track=track,
+            sim_16d=sim_16d,
+            mood_adj=mood_adj,
+            target_ind_region=target_ind_region,
+        )
+        if strategy != "m7_v2":
+            return mode_adj
+
+        # Uncertainty-guided exploration bonus: mildly boost informative tracks
+        # along dimensions where the listener has higher posterior uncertainty.
+        unc_map = profile_ctx.get("dim_uncertainty") or {}
+        t_16d = track.get("dimensions_16d") or {}
+        exp_scale = _clamp01(req.exploration_ratio, 0.1)
+        if mode == "experimental_discovery":
+            exp_scale = max(exp_scale, 0.35)
+        elif mode == "comfort":
+            exp_scale = min(exp_scale, 0.05)
+
+        info_gain = 0.0
+        if unc_map and t_16d and exp_scale > 0.01:
+            weighted_salience = 0.0
+            unc_sum = 0.0
+            for dim in DIMENSION_NAMES:
+                u = _clamp01(unc_map.get(dim, 0.0), 0.0)
+                if u <= 0.12:
+                    continue
+                tv = _clamp01(t_16d.get(dim, 0.5))
+                salience = abs(tv - 0.5) * 2.0
+                weighted_salience += u * salience
+                unc_sum += u
+            if unc_sum > 1e-6:
+                info_gain = (weighted_salience / unc_sum) * (0.10 * exp_scale)
+        return mode_adj + info_gain
+
+    def rerank_for_diversity(
+        self,
+        pool: List[Tuple[float, bool, int, int, List[Tuple[str, float]], Dict[str, Any]]],
+        *,
+        mode: Optional[str],
+        target_ind_region: Optional[str],
+        strategy: str,
+        limit: int = 16,
+    ) -> List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]]:
+        """
+        Stage 6: Rerank candidates enforcing duplicate elimination, artist caps,
+        and (in m7_v2) greedy subgenre & region diversity spread.
+        """
+        selected: List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]] = []
         seen_ids: Set[str] = set()
         seen_pairs: Set[Tuple[str, str]] = set()
         artist_counts: Dict[str, int] = {}
         region_counts: Dict[str, int] = {}
+        subgenre_counts: Dict[str, int] = {}
 
-        def _try_add(item_tuple, max_per_artist: int, max_per_region: Optional[int] = None) -> bool:
+        def _try_add(item_tuple, max_per_artist: int, max_per_region: Optional[int] = None, max_per_subgenre: Optional[int] = None) -> bool:
             _, _, bpm, match_score, dim_matches, track = item_tuple
             t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
             pair = (str(track.get("name", "")).strip().lower(), str(track.get("artist", "")).strip().lower())
             primary_artist = str(track.get("artist", "")).split(",")[0].strip().lower()
             t_region = str(track.get("region") or "global_english").strip().lower()
+            t_subgenre = str(track.get("subgenre") or track.get("genre") or "indie").strip().lower()
 
             if (t_id and t_id in seen_ids) or pair in seen_pairs:
                 return False
@@ -1540,42 +1726,33 @@ class RecommendationService:
                 return False
             if max_per_region is not None and region_counts.get(t_region, 0) >= max_per_region:
                 return False
+            if max_per_subgenre is not None and subgenre_counts.get(t_subgenre, 0) >= max_per_subgenre:
+                return False
 
             if t_id:
                 seen_ids.add(t_id)
             seen_pairs.add(pair)
             artist_counts[primary_artist] = artist_counts.get(primary_artist, 0) + 1
             region_counts[t_region] = region_counts.get(t_region, 0) + 1
-
-            track_copy = dict(track)
-            track_copy["bpm"] = bpm
-            track_copy["match_score"] = match_score
-            reason, exp_features = self._build_grounded_explanation(
-                track=track_copy,
-                user_16d=user_16d,
-                dim_matches=dim_matches,
-                archetype=archetype,
-                region=region,
-                mood_norm=mood_norm,
-                mode=mode,
-                bpm=bpm,
-                match_score=match_score,
-                use_adapter_explain=(len(selected) < 3),
-            )
-            track_copy["reason"] = reason
-            track_copy["explanation_features"] = exp_features
-            selected.append(track_copy)
+            subgenre_counts[t_subgenre] = subgenre_counts.get(t_subgenre, 0) + 1
+            selected.append((bpm, match_score, dim_matches, track))
             return True
+
+        if strategy == "baseline_popularity":
+            for item in pool:
+                if len(selected) >= limit:
+                    break
+                _try_add(item, max_per_artist=16)
+            return selected
 
         # Cultural exploration without a single target region: encourage multi-region diversity
         if mode == "cultural_exploration" and (not target_ind_region or target_ind_region == "global_english"):
             for item in pool:
-                if len(selected) >= 16:
+                if len(selected) >= limit:
                     break
                 if str(item[5].get("region") or "").lower() != "global_english":
-                    _try_add(item, max_per_artist=1, max_per_region=2)
+                    _try_add(item, max_per_artist=1, max_per_region=2, max_per_subgenre=(2 if strategy == "m7_v2" else None))
         elif target_ind_region and target_ind_region != "global_english":
-            # Blend target cultural region with strong archetype matches
             regional_pool = [
                 item for item in pool
                 if str(item[5].get("region") or "").lower() == target_ind_region or item[5].get("is_regional_seed")
@@ -1584,26 +1761,189 @@ class RecommendationService:
             target_reg_count = min(8, len(regional_pool))
             r_idx = 0
             o_idx = 0
-            while len(selected) < 16 and (r_idx < target_reg_count or o_idx < len(other_pool)):
+            while len(selected) < limit and (r_idx < target_reg_count or o_idx < len(other_pool)):
                 if r_idx < target_reg_count:
-                    _try_add(regional_pool[r_idx], 1)
+                    _try_add(regional_pool[r_idx], 1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
                     r_idx += 1
-                if len(selected) >= 16:
+                if len(selected) >= limit:
                     break
                 if o_idx < len(other_pool):
-                    _try_add(other_pool[o_idx], 1)
+                    _try_add(other_pool[o_idx], 1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
                     o_idx += 1
 
-        # Pass 1: <= 1 track per primary artist; Pass 2: <= 2 per primary artist if needed
+        # m7_v2: Pass 1 spreads subgenres (<=2) and artists (<=1)
+        if strategy == "m7_v2":
+            for item in pool:
+                if len(selected) >= limit:
+                    break
+                _try_add(item, max_per_artist=1, max_per_subgenre=2)
+
+        # Fallback passes: <= 1 track per artist, then <= 2 per artist if needed
         for max_per_artist in (1, 2):
             for item in pool:
-                if len(selected) >= 16:
+                if len(selected) >= limit:
                     break
                 _try_add(item, max_per_artist)
-            if len(selected) >= min(12, len(pool)) or len(selected) >= 16:
+            if len(selected) >= min(12, len(pool)) or len(selected) >= limit:
                 break
 
-        return selected[:16]
+        return selected[:limit]
+
+    def generate_explanations(
+        self,
+        selected: List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]],
+        *,
+        user_16d: Mapping[str, float],
+        archetype: str,
+        region: str,
+        mood_norm: Optional[str],
+        mode: Optional[str],
+        strategy: str,
+    ) -> List[Dict[str, Any]]:
+        """Stage 8: Attach deterministic grounded explanations (with optional Gemini adapter hook)."""
+        out: List[Dict[str, Any]] = []
+        for idx, (bpm, match_score, dim_matches, track) in enumerate(selected):
+            track_copy = dict(track)
+            track_copy["bpm"] = bpm
+            track_copy["match_score"] = match_score
+            if strategy == "baseline_popularity":
+                genre = str(track_copy.get("raw_genre") or track_copy.get("genre") or "indie")
+                track_copy["reason"] = f"Popular {genre} baseline selection ({track_copy.get('popularity', 50)} popularity, {bpm} BPM)."
+                track_copy["explanation_features"] = [f"popularity={track_copy.get('popularity', 50)}"]
+            else:
+                reason, exp_features = self._build_grounded_explanation(
+                    track=track_copy,
+                    user_16d=user_16d,
+                    dim_matches=dim_matches,
+                    archetype=archetype,
+                    region=region,
+                    mood_norm=mood_norm,
+                    mode=mode,
+                    bpm=bpm,
+                    match_score=match_score,
+                    use_adapter_explain=(idx < 3),
+                )
+                track_copy["reason"] = reason
+                track_copy["explanation_features"] = exp_features
+            out.append(track_copy)
+        return out
+
+    # ── Ranking Engine ────────────────────────────────────────────────────────
+
+    def _rank_candidates(
+        self,
+        *,
+        profile_ctx: Dict[str, Any],
+        candidates: List[Dict[str, Any]],
+        req: RecRequest,
+        mode: Optional[str],
+        mood_norm: Optional[str],
+        target_ind_region: Optional[str],
+    ) -> List[Dict[str, Any]]:
+        strategy = str(req.ranking_strategy or "m7_v2").strip().lower()
+        if strategy not in {"m7_v2", "m6_v1", "baseline_popularity"}:
+            strategy = "m7_v2"
+
+        user_16d = profile_ctx["dims_16d"]
+        archetype = profile_ctx["archetype"]
+        region = profile_ctx["region"]
+        liked_genres: Set[str] = profile_ctx["liked_genres"]
+        disliked_genres: Set[str] = profile_ctx["disliked_genres"]
+
+        disliked_t_set = (
+            {str(t).strip().lower() for t in (req.disliked_tracks or []) if str(t).strip()}
+            | profile_ctx["disliked_tracks_extra"]
+        )
+        disliked_a_set = (
+            {str(a).strip().lower() for a in (req.disliked_artists or []) if str(a).strip()}
+            | profile_ctx["disliked_artists_extra"]
+        )
+
+        # Stage 2: Eligibility filtering
+        eligible = self.filter_eligibility(candidates)
+
+        # Stage 7 (pre-score exclusion for negative preferences so dislikes never leak)
+        if strategy != "baseline_popularity":
+            eligible, disliked_ids = self.filter_negative_preferences(
+                eligible,
+                disliked_tracks=disliked_t_set,
+                disliked_artists=disliked_a_set,
+            )
+        else:
+            disliked_ids = set()
+
+        scored: List[Tuple[float, bool, int, int, List[Tuple[str, float]], Dict[str, Any]]] = []
+        for track in eligible:
+            feat = track.get("audio_features") or {}
+            t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
+
+            # Stage 3: Preference scoring
+            pref_score, sim_16d, dim_matches = self.score_preferences(
+                track,
+                profile_ctx=profile_ctx,
+                mode=mode,
+                mood_norm=mood_norm,
+                strategy=strategy,
+            )
+
+            # Stage 4: Context & mood adjustment
+            mood_adj, ctx_adj = self.adjust_context(
+                track,
+                mood_norm=mood_norm,
+                context_tag=req.context_tag,
+                strategy=strategy,
+            )
+
+            # Stage 5: Novelty & uncertainty-guided exploration
+            nov_unc_adj = self.adjust_novelty_and_uncertainty(
+                track,
+                profile_ctx=profile_ctx,
+                req=req,
+                mode=mode,
+                sim_16d=sim_16d,
+                mood_adj=mood_adj,
+                target_ind_region=target_ind_region,
+                strategy=strategy,
+            )
+
+            # Feedback genre adjustments (never from skips)
+            t_genre = str(track.get("genre") or "").lower()
+            fb_adj = 0.0
+            if strategy != "baseline_popularity":
+                if t_genre and t_genre in liked_genres:
+                    fb_adj += 0.08
+                if t_genre and t_genre in disliked_genres:
+                    fb_adj -= 0.14
+
+            disliked = t_id in disliked_ids or self._is_disliked(track, disliked_t_set, disliked_a_set)
+            dislike_penalty = -0.80 if (disliked and strategy != "baseline_popularity") else 0.0
+
+            total_score = pref_score + mood_adj + ctx_adj + nov_unc_adj + fb_adj + dislike_penalty
+            bpm = int(round(float(track.get("tempo_bpm") or feat.get("tempo") or 115.0)))
+            match_score = self._compute_match_score(sim_16d, mood_adj)
+            scored.append((total_score, disliked, bpm, match_score, dim_matches, track))
+
+        scored.sort(key=lambda x: (x[0], -int(x[5].get("popularity", 50) or 50)), reverse=True)
+
+        # Stage 6: Diversity reranking
+        selected = self.rerank_for_diversity(
+            scored,
+            mode=mode,
+            target_ind_region=target_ind_region,
+            strategy=strategy,
+            limit=16,
+        )
+
+        # Stage 8: Grounded explanation generation
+        return self.generate_explanations(
+            selected,
+            user_16d=user_16d,
+            archetype=archetype,
+            region=region,
+            mood_norm=mood_norm,
+            mode=mode,
+            strategy=strategy,
+        )
 
     # ── Orchestrator ──────────────────────────────────────────────────────────
 
