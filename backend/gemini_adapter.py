@@ -972,14 +972,14 @@ class GeminiProviderAdapter:
         }
 
     _PREFERRED_FLASH_MODELS: Tuple[str, ...] = (
-        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
         "gemini-3.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-3.5-flash",
         "gemini-3.6-flash",
         "gemini-3.8-flash",
         "gemini-3-flash-preview",
         "gemini-3.0-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
     )
 
     _EXCLUDED_MODEL_TOKENS: Tuple[str, ...] = (
@@ -1037,11 +1037,19 @@ class GeminiProviderAdapter:
             is_exp = 1 if ("exp" in low or "preview" in low or "latest" in low) else 0
             return (1 + is_flash, is_exp, mid)
 
-        return sorted(dict.fromkeys(available), key=_sort_key)
+        sorted_models = sorted(dict.fromkeys(available), key=_sort_key)
+        logger.info(
+            "gemini_available_models count=%d sample=%s",
+            len(sorted_models),
+            sorted_models[:15],
+        )
+        return sorted_models
 
     def _try_switch_model_on_404(self, exc: Exception) -> bool:
-        """If the configured model returns HTTP 404, switch once to an available model."""
-        if _extract_status_code(exc) != 404:
+        """If the configured model returns HTTP 404 (or a fallback model hits 429/503/504), switch to the next available model."""
+        code = _extract_status_code(exc)
+        in_fallback = self.model != self.configured_model
+        if code != 404 and not (in_fallback and code in (429, 503, 504)):
             return False
         self._tried_fallback_models.add(self.model)
         candidates = self._discover_fallback_models()
@@ -1052,7 +1060,8 @@ class GeminiProviderAdapter:
         self.model = next_model
         self._tried_fallback_models.add(next_model)
         logger.warning(
-            "gemini_model_404_fallback from_model=%s to_model=%s",
+            "gemini_model_fallback code=%s from_model=%s to_model=%s",
+            code,
             previous,
             next_model,
         )

@@ -248,6 +248,7 @@ class RecRequest(BaseModel):
     energy_target: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     custom_dimensions: Optional[Dict[str, float]] = None
     strict_real_only: bool = False
+    skip_ai_explanations: bool = False
     limit: int = Field(default=16, ge=1, le=50)
 
 
@@ -2181,6 +2182,7 @@ class RecommendationService:
         mood_norm: Optional[str],
         mode: Optional[str],
         strategy: str,
+        use_ai_explanations: bool = True,
     ) -> List[Dict[str, Any]]:
         """Stage 8: Attach deterministic grounded explanations (with optional Gemini adapter hook)."""
         out: List[Dict[str, Any]] = []
@@ -2203,7 +2205,7 @@ class RecommendationService:
                     mode=mode,
                     bpm=bpm,
                     match_score=match_score,
-                    use_adapter_explain=(idx < 3),
+                    use_adapter_explain=(idx < 3 and use_ai_explanations),
                 )
                 track_copy["reason"] = reason
                 track_copy["explanation_features"] = exp_features
@@ -2376,6 +2378,7 @@ class RecommendationService:
             mood_norm=mood_norm,
             mode=mode,
             strategy=strategy,
+            use_ai_explanations=not bool(req.skip_ai_explanations),
         )
 
     # ── Orchestrator ──────────────────────────────────────────────────────────
@@ -2431,10 +2434,13 @@ class RecommendationService:
                 return cached_data
 
         # 2. Archetype Interpretation (offline/Gemini sanitized)
-        try:
-            interpretation = self.local_llm.interpret_archetype(legacy_genome, archetype, shadow)
-        except Exception:
+        if req.skip_ai_explanations:
             interpretation = {}
+        else:
+            try:
+                interpretation = self.local_llm.interpret_archetype(legacy_genome, archetype, shadow)
+            except Exception:
+                interpretation = {}
         target_moods = interpretation.get("target_moods", ["chill", "contemplative"])
         adjacent_genres = interpretation.get("adjacent_genres", ["indie"])
 
@@ -2480,14 +2486,17 @@ class RecommendationService:
         # 6. Narrative generation (strictly non-Spotify)
         user_row = self.db.query(AppUser).filter(AppUser.id == req.user_id).first()
         username = user_row.username if user_row and user_row.username else "Listener"
-        try:
-            narrative = self.local_llm.generate_narrative(
-                username, archetype, ranked_tracks, legacy_genome, region=region, mood=req.mood
-            )
-        except TypeError:
-            narrative = self.local_llm.generate_narrative(username, archetype, ranked_tracks, legacy_genome)
-        except Exception:
+        if req.skip_ai_explanations:
             narrative = f"Curated for {username} as {archetype} ({MODE_BADGES.get(mode or '', 'Discovery')})."
+        else:
+            try:
+                narrative = self.local_llm.generate_narrative(
+                    username, archetype, ranked_tracks, legacy_genome, region=region, mood=req.mood
+                )
+            except TypeError:
+                narrative = self.local_llm.generate_narrative(username, archetype, ranked_tracks, legacy_genome)
+            except Exception:
+                narrative = f"Curated for {username} as {archetype} ({MODE_BADGES.get(mode or '', 'Discovery')})."
 
         # 7. Format Response Payload
         rec_id = str(uuid.uuid4())

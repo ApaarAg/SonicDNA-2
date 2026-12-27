@@ -240,6 +240,7 @@ def run_nl_discovery(
         energy_target=intent_model.energy_target,
         custom_dimensions=dict(intent_model.target_dimensions or {}),
         strict_real_only=True,
+        skip_ai_explanations=True,
         limit=max(1, min(50, int(limit or 12))),
     )
 
