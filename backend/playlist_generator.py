@@ -1,8 +1,10 @@
 import hashlib
+import math
 import os
 import random
+import re
 import time
-from typing import List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from evaluation import evaluate_playlist
 
@@ -2302,3 +2304,1246 @@ class PlaylistGenerator:
 
     def _clamp(self, value: float, low: float = 0.0, high: float = 1.0) -> float:
         return max(low, min(high, value))
+
+    # ── M10 Real-Catalog Playlist Intelligence Engine ─────────────────────────
+
+    _M10_DIMENSIONS: Tuple[str, ...] = (
+        "energy",
+        "emotional_valence",
+        "acoustic_vs_electronic",
+        "vocal_vs_instrumental",
+        "rhythmic_complexity",
+        "melodic_complexity",
+        "instrumentation",
+        "timbre",
+        "production_density",
+        "tempo_preference",
+        "lyrical_importance",
+        "familiarity_preference",
+        "cultural_openness",
+        "language_preference",
+        "novelty_tolerance",
+        "atmospheric_preference",
+    )
+
+    _M10_MOOD_TARGETS: Dict[str, Dict[str, float]] = {
+        "calm": {
+            "energy": 0.25,
+            "emotional_valence": 0.45,
+            "acoustic_vs_electronic": 0.28,
+            "atmospheric_preference": 0.80,
+            "tempo_preference": 0.25,
+            "production_density": 0.30,
+        },
+        "relaxing": {
+            "energy": 0.24,
+            "emotional_valence": 0.46,
+            "acoustic_vs_electronic": 0.25,
+            "atmospheric_preference": 0.82,
+            "tempo_preference": 0.24,
+            "production_density": 0.28,
+        },
+        "energetic": {
+            "energy": 0.82,
+            "emotional_valence": 0.68,
+            "rhythmic_complexity": 0.72,
+            "tempo_preference": 0.70,
+            "production_density": 0.72,
+        },
+        "upbeat": {
+            "energy": 0.76,
+            "emotional_valence": 0.76,
+            "rhythmic_complexity": 0.68,
+            "tempo_preference": 0.64,
+        },
+        "happy": {
+            "energy": 0.72,
+            "emotional_valence": 0.82,
+            "rhythmic_complexity": 0.64,
+            "atmospheric_preference": 0.35,
+        },
+        "melancholic": {
+            "energy": 0.32,
+            "emotional_valence": 0.24,
+            "acoustic_vs_electronic": 0.32,
+            "atmospheric_preference": 0.76,
+            "melodic_complexity": 0.68,
+        },
+        "sad": {
+            "energy": 0.30,
+            "emotional_valence": 0.22,
+            "atmospheric_preference": 0.74,
+        },
+        "focused": {
+            "energy": 0.32,
+            "emotional_valence": 0.42,
+            "lyrical_importance": 0.15,
+            "atmospheric_preference": 0.82,
+            "melodic_complexity": 0.70,
+        },
+        "dark": {
+            "energy": 0.44,
+            "emotional_valence": 0.25,
+            "atmospheric_preference": 0.80,
+            "production_density": 0.66,
+            "timbre": 0.65,
+        },
+        "atmospheric": {
+            "energy": 0.40,
+            "atmospheric_preference": 0.88,
+            "melodic_complexity": 0.64,
+            "timbre": 0.45,
+        },
+        "romantic": {
+            "energy": 0.36,
+            "emotional_valence": 0.56,
+            "acoustic_vs_electronic": 0.28,
+            "atmospheric_preference": 0.68,
+        },
+    }
+
+    _M10_MOOD_ALIASES: Dict[str, str] = {
+        "chill": "calm",
+        "relaxed": "relaxing",
+        "peaceful": "calm",
+        "soothing": "relaxing",
+        "night": "dark",
+        "nocturnal": "dark",
+        "late_night": "dark",
+        "late-night": "dark",
+        "night_drive": "dark",
+        "focus": "focused",
+        "deep_focus": "focused",
+        "ambient": "atmospheric",
+        "dreamy": "atmospheric",
+        "hype": "energetic",
+        "driving": "energetic",
+        "joyful": "happy",
+        "bright": "happy",
+        "heartbreak": "melancholic",
+        "introspective": "melancholic",
+    }
+
+    _M10_ACTIVITY_TARGETS: Dict[str, Dict[str, float]] = {
+        "workout": {
+            "energy": 0.84,
+            "rhythmic_complexity": 0.74,
+            "tempo_preference": 0.72,
+            "production_density": 0.74,
+            "emotional_valence": 0.66,
+        },
+        "studying": {
+            "energy": 0.30,
+            "lyrical_importance": 0.12,
+            "atmospheric_preference": 0.82,
+            "melodic_complexity": 0.68,
+            "production_density": 0.34,
+        },
+        "deep_focus": {
+            "energy": 0.28,
+            "lyrical_importance": 0.10,
+            "atmospheric_preference": 0.86,
+            "melodic_complexity": 0.72,
+            "production_density": 0.32,
+        },
+        "sleep": {
+            "energy": 0.20,
+            "emotional_valence": 0.40,
+            "acoustic_vs_electronic": 0.26,
+            "atmospheric_preference": 0.86,
+            "tempo_preference": 0.20,
+            "production_density": 0.24,
+        },
+        "relaxation": {
+            "energy": 0.26,
+            "emotional_valence": 0.48,
+            "acoustic_vs_electronic": 0.28,
+            "atmospheric_preference": 0.80,
+            "tempo_preference": 0.26,
+            "production_density": 0.30,
+        },
+        "commute": {
+            "energy": 0.62,
+            "emotional_valence": 0.64,
+            "rhythmic_complexity": 0.62,
+            "melodic_complexity": 0.58,
+        },
+    }
+
+    _M10_CONTEXT_TARGETS: Dict[str, Dict[str, float]] = {
+        "focus_study": _M10_ACTIVITY_TARGETS["studying"],
+        "exercise_high_energy": _M10_ACTIVITY_TARGETS["workout"],
+        "late_night_unwind": {
+            "energy": 0.36,
+            "emotional_valence": 0.34,
+            "atmospheric_preference": 0.84,
+            "tempo_preference": 0.28,
+        },
+        "commute_social": _M10_ACTIVITY_TARGETS["commute"],
+    }
+
+    _M10_DISALLOWED_STATES = frozenset({
+        "quarantined",
+        "rights_unverified",
+        "temporarily_unavailable",
+    })
+    _M10_PLAYABLE_STATES = frozenset({
+        "verified_playable",
+        "verified_preview_only",
+    })
+
+    @staticmethod
+    def _m10_clamp01(value: Any, default: float = 0.5) -> float:
+        try:
+            fval = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(fval):
+            return default
+        return max(0.0, min(1.0, fval))
+
+    @staticmethod
+    def _m10_norm_token(value: Any) -> str:
+        return re.sub(r"[\s\-_]+", "", str(value or "").strip().lower())
+
+    @classmethod
+    def _m10_normalize_mood(cls, mood: Optional[str]) -> Optional[str]:
+        if not mood:
+            return None
+        raw = str(mood).strip().lower().replace(" ", "_")
+        if raw in cls._M10_MOOD_TARGETS:
+            return raw
+        if raw in cls._M10_MOOD_ALIASES:
+            return cls._M10_MOOD_ALIASES[raw]
+        dash = raw.replace("_", "-")
+        return cls._M10_MOOD_ALIASES.get(dash, raw)
+
+    @classmethod
+    def _m10_normalize_activity(cls, activity: Optional[str]) -> Optional[str]:
+        if not activity:
+            return None
+        raw = str(activity).strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "study": "studying",
+            "focus": "deep_focus",
+            "deepfocus": "deep_focus",
+            "exercise": "workout",
+            "gym": "workout",
+            "run": "workout",
+            "running": "workout",
+            "relax": "relaxation",
+            "chill": "relaxation",
+            "wind_down": "relaxation",
+            "bedtime": "sleep",
+            "driving": "commute",
+        }
+        return aliases.get(raw, raw)
+
+    @classmethod
+    def _m10_load_default_catalog(cls) -> List[dict]:
+        try:
+            from real_catalog import load_real_catalog
+            loaded = load_real_catalog(include_invalid=False)
+            return list(loaded.get("tracks") or [])
+        except Exception as exc:
+            print(f"[playlist_generator.m10] load_real_catalog unavailable: {exc}")
+            return []
+
+    @classmethod
+    def _m10_extract_profile_16d(
+        cls,
+        profile_16d: Optional[Mapping[str, Any]],
+    ) -> Tuple[Dict[str, float], Dict[str, float], Dict[str, float]]:
+        """
+        Return `(values_16d, confidences_16d, uncertainties_16d)` from any supported
+        16D profile dict (`SonicDNAProfileV2`, `RecommendationService` ctx, or flat dict).
+        """
+        values = {d: 0.5 for d in cls._M10_DIMENSIONS}
+        confs = {d: 0.5 for d in cls._M10_DIMENSIONS}
+        uncs = {d: 0.25 for d in cls._M10_DIMENSIONS}
+        if not isinstance(profile_16d, Mapping) or not profile_16d:
+            return values, confs, uncs
+
+        raw_dims = (
+            profile_16d.get("dims_16d")
+            or profile_16d.get("dimensions")
+            or profile_16d
+        )
+        raw_confs = profile_16d.get("dim_confidence") or profile_16d.get("feature_confidence") or {}
+        raw_uncs = profile_16d.get("dim_uncertainty") or {}
+
+        if isinstance(raw_dims, Mapping):
+            for dim in cls._M10_DIMENSIONS:
+                entry = raw_dims.get(dim)
+                if isinstance(entry, Mapping):
+                    values[dim] = cls._m10_clamp01(entry.get("value", 0.5))
+                    if "confidence" in entry:
+                        confs[dim] = cls._m10_clamp01(entry.get("confidence"), 0.5)
+                    if "uncertainty" in entry:
+                        uncs[dim] = cls._m10_clamp01(entry.get("uncertainty"), 0.25)
+                elif entry is not None:
+                    values[dim] = cls._m10_clamp01(entry, 0.5)
+
+        if isinstance(raw_confs, Mapping):
+            for dim in cls._M10_DIMENSIONS:
+                if dim in raw_confs and raw_confs[dim] is not None:
+                    confs[dim] = cls._m10_clamp01(raw_confs[dim], confs[dim])
+        if isinstance(raw_uncs, Mapping):
+            for dim in cls._M10_DIMENSIONS:
+                if dim in raw_uncs and raw_uncs[dim] is not None:
+                    uncs[dim] = cls._m10_clamp01(raw_uncs[dim], uncs[dim])
+        return values, confs, uncs
+
+    @classmethod
+    def _m10_extract_track_vector(cls, track: Mapping[str, Any]) -> Dict[str, Any]:
+        """Extract 16D vector, per-dim feature confidence, BPM, spectral centroid, and durations."""
+        raw_dims = track.get("dimensions") or track.get("dimensions_16d")
+        feat_map = track.get("audio_features") if isinstance(track.get("audio_features"), Mapping) else track
+        dsp = track.get("dsp_metrics") if isinstance(track.get("dsp_metrics"), Mapping) else {}
+
+        dims: Dict[str, float] = {}
+        if isinstance(raw_dims, Mapping) and raw_dims:
+            for dim in cls._M10_DIMENSIONS:
+                entry = raw_dims.get(dim)
+                val = entry.get("value") if isinstance(entry, Mapping) else entry
+                dims[dim] = cls._m10_clamp01(val, 0.5)
+        else:
+            energy = cls._m10_clamp01(feat_map.get("energy"), 0.5)
+            valence = cls._m10_clamp01(feat_map.get("valence", feat_map.get("emotional_valence")), 0.5)
+            acous = cls._m10_clamp01(feat_map.get("acousticness"), 0.35)
+            inst = cls._m10_clamp01(feat_map.get("instrumentalness"), 0.25)
+            dance = cls._m10_clamp01(feat_map.get("danceability"), 0.5)
+            speech = cls._m10_clamp01(feat_map.get("speechiness"), 0.05)
+            bpm_raw = float(track.get("tempo_bpm") or track.get("bpm") or feat_map.get("tempo") or 110.0)
+            dims = {
+                "energy": energy,
+                "emotional_valence": valence,
+                "acoustic_vs_electronic": cls._m10_clamp01(1.0 - acous),
+                "vocal_vs_instrumental": cls._m10_clamp01(1.0 - inst),
+                "rhythmic_complexity": dance,
+                "melodic_complexity": 0.5,
+                "instrumentation": 0.5,
+                "timbre": 0.5,
+                "production_density": cls._m10_clamp01(0.6 * energy + 0.4 * (1.0 - acous)),
+                "tempo_preference": cls._m10_clamp01((bpm_raw - 60.0) / 110.0),
+                "lyrical_importance": cls._m10_clamp01(speech * 1.4),
+                "familiarity_preference": cls._m10_clamp01(float(track.get("popularity") or 50) / 100.0),
+                "cultural_openness": 0.5,
+                "language_preference": 0.5,
+                "novelty_tolerance": cls._m10_clamp01(track.get("novelty_score"), 0.5),
+                "atmospheric_preference": cls._m10_clamp01(0.6 * (1.0 - energy) + 0.4 * inst),
+            }
+
+        raw_fc = track.get("feature_confidence")
+        feat_conf = {
+            dim: cls._m10_clamp01(raw_fc.get(dim), 0.7) if isinstance(raw_fc, Mapping) and dim in raw_fc else 0.7
+            for dim in cls._M10_DIMENSIONS
+        }
+
+        raw_bpm = track.get("tempo_bpm") or track.get("bpm") or feat_map.get("tempo") or dsp.get("tempo_bpm") or 110.0
+        try:
+            bpm = float(raw_bpm)
+            if not math.isfinite(bpm) or bpm <= 0:
+                bpm = 110.0
+        except (TypeError, ValueError):
+            bpm = 110.0
+
+        centroid_hz = dsp.get("spectral_centroid_hz")
+        if centroid_hz is not None:
+            try:
+                centroid_norm = cls._m10_clamp01((float(centroid_hz) - 300.0) / 3700.0)
+            except (TypeError, ValueError):
+                centroid_norm = dims.get("timbre", 0.5)
+        else:
+            centroid_norm = dims.get("timbre", 0.5)
+
+        return {
+            "dims": dims,
+            "feat_conf": feat_conf,
+            "energy": dims["energy"],
+            "valence": dims["emotional_valence"],
+            "bpm": bpm,
+            "centroid_norm": centroid_norm,
+        }
+
+    @classmethod
+    def _m10_is_eligible_track(
+        cls,
+        track: Mapping[str, Any],
+        disliked_track_tokens: Set[str],
+        disliked_artist_tokens: Set[str],
+    ) -> bool:
+        avail_state = str(track.get("availability_state") or "").strip().lower()
+        if avail_state in cls._M10_DISALLOWED_STATES:
+            return False
+
+        # Reject silent / placeholder / Spotify audio URLs
+        urls = [
+            str(track.get(k) or "").strip()
+            for k in ("playback_url", "audio_url", "preview_url", "local_audio_url", "source_audio_url")
+        ]
+        for u in urls:
+            low = u.lower()
+            if not low:
+                continue
+            if "spotify" in low or "scdn.co" in low:
+                return False
+            if "/audio/" in low and low.endswith(".mp3"):
+                return False
+
+        dsp = track.get("dsp_metrics")
+        if isinstance(dsp, Mapping) and dsp.get("is_silent") is True:
+            return False
+        raw_fsize = track.get("file_size_bytes")
+        if raw_fsize is not None:
+            try:
+                if int(raw_fsize) <= 0:
+                    return False
+            except (TypeError, ValueError):
+                return False
+
+        # Reject non-commercial / unverified blocked licenses if raw record passed
+        lic_blob = " ".join(
+            str(track.get(k) or "")
+            for k in ("license_id", "license", "usage_rights", "license_url")
+        ).upper()
+        if any(tok in lic_blob for tok in ("CC-BY-NC", "BY-NC", "-NC", "-ND", "NONCOMMERCIAL", "NO-DERIVS", "ALL RIGHTS RESERVED")):
+            return False
+        if any(track.get(k) for k in ("spotify_uri", "spotify_id", "spotify_url")):
+            return False
+
+        # Disliked track & artist filter
+        for k in ("track_id", "id", "track_name", "name", "uri"):
+            val = str(track.get(k) or "").strip().lower()
+            if val and val in disliked_track_tokens:
+                return False
+
+        raw_artist = str(track.get("artist_name") or track.get("artist") or "").strip().lower()
+        if raw_artist and raw_artist in disliked_artist_tokens:
+            return False
+        artist_parts = {a.strip().lower() for a in raw_artist.split(",") if a.strip()}
+        if artist_parts & disliked_artist_tokens:
+            return False
+
+        return True
+
+    @classmethod
+    def _m10_matches_strict_filters(
+        cls,
+        track: Mapping[str, Any],
+        req_genres: Sequence[str],
+        req_language: Optional[str],
+        dims: Mapping[str, float],
+    ) -> bool:
+        if req_genres:
+            raw_tags = [
+                track.get("genre"),
+                track.get("subgenre"),
+                *(track.get("genres") or [] if isinstance(track.get("genres"), (list, tuple)) else [track.get("genres")]),
+                *(track.get("mood_tags") or [] if isinstance(track.get("mood_tags"), (list, tuple)) else []),
+            ]
+            norm_tags = [cls._m10_norm_token(t) for t in raw_tags if t]
+            raw_text = " ".join(str(t).lower() for t in raw_tags if t)
+            matched = False
+            for g in req_genres:
+                ng = cls._m10_norm_token(g)
+                if not ng:
+                    continue
+                if any(ng == nt or ng in nt for nt in norm_tags) or g.lower() in raw_text:
+                    matched = True
+                    break
+            if not matched:
+                return False
+
+        if req_language:
+            lang_norm = req_language.strip().lower()
+            if lang_norm not in {"any", "all"}:
+                t_lang = str(track.get("language") or "").strip().lower()
+                if lang_norm == "instrumental":
+                    sub_blob = f"{track.get('genre', '')} {track.get('subgenre', '')}".lower()
+                    is_inst_lang = (t_lang == "instrumental") or (
+                        not t_lang and (dims.get("vocal_vs_instrumental", 0.5) <= 0.30 or "instrumental" in sub_blob)
+                    )
+                    if not is_inst_lang:
+                        return False
+                else:
+                    if t_lang != lang_norm:
+                        return False
+        return True
+
+    @classmethod
+    def _m10_similarity_16d(
+        cls,
+        vec_a: Mapping[str, float],
+        vec_b: Mapping[str, float],
+        weights: Optional[Mapping[str, float]] = None,
+    ) -> float:
+        dot = 0.0
+        mag_a = 0.0
+        mag_b = 0.0
+        l1_sum = 0.0
+        w_sum = 0.0
+        for dim in cls._M10_DIMENSIONS:
+            a = cls._m10_clamp01(vec_a.get(dim, 0.5))
+            b = cls._m10_clamp01(vec_b.get(dim, 0.5))
+            w = float((weights or {}).get(dim, 1.0))
+            if w <= 0.0:
+                continue
+            wa = a * math.sqrt(w)
+            wb = b * math.sqrt(w)
+            dot += wa * wb
+            mag_a += wa * wa
+            mag_b += wb * wb
+            l1_sum += w * abs(a - b)
+            w_sum += w
+
+        if w_sum <= 1e-9:
+            return 0.5
+        cos_sim = (dot / (math.sqrt(mag_a) * math.sqrt(mag_b))) if (mag_a > 1e-9 and mag_b > 1e-9) else 0.5
+        l1_sim = max(0.0, 1.0 - (l1_sum / w_sum))
+        return cls._m10_clamp01(0.55 * l1_sim + 0.45 * cos_sim)
+
+    @classmethod
+    def _m10_track_durations(cls, track: Mapping[str, Any]) -> Tuple[float, float, bool]:
+        """
+        Return `(effective_duration_sec, preview_duration_sec, is_preview)` using real
+        durations only (never inventing fake 210s durations).
+        """
+        is_preview = bool(track.get("is_preview", False))
+        raw_dur_sec = track.get("duration_sec")
+        if raw_dur_sec is not None:
+            try:
+                actual_sec = max(0.0, float(raw_dur_sec))
+            except (TypeError, ValueError):
+                actual_sec = 0.0
+        elif track.get("duration_ms") is not None:
+            try:
+                actual_sec = max(0.0, float(track["duration_ms"]) / 1000.0)
+            except (TypeError, ValueError):
+                actual_sec = 0.0
+        else:
+            actual_sec = 0.0
+
+        raw_full = track.get("full_duration_sec") or track.get("source_duration_sec")
+        full_sec = 0.0
+        if raw_full is not None:
+            try:
+                full_sec = max(0.0, float(raw_full))
+            except (TypeError, ValueError):
+                full_sec = 0.0
+
+        effective_sec = full_sec if full_sec > 0.0 else actual_sec
+        preview_sec = actual_sec if is_preview else 0.0
+        return effective_sec, preview_sec, is_preview
+
+    @classmethod
+    def _m10_format_track(
+        cls,
+        track: Mapping[str, Any],
+        vec_info: Mapping[str, Any],
+        *,
+        score: float,
+        reason: str,
+        position: int,
+    ) -> dict:
+        out = dict(track)
+        tid = str(out.get("track_id") or out.get("id") or "").strip()
+        tname = str(out.get("track_name") or out.get("name") or "").strip()
+        tartist = str(out.get("artist_name") or out.get("artist") or "").strip()
+        avail_state = str(out.get("availability_state") or "metadata_only").strip()
+        playback_url = (
+            out.get("playback_url")
+            or out.get("local_audio_url")
+            or out.get("audio_url")
+            or out.get("preview_url")
+        )
+        is_playable = avail_state in cls._M10_PLAYABLE_STATES and bool(playback_url)
+        eff_sec, _, is_preview = cls._m10_track_durations(out)
+        dur_sec = float(out.get("duration_sec") or eff_sec or 0.0)
+        dur_ms = int(round(dur_sec * 1000.0)) if dur_sec > 0 else int(out.get("duration_ms") or 0)
+        compact_dims = {d: round(float(vec_info["dims"][d]), 4) for d in cls._M10_DIMENSIONS}
+
+        out["track_id"] = tid
+        out["track_name"] = tname
+        out["artist_name"] = tartist
+        out["album"] = out.get("album")
+        out["genre"] = out.get("genre") or "indie"
+        out["subgenre"] = out.get("subgenre") or out["genre"]
+        out["bpm"] = int(round(float(vec_info["bpm"])))
+        out["tempo_bpm"] = round(float(vec_info["bpm"]), 2)
+        out["duration_sec"] = round(dur_sec, 2)
+        out["duration_ms"] = dur_ms
+        out["playback_url"] = playback_url if is_playable else None
+        out["availability_state"] = avail_state
+        out["asset_class"] = out.get("asset_class") or (
+            "verified_real_recording" if is_playable else "illustrative_metadata"
+        )
+        out["playable"] = is_playable
+        out["playable_real_audio"] = is_playable
+        out["is_preview"] = is_preview
+        out["dimensions"] = compact_dims
+        out["match_score"] = int(round(max(1.0, min(99.0, 50.0 + score * 45.0))))
+        out["reason"] = reason
+        out["position"] = position
+        return out
+
+    @staticmethod
+    def _m10_transition_smoothness(info_a: Mapping[str, Any], info_b: Mapping[str, Any]) -> float:
+        d_energy = abs(float(info_a["energy"]) - float(info_b["energy"]))
+        d_tempo = min(1.0, abs(float(info_a["bpm"]) - float(info_b["bpm"])) / 120.0)
+        d_centroid = abs(float(info_a["centroid_norm"]) - float(info_b["centroid_norm"]))
+        d_valence = abs(float(info_a["valence"]) - float(info_b["valence"]))
+        jump = 0.40 * d_energy + 0.25 * d_tempo + 0.20 * d_centroid + 0.15 * d_valence
+        return round(max(0.0, min(1.0, 1.0 - jump)), 4)
+
+    @classmethod
+    def _m10_sequence_items(
+        cls,
+        items: List[dict],
+        energy_progression: str,
+    ) -> List[dict]:
+        """Order selected items according to `energy_progression` while minimizing jarring jumps."""
+        n = len(items)
+        if n <= 1:
+            return list(items)
+
+        prog = str(energy_progression or "steady").strip().lower()
+        if prog not in {"gradual_build", "cooldown", "peak_wave", "steady"}:
+            prog = "steady"
+
+        if prog in {"gradual_build", "cooldown"}:
+            reverse = prog == "cooldown"
+            ordered = sorted(
+                items,
+                key=lambda x: (x["vec"]["energy"], x["vec"]["bpm"], x["vec"]["centroid_norm"]),
+                reverse=reverse,
+            )
+            # Smooth ties/near-ties (within 0.02 energy) without breaking monotonic energy arc
+            for i in range(1, n - 1):
+                prev_info = ordered[i - 1]["vec"]
+                curr_info = ordered[i]["vec"]
+                next_info = ordered[i + 1]["vec"]
+                if abs(curr_info["energy"] - next_info["energy"]) <= 0.02:
+                    # Only swap if monotonic order holds after swap
+                    ok_mono = (
+                        (next_info["energy"] >= prev_info["energy"] and curr_info["energy"] >= next_info["energy"])
+                        if not reverse
+                        else (next_info["energy"] <= prev_info["energy"] and curr_info["energy"] <= next_info["energy"])
+                    )
+                    if ok_mono:
+                        s_keep = cls._m10_transition_smoothness(prev_info, curr_info)
+                        s_swap = cls._m10_transition_smoothness(prev_info, next_info)
+                        if s_swap > s_keep + 0.02:
+                            ordered[i], ordered[i + 1] = ordered[i + 1], ordered[i]
+            return ordered
+
+        if prog == "peak_wave":
+            if n == 2:
+                return sorted(items, key=lambda x: x["vec"]["energy"])
+            asc = sorted(items, key=lambda x: (x["vec"]["energy"], x["vec"]["bpm"]))
+            peak_pos = max(1, min(n - 2, int(round(0.65 * (n - 1)))))
+            slots: List[Optional[dict]] = [None] * n
+            slots[peak_pos] = asc[-1]
+            left_idx = peak_pos - 1
+            right_idx = peak_pos + 1
+            left_cap = peak_pos
+            right_cap = n - 1 - peak_pos
+            left_placed = 0
+            right_placed = 0
+            for cand in reversed(asc[:-1]):
+                need_left = left_idx >= 0 and (
+                    right_idx >= n
+                    or (left_placed / max(1, left_cap)) <= (right_placed / max(1, right_cap))
+                )
+                if need_left:
+                    slots[left_idx] = cand
+                    left_idx -= 1
+                    left_placed += 1
+                else:
+                    slots[right_idx] = cand
+                    right_idx += 1
+                    right_placed += 1
+            return [s for s in slots if s is not None]
+
+        # "steady": greedy smoothness path starting near median energy weighted by relevance
+        by_energy = sorted(items, key=lambda x: x["vec"]["energy"])
+        median_e = by_energy[n // 2]["vec"]["energy"]
+        start_item = min(
+            items,
+            key=lambda x: abs(x["vec"]["energy"] - median_e) - 0.15 * x["score"],
+        )
+        ordered = [start_item]
+        remaining = [x for x in items if x is not start_item]
+        while remaining:
+            curr = ordered[-1]["vec"]
+            best = max(
+                remaining,
+                key=lambda cand: cls._m10_transition_smoothness(curr, cand["vec"]) + 0.08 * cand["score"],
+            )
+            ordered.append(best)
+            remaining.remove(best)
+        return ordered
+
+    def find_similar_tracks(
+        self,
+        seed_track_or_tracks: Any,
+        candidate_tracks: Optional[Sequence[dict]] = None,
+        limit: int = 8,
+        exclude_ids: Sequence[str] = (),
+        artist_cap: int = 2,
+    ) -> List[dict]:
+        """
+        Deterministically rank and return tracks most sonically similar to one or more
+        seed tracks across 16D dimensions, genre/subgenre, and tempo.
+        """
+        if isinstance(seed_track_or_tracks, Mapping):
+            seeds = [dict(seed_track_or_tracks)]
+        elif isinstance(seed_track_or_tracks, Sequence) and not isinstance(seed_track_or_tracks, (str, bytes)):
+            seeds = [dict(s) for s in seed_track_or_tracks if isinstance(s, Mapping)]
+        else:
+            seeds = []
+
+        if not seeds or limit <= 0:
+            return []
+
+        pool = list(candidate_tracks) if candidate_tracks is not None else self._m10_load_default_catalog()
+        if not pool:
+            return []
+
+        seed_vecs = [self._m10_extract_track_vector(s) for s in seeds]
+        centroid_16d = {
+            dim: sum(v["dims"][dim] for v in seed_vecs) / len(seed_vecs)
+            for dim in self._M10_DIMENSIONS
+        }
+        seed_bpm = sum(v["bpm"] for v in seed_vecs) / len(seed_vecs)
+        seed_genres = {
+            self._m10_norm_token(g)
+            for s in seeds
+            for g in (s.get("genre"), s.get("subgenre"))
+            if g
+        }
+        excluded = {str(eid).strip().lower() for eid in exclude_ids if str(eid).strip()}
+        for s in seeds:
+            for k in ("track_id", "id"):
+                val = str(s.get(k) or "").strip().lower()
+                if val:
+                    excluded.add(val)
+
+        scored: List[dict] = []
+        for track in pool:
+            if not isinstance(track, Mapping):
+                continue
+            tid = str(track.get("track_id") or track.get("id") or "").strip().lower()
+            if tid and tid in excluded:
+                continue
+            if not self._m10_is_eligible_track(track, set(), set()):
+                continue
+
+            vec = self._m10_extract_track_vector(track)
+            weights = {
+                dim: 0.35 + 0.65 * vec["feat_conf"].get(dim, 0.7)
+                for dim in self._M10_DIMENSIONS
+            }
+            sim_16d = self._m10_similarity_16d(centroid_16d, vec["dims"], weights=weights)
+            bpm_sim = max(0.0, 1.0 - abs(vec["bpm"] - seed_bpm) / 80.0)
+            t_genres = {
+                self._m10_norm_token(g)
+                for g in (track.get("genre"), track.get("subgenre"))
+                if g
+            }
+            genre_bonus = 0.12 if (seed_genres & t_genres) else 0.0
+            avail_state = str(track.get("availability_state") or "").strip().lower()
+            play_bonus = 0.08 if avail_state in self._M10_PLAYABLE_STATES else 0.0
+            total_sim = self._m10_clamp01(0.75 * sim_16d + 0.15 * bpm_sim + genre_bonus)
+            rank_score = total_sim + play_bonus
+            scored.append({
+                "track": track,
+                "vec": vec,
+                "sim": total_sim,
+                "rank_score": rank_score,
+                "genre_match": bool(seed_genres & t_genres),
+            })
+
+        scored.sort(
+            key=lambda item: (
+                item["rank_score"],
+                item["sim"],
+                str(item["track"].get("track_id") or item["track"].get("id") or ""),
+            ),
+            reverse=True,
+        )
+
+        selected: List[dict] = []
+        seen_ids: Set[str] = set()
+        seen_pairs: Set[Tuple[str, str]] = set()
+        artist_counts: Dict[str, int] = {}
+
+        for item in scored:
+            if len(selected) >= int(limit):
+                break
+            tr = item["track"]
+            tid = str(tr.get("track_id") or tr.get("id") or "").strip().lower()
+            tname = str(tr.get("track_name") or tr.get("name") or "").strip().lower()
+            tartist = str(tr.get("artist_name") or tr.get("artist") or "").strip().lower()
+            primary_artist = self._primary_artist({"artist": tartist})
+            if (tid and tid in seen_ids) or (tname and (tname, tartist) in seen_pairs):
+                continue
+            if primary_artist and artist_counts.get(primary_artist, 0) >= max(1, int(artist_cap)):
+                continue
+
+            if tid:
+                seen_ids.add(tid)
+            if tname:
+                seen_pairs.add((tname, tartist))
+            if primary_artist:
+                artist_counts[primary_artist] = artist_counts.get(primary_artist, 0) + 1
+
+            seed_label = str(seeds[0].get("track_name") or seeds[0].get("name") or "your saved tracks")
+            genre_txt = str(tr.get("subgenre") or tr.get("genre") or "sonic match")
+            reason = (
+                f"Similar to {seed_label} ({int(round(item['sim'] * 100))}% 16D match · "
+                f"{genre_txt}, {int(round(item['vec']['bpm']))} BPM)."
+            )
+            formatted = self._m10_format_track(
+                tr,
+                item["vec"],
+                score=item["sim"],
+                reason=reason,
+                position=len(selected) + 1,
+            )
+            formatted["similarity_score"] = round(item["sim"], 4)
+            selected.append(formatted)
+
+        return selected
+
+    def generate_intelligent_playlist(
+        self,
+        candidate_tracks: Optional[Sequence[dict]] = None,
+        profile_16d: Optional[dict] = None,
+        mood: Optional[str] = None,
+        activity: Optional[str] = None,
+        energy_target: Optional[float] = None,
+        energy_progression: str = "steady",
+        genres: Sequence[str] = (),
+        language: Optional[str] = None,
+        context_tag: Optional[str] = None,
+        familiarity_mode: str = "balanced",
+        novelty_target: Optional[float] = None,
+        target_minutes: Optional[int] = None,
+        max_tracks: int = 12,
+        seed_tracks: Sequence[dict] = (),
+        disliked_tracks: Sequence[str] = (),
+        disliked_artists: Sequence[str] = (),
+        *,
+        artist_cap: int = 2,
+        playlist_name: Optional[str] = None,
+    ) -> dict:
+        """
+        M10 Real-Catalog Playlist Intelligence Engine.
+
+        Selects, deduplicates, budgets, and sequences verified real-catalog tracks
+        using 16D Sonic DNA, seed similarity, mood/activity/context alignment,
+        familiarity/novelty preferences, artist diversity caps, and smooth
+        transition optimization. Never fabricates or pads tracks.
+        """
+        raw_pool = list(candidate_tracks) if candidate_tracks is not None else self._m10_load_default_catalog()
+        max_tracks = max(0, int(max_tracks))
+        artist_cap = max(1, int(artist_cap))
+
+        mood_norm = self._m10_normalize_mood(mood)
+        activity_norm = self._m10_normalize_activity(activity)
+        ctx_norm = str(context_tag or "").strip().lower() or None
+        fam_mode = str(familiarity_mode or "balanced").strip().lower()
+        if fam_mode not in {"familiar", "unfamiliar", "balanced"}:
+            fam_mode = "balanced"
+        prog_mode = str(energy_progression or "steady").strip().lower()
+        if prog_mode not in {"gradual_build", "cooldown", "peak_wave", "steady"}:
+            prog_mode = "steady"
+
+        req_genres = [str(g).strip() for g in (genres or ()) if str(g).strip()]
+        disliked_t_set = {str(x).strip().lower() for x in (disliked_tracks or ()) if str(x).strip()}
+        disliked_a_set = {str(x).strip().lower() for x in (disliked_artists or ()) if str(x).strip()}
+
+        user_16d, user_conf, user_unc = self._m10_extract_profile_16d(profile_16d)
+
+        # Build composite target vector for mood / activity / context_tag
+        target_dims: Dict[str, float] = {}
+        for src_map in (
+            self._M10_MOOD_TARGETS.get(mood_norm or "", {}),
+            self._M10_ACTIVITY_TARGETS.get(activity_norm or "", {}),
+            self._M10_CONTEXT_TARGETS.get(ctx_norm or "", {}),
+        ):
+            for dim, val in src_map.items():
+                if dim in target_dims:
+                    target_dims[dim] = 0.5 * target_dims[dim] + 0.5 * val
+                else:
+                    target_dims[dim] = val
+        if energy_target is not None:
+            target_dims["energy"] = self._m10_clamp01(energy_target)
+
+        # Seed tracks centroid (when generating similarity / saved-track playlists)
+        valid_seeds = [dict(s) for s in (seed_tracks or ()) if isinstance(s, Mapping)]
+        seed_ids: Set[str] = set()
+        seed_centroid: Optional[Dict[str, float]] = None
+        seed_genres: Set[str] = set()
+        seed_bpm: Optional[float] = None
+        if valid_seeds:
+            seed_vecs = [self._m10_extract_track_vector(s) for s in valid_seeds]
+            seed_centroid = {
+                dim: sum(v["dims"][dim] for v in seed_vecs) / len(seed_vecs)
+                for dim in self._M10_DIMENSIONS
+            }
+            seed_bpm = sum(v["bpm"] for v in seed_vecs) / len(seed_vecs)
+            for s in valid_seeds:
+                for k in ("track_id", "id"):
+                    val = str(s.get(k) or "").strip().lower()
+                    if val:
+                        seed_ids.add(val)
+                for gk in ("genre", "subgenre"):
+                    gv = s.get(gk)
+                    if gv:
+                        seed_genres.add(self._m10_norm_token(gv))
+
+        # Stage 1: Eligibility + strict metadata filters
+        eligible: List[Tuple[dict, dict]] = []
+        for tr in raw_pool:
+            if not isinstance(tr, Mapping):
+                continue
+            if not self._m10_is_eligible_track(tr, disliked_t_set, disliked_a_set):
+                continue
+            vec = self._m10_extract_track_vector(tr)
+            if not self._m10_matches_strict_filters(tr, req_genres, language, vec["dims"]):
+                continue
+            eligible.append((dict(tr), vec))
+
+        # Exclude exact seed tracks from similarity playlist when non-seed candidates exist
+        if seed_ids and eligible:
+            non_seed = [
+                pair for pair in eligible
+                if str(pair[0].get("track_id") or pair[0].get("id") or "").strip().lower() not in seed_ids
+            ]
+            if non_seed:
+                eligible = non_seed
+
+        if not eligible or max_tracks == 0:
+            resolved_name = playlist_name or self._m10_build_playlist_name(mood_norm, activity_norm, req_genres, prog_mode, fam_mode)
+            return {
+                "name": resolved_name,
+                "tracks": [],
+                "size": 0,
+                "max_tracks": max_tracks,
+                "shortfall": max_tracks > 0,
+                "energy_progression": prog_mode,
+                "mood": mood_norm,
+                "activity": activity_norm,
+                "familiarity_mode": fam_mode,
+                "target_minutes": target_minutes,
+                "estimated_total_seconds": 0.0,
+                "preview_total_seconds": 0.0,
+                "duration_target_met": False if target_minutes else None,
+                "duration_basis": "none",
+                "transition_scores": [],
+                "flow_summary": {
+                    "avg_transition_smoothness": 0.0,
+                    "energy_arc": prog_mode,
+                    "energies": [],
+                    "tempos_bpm": [],
+                    "unique_artists": 0,
+                    "playable_count": 0,
+                    "verified_real_count": 0,
+                    "transition_count": 0,
+                },
+            }
+
+        # Stage 2: Score every eligible track deterministically
+        scored_items: List[dict] = []
+        for tr, vec in eligible:
+            t_dims = vec["dims"]
+            t_fconf = vec["feat_conf"]
+
+            # Confidence-weighted 16D profile alignment
+            p_weights = {
+                dim: (0.35 + 0.65 * user_conf[dim]) * (0.25 + 0.75 * t_fconf[dim])
+                for dim in self._M10_DIMENSIONS
+            }
+            profile_sim = self._m10_similarity_16d(user_16d, t_dims, weights=p_weights)
+
+            # Seed similarity
+            seed_sim = 0.0
+            if seed_centroid is not None:
+                s_sim = self._m10_similarity_16d(seed_centroid, t_dims, weights={d: 0.25 + 0.75 * t_fconf[d] for d in self._M10_DIMENSIONS})
+                bpm_sim = max(0.0, 1.0 - abs(vec["bpm"] - float(seed_bpm or 110.0)) / 80.0)
+                t_g = {self._m10_norm_token(tr.get(k)) for k in ("genre", "subgenre") if tr.get(k)}
+                seed_sim = self._m10_clamp01(0.75 * s_sim + 0.15 * bpm_sim + (0.12 if (seed_genres & t_g) else 0.0))
+
+            # Mood / Activity / Context alignment
+            context_fit = 0.5
+            if target_dims:
+                errs = [abs(t_dims[dim] - target_val) for dim, target_val in target_dims.items()]
+                context_fit = max(0.0, 1.0 - (sum(errs) / len(errs)))
+
+            # Tag bonus for mood/activity words
+            tag_blob = " ".join(
+                [
+                    str(tr.get("genre") or ""),
+                    str(tr.get("subgenre") or ""),
+                    *(str(m) for m in (tr.get("mood_tags") or [])),
+                ]
+            ).lower()
+            tag_bonus = 0.0
+            if mood_norm and mood_norm in tag_blob:
+                tag_bonus += 0.08
+            if activity_norm and activity_norm in tag_blob:
+                tag_bonus += 0.08
+            if activity_norm in {"studying", "deep_focus", "sleep", "relaxation"}:
+                if str(tr.get("language") or "").strip().lower() == "instrumental":
+                    tag_bonus += 0.08
+            if activity_norm == "workout" and vec["bpm"] >= 100:
+                tag_bonus += 0.06
+
+            # Energy target explicit weighting
+            energy_fit = 0.5
+            if energy_target is not None:
+                e_tgt = self._m10_clamp01(energy_target)
+                energy_fit = max(0.0, 1.0 - abs(vec["energy"] - e_tgt) * 1.35)
+
+            # Familiarity / Novelty scoring
+            nov = self._m10_clamp01(tr.get("novelty_score"), 0.5)
+            pop = self._m10_clamp01(float(tr.get("popularity") or 50.0) / 100.0)
+            if fam_mode == "unfamiliar":
+                tgt_nov = self._m10_clamp01(novelty_target, 0.85)
+                unc_salience = sum(
+                    user_unc[d] * abs(t_dims[d] - 0.5) * 2.0
+                    for d in self._M10_DIMENSIONS
+                ) / max(1e-6, sum(user_unc.values()))
+                nov_fit = self._m10_clamp01(0.65 * (1.0 - abs(nov - tgt_nov)) + 0.20 * (1.0 - pop) + 0.15 * unc_salience)
+            elif fam_mode == "familiar":
+                tgt_nov = self._m10_clamp01(novelty_target, 0.20)
+                nov_fit = self._m10_clamp01(0.65 * (1.0 - abs(nov - tgt_nov)) + 0.35 * pop)
+            else:
+                if novelty_target is not None:
+                    nov_fit = max(0.0, 1.0 - abs(nov - self._m10_clamp01(novelty_target)))
+                else:
+                    nov_fit = 0.5
+
+            # Playable real-recording priority
+            avail_state = str(tr.get("availability_state") or "").strip().lower()
+            has_url = bool(tr.get("playback_url") or tr.get("local_audio_url") or tr.get("audio_url") or tr.get("preview_url"))
+            if avail_state == "verified_playable" and has_url:
+                play_bonus = 0.25
+            elif avail_state == "verified_preview_only" and has_url:
+                play_bonus = 0.18
+            else:
+                play_bonus = 0.0
+
+            # Combine weights cleanly depending on whether seed_tracks or target_dims exist
+            if seed_centroid is not None and target_dims:
+                base_score = 0.35 * seed_sim + 0.25 * profile_sim + 0.25 * context_fit + 0.15 * nov_fit
+            elif seed_centroid is not None:
+                base_score = 0.55 * seed_sim + 0.30 * profile_sim + 0.15 * nov_fit
+            elif target_dims:
+                base_score = 0.32 * profile_sim + 0.43 * context_fit + 0.15 * nov_fit + (0.10 * energy_fit if energy_target is not None else 0.10 * context_fit)
+            else:
+                base_score = 0.72 * profile_sim + 0.28 * nov_fit
+
+            total_score = base_score + tag_bonus + play_bonus
+            eff_sec, prev_sec, is_prev = self._m10_track_durations(tr)
+            scored_items.append({
+                "track": tr,
+                "vec": vec,
+                "score": total_score,
+                "base_score": self._m10_clamp01(base_score),
+                "eff_sec": eff_sec,
+                "prev_sec": prev_sec,
+                "is_prev": is_prev,
+                "tid": str(tr.get("track_id") or tr.get("id") or "").strip().lower(),
+                "pair": (
+                    str(tr.get("track_name") or tr.get("name") or "").strip().lower(),
+                    str(tr.get("artist_name") or tr.get("artist") or "").strip().lower(),
+                ),
+                "primary_artist": self._primary_artist({"artist": tr.get("artist_name") or tr.get("artist") or ""}),
+            })
+
+        scored_items.sort(key=lambda x: (x["score"], x["tid"]), reverse=True)
+
+        # Stage 3: Greedy selection with deduplication, artist diversity cap & duration budget
+        selected: List[dict] = []
+        seen_ids: Set[str] = set()
+        seen_pairs: Set[Tuple[str, str]] = set()
+        artist_counts: Dict[str, int] = {}
+
+        target_seconds = (float(target_minutes) * 60.0) if (target_minutes is not None and target_minutes > 0) else None
+        upper_seconds = (target_seconds * 1.12) if target_seconds is not None else None
+        accumulated_seconds = 0.0
+
+        remaining_pool = list(scored_items)
+        while remaining_pool and len(selected) < max_tracks:
+            # Soft diversity penalty on 2nd track by same artist so unique artists rise first
+            best_idx = None
+            best_eff_score = -1e9
+            for idx, item in enumerate(remaining_pool):
+                if item["tid"] and item["tid"] in seen_ids:
+                    continue
+                if item["pair"][0] and item["pair"] in seen_pairs:
+                    continue
+                a_cnt = artist_counts.get(item["primary_artist"], 0) if item["primary_artist"] else 0
+                if a_cnt >= artist_cap:
+                    continue
+                if target_seconds is not None and upper_seconds is not None and selected:
+                    if item["eff_sec"] > 0 and (accumulated_seconds + item["eff_sec"]) > upper_seconds:
+                        continue
+                adj_score = item["score"] - (0.08 * a_cnt)
+                if adj_score > best_eff_score:
+                    best_eff_score = adj_score
+                    best_idx = idx
+
+            if best_idx is None:
+                break
+
+            chosen = remaining_pool.pop(best_idx)
+            if chosen["tid"]:
+                seen_ids.add(chosen["tid"])
+            if chosen["pair"][0]:
+                seen_pairs.add(chosen["pair"])
+            if chosen["primary_artist"]:
+                artist_counts[chosen["primary_artist"]] = artist_counts.get(chosen["primary_artist"], 0) + 1
+            accumulated_seconds += chosen["eff_sec"]
+            selected.append(chosen)
+
+            if target_seconds is not None and accumulated_seconds >= target_seconds * 0.92:
+                break
+
+        # Stage 4: Sequence Optimization
+        sequenced = self._m10_sequence_items(selected, prog_mode)
+
+        # Stage 5: Compute transition_scores, flow_summary, honest durations & explanations
+        formatted_tracks: List[dict] = []
+        for idx, item in enumerate(sequenced, start=1):
+            reason_parts = []
+            if seed_centroid is not None:
+                reason_parts.append("aligned with your saved seed tracks")
+            elif target_dims:
+                focus_label = mood_norm or activity_norm or ctx_norm or "your target vibe"
+                reason_parts.append(f"tuned for {focus_label.replace('_', ' ')}")
+            else:
+                reason_parts.append("matched to your 16D Sonic DNA")
+            if fam_mode == "unfamiliar":
+                reason_parts.append(f"high novelty ({int(round(self._m10_clamp01(item['track'].get('novelty_score'), 0.5) * 100))}%)")
+            elif fam_mode == "familiar":
+                reason_parts.append("comfort-aligned")
+            genre_label = str(item["track"].get("subgenre") or item["track"].get("genre") or "real recording")
+            reason = f"Selected because it is {', '.join(reason_parts)} ({genre_label}, {int(round(item['vec']['bpm']))} BPM)."
+            formatted = self._m10_format_track(
+                item["track"],
+                item["vec"],
+                score=item["base_score"],
+                reason=reason,
+                position=idx,
+            )
+            formatted_tracks.append(formatted)
+
+        transition_scores: List[dict] = []
+        for i in range(len(sequenced) - 1):
+            a = sequenced[i]
+            b = sequenced[i + 1]
+            smooth = self._m10_transition_smoothness(a["vec"], b["vec"])
+            transition_scores.append({
+                "from_track_id": formatted_tracks[i]["track_id"],
+                "to_track_id": formatted_tracks[i + 1]["track_id"],
+                "from_position": i + 1,
+                "to_position": i + 2,
+                "smoothness": smooth,
+                "energy_delta": round(b["vec"]["energy"] - a["vec"]["energy"], 4),
+                "bpm_delta": round(b["vec"]["bpm"] - a["vec"]["bpm"], 1),
+            })
+
+        estimated_total_seconds = round(sum(item["eff_sec"] for item in sequenced), 2)
+        preview_total_seconds = round(sum(item["prev_sec"] for item in sequenced), 2)
+        all_preview_only = bool(sequenced) and all(
+            item["is_prev"] and not (item["track"].get("full_duration_sec") or item["track"].get("source_duration_sec"))
+            for item in sequenced
+        )
+        any_preview = any(item["is_prev"] for item in sequenced)
+        duration_basis = (
+            "preview_clip_durations"
+            if all_preview_only
+            else ("mixed_full_and_preview" if any_preview else "full_track_durations")
+        )
+        duration_target_met: Optional[bool] = None
+        if target_seconds is not None:
+            duration_target_met = (target_seconds * 0.85) <= estimated_total_seconds <= (target_seconds * 1.15)
+
+        avg_smoothness = (
+            round(sum(t["smoothness"] for t in transition_scores) / len(transition_scores), 4)
+            if transition_scores
+            else 1.0 if len(sequenced) == 1 else 0.0
+        )
+        energies = [round(item["vec"]["energy"], 4) for item in sequenced]
+        tempos_bpm = [round(item["vec"]["bpm"], 1) for item in sequenced]
+        unique_artists = {item["primary_artist"] for item in sequenced if item["primary_artist"]}
+        playable_count = sum(1 for t in formatted_tracks if t.get("playable"))
+        verified_real_count = sum(
+            1 for t in formatted_tracks
+            if t.get("asset_class") == "verified_real_recording"
+            and t.get("availability_state") in self._M10_PLAYABLE_STATES
+        )
+
+        resolved_name = playlist_name or self._m10_build_playlist_name(mood_norm, activity_norm, req_genres, prog_mode, fam_mode)
+        return {
+            "name": resolved_name,
+            "tracks": formatted_tracks,
+            "size": len(formatted_tracks),
+            "max_tracks": max_tracks,
+            "shortfall": len(formatted_tracks) < max_tracks and (target_minutes is None or duration_target_met is False),
+            "energy_progression": prog_mode,
+            "mood": mood_norm,
+            "activity": activity_norm,
+            "familiarity_mode": fam_mode,
+            "target_minutes": target_minutes,
+            "estimated_total_seconds": estimated_total_seconds,
+            "preview_total_seconds": preview_total_seconds,
+            "actual_minutes": round(estimated_total_seconds / 60.0, 2),
+            "duration_target_met": duration_target_met,
+            "duration_basis": duration_basis,
+            "transition_scores": transition_scores,
+            "flow_summary": {
+                "avg_transition_smoothness": avg_smoothness,
+                "energy_arc": prog_mode,
+                "energies": energies,
+                "tempos_bpm": tempos_bpm,
+                "unique_artists": len(unique_artists),
+                "playable_count": playable_count,
+                "verified_real_count": verified_real_count,
+                "transition_count": len(transition_scores),
+            },
+        }
+
+    @staticmethod
+    def _m10_build_playlist_name(
+        mood: Optional[str],
+        activity: Optional[str],
+        genres: Sequence[str],
+        progression: str,
+        familiarity_mode: str,
+    ) -> str:
+        parts = []
+        if mood:
+            parts.append(mood.replace("_", " ").title())
+        if activity:
+            parts.append(activity.replace("_", " ").title())
+        if genres:
+            parts.append(genres[0].replace("_", " ").title())
+        if not parts:
+            if familiarity_mode == "unfamiliar":
+                parts.append("Unexplored Horizon")
+            elif familiarity_mode == "familiar":
+                parts.append("Sonic Comfort")
+            else:
+                parts.append("SonicDNA Mix")
+        if progression == "gradual_build":
+            parts.append("Build")
+        elif progression == "cooldown":
+            parts.append("Wind-Down")
+        elif progression == "peak_wave":
+            parts.append("Wave")
+        return " ".join(parts)

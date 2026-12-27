@@ -10,12 +10,13 @@ Eliminates legacy MS SQL / pyodbc and provides robust pooling and native UUID su
 from __future__ import annotations
 
 import json
+import math
 import os
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Mapping, Optional, Sequence
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -62,7 +63,7 @@ class GUID(TypeDecorator):
         return str(value) if value is not None else None
 
 from persistence_sanitizer import (
-    sanitize_playlist_for_persistence,
+    sanitize_playlist_for_persistence as _base_sanitize_playlist_for_persistence,
     sanitize_snapshot_payload,
 )
 from token_security import decrypt_token, encrypt_token
@@ -360,6 +361,14 @@ class GeneratedPlaylist(Base):
     genome_snapshot_id = Column(GUID(), nullable=True)
     spotify_playlist_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
+    source_type = Column(String(64), default="adaptive_dna")
+    energy_curve = Column(String(64), default="steady")
+    mood = Column(String(64), nullable=True)
+    activity = Column(String(64), nullable=True)
+    duration_minutes = Column(Float, nullable=True)
+    is_custom_edited = Column(Boolean, default=False)
+    prompt_summary = Column(Text, nullable=True)
 
 
 class GenomeComparison(Base):
@@ -727,6 +736,14 @@ def migrate_database() -> None:
         _ensure_column(inspector, "profile_versions", "is_active", "BOOLEAN DEFAULT TRUE")
         _ensure_column(inspector, "preference_feedback_events", "context_tag", "VARCHAR(100)")
         _ensure_column(inspector, "preference_feedback_events", "track_features_json", "TEXT")
+        _ensure_column(inspector, "generated_playlists", "updated_at", "TIMESTAMP")
+        _ensure_column(inspector, "generated_playlists", "source_type", "VARCHAR(64) DEFAULT 'adaptive_dna'")
+        _ensure_column(inspector, "generated_playlists", "energy_curve", "VARCHAR(64) DEFAULT 'steady'")
+        _ensure_column(inspector, "generated_playlists", "mood", "VARCHAR(64)")
+        _ensure_column(inspector, "generated_playlists", "activity", "VARCHAR(64)")
+        _ensure_column(inspector, "generated_playlists", "duration_minutes", "FLOAT")
+        _ensure_column(inspector, "generated_playlists", "is_custom_edited", "BOOLEAN DEFAULT FALSE")
+        _ensure_column(inspector, "generated_playlists", "prompt_summary", "TEXT")
     except Exception as exc:
         print(f"[startup.warn] Column migration check failed: {exc}")
 
@@ -1400,6 +1417,193 @@ def get_user_spotify_tracks(user_id: str, time_range: str = "medium_term") -> Li
         return tracks
 
 
+_SENSITIVE_PERSISTENCE_KEYS = frozenset({
+    "access_token",
+    "refresh_token",
+    "spotify_token",
+    "spotify_access_token",
+    "spotify_refresh_token",
+    "session_token",
+    "token",
+    "auth_token",
+    "authorization",
+    "password",
+    "password_hash",
+    "api_key",
+    "secret",
+    "client_secret",
+    "private_key",
+    "token_expires_at",
+})
+_SENSITIVE_PERSISTENCE_SUBSTRINGS = (
+    "access_token",
+    "refresh_token",
+    "session_token",
+    "password",
+    "api_key",
+    "secret",
+    "private_key",
+)
+
+
+def _strip_sensitive_keys(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        clean: Dict[str, Any] = {}
+        for k, v in value.items():
+            k_norm = str(k).strip().lower()
+            if k_norm in _SENSITIVE_PERSISTENCE_KEYS or any(sub in k_norm for sub in _SENSITIVE_PERSISTENCE_SUBSTRINGS):
+                continue
+            clean[str(k)] = _strip_sensitive_keys(v)
+        return clean
+    if isinstance(value, list):
+        return [_strip_sensitive_keys(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_sensitive_keys(item) for item in value]
+    return value
+
+
+def _compact_track_dimensions(raw_dims: Any) -> Optional[Dict[str, float]]:
+    if not isinstance(raw_dims, Mapping):
+        return None
+    compact: Dict[str, float] = {}
+    for k, v in raw_dims.items():
+        val = v.get("value") if isinstance(v, Mapping) else v
+        if isinstance(val, bool):
+            continue
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fval):
+            compact[str(k)] = round(fval, 4)
+    return compact if compact else None
+
+
+def _sanitize_single_track(track: Mapping[str, Any]) -> dict:
+    clean = _base_sanitize_playlist_for_persistence(dict(track))
+    if not isinstance(clean, dict):
+        return {}
+    clean = _strip_sensitive_keys(clean)
+    dims = _compact_track_dimensions(clean.get("dimensions") or clean.get("dimensions_16d"))
+    if dims is not None:
+        clean["dimensions"] = dims
+    return clean
+
+
+def sanitize_playlist_for_persistence(playlist: Any) -> Any:
+    """
+    Sanitize a playlist dict or track list before persistence.
+
+    Preserves verified M10 real-catalog metadata (`track_id`, `track_name`,
+    `artist_name`, `album`, `genre`, `subgenre`, `bpm`, `duration_sec`,
+    `duration_ms`, `playback_url`, `availability_state`, `asset_class`,
+    `license_id`, `license_url`, `attribution`, `source_id`, `source_url`,
+    `is_preview`, `reason`, `position`, compact `dimensions`) while stripping
+    transient scoring/embedding fields and any Spotify/user secrets.
+    """
+    if isinstance(playlist, list):
+        return [_sanitize_single_track(t) for t in playlist if isinstance(t, Mapping)]
+    if isinstance(playlist, Mapping):
+        clean = _strip_sensitive_keys(_base_sanitize_playlist_for_persistence(dict(playlist)))
+        if isinstance(clean, dict) and isinstance(playlist.get("tracks"), list):
+            clean["tracks"] = [
+                _sanitize_single_track(t)
+                for t in playlist["tracks"]
+                if isinstance(t, Mapping)
+            ]
+        return clean
+    return _base_sanitize_playlist_for_persistence(playlist)
+
+
+def _playlist_track_identity(track: Mapping[str, Any]) -> str:
+    tid = str(track.get("track_id") or track.get("id") or "").strip()
+    if tid:
+        return tid
+    name = str(track.get("track_name") or track.get("name") or "").strip().lower()
+    artist = str(track.get("artist_name") or track.get("artist") or "").strip().lower()
+    return f"{name}|{artist}"
+
+
+def _playlist_track_pair(track: Mapping[str, Any]) -> tuple[str, str]:
+    name = str(track.get("track_name") or track.get("name") or "").strip().lower()
+    artist = str(track.get("artist_name") or track.get("artist") or "").strip().lower()
+    return (name, artist)
+
+
+def _prepare_playlist_tracks(
+    tracks: Sequence[Mapping[str, Any]],
+    *,
+    deduplicate: bool = False,
+    reindex_positions: bool = True,
+) -> List[dict]:
+    sanitized = sanitize_playlist_for_persistence(list(tracks or []))
+    prepared: List[dict] = []
+    seen_ids: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    for item in sanitized:
+        if not isinstance(item, dict):
+            continue
+        if deduplicate:
+            tid = str(item.get("track_id") or item.get("id") or "").strip().lower()
+            pair = _playlist_track_pair(item)
+            if (tid and tid in seen_ids) or (pair[0] and pair in seen_pairs):
+                continue
+            if tid:
+                seen_ids.add(tid)
+            if pair[0]:
+                seen_pairs.add(pair)
+        prepared.append(dict(item))
+
+    if reindex_positions:
+        for idx, item in enumerate(prepared, start=1):
+            item["position"] = idx
+    return prepared
+
+
+def _playlist_to_dict(row: GeneratedPlaylist) -> dict:
+    try:
+        tracks = json.loads(row.tracks) if row.tracks else []
+        if not isinstance(tracks, list):
+            tracks = []
+    except Exception:
+        tracks = []
+
+    return {
+        "id": str(row.id),
+        "user_id": str(row.user_id),
+        "name": row.playlist_name,
+        "playlist_name": row.playlist_name,
+        "type": row.playlist_type,
+        "description": row.description,
+        "tracks": tracks,
+        "track_count": len(tracks),
+        "spotify_playlist_id": row.spotify_playlist_id,
+        "genome_snapshot_id": str(row.genome_snapshot_id) if row.genome_snapshot_id else None,
+        "source_type": getattr(row, "source_type", None) or "adaptive_dna",
+        "energy_curve": getattr(row, "energy_curve", None) or "steady",
+        "mood": getattr(row, "mood", None),
+        "activity": getattr(row, "activity", None),
+        "duration_minutes": getattr(row, "duration_minutes", None),
+        "is_custom_edited": bool(getattr(row, "is_custom_edited", False) or False),
+        "prompt_summary": getattr(row, "prompt_summary", None),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": (
+            row.updated_at.isoformat()
+            if getattr(row, "updated_at", None)
+            else (row.created_at.isoformat() if row.created_at else None)
+        ),
+    }
+
+
+def _get_owned_playlist_row(db: Session, playlist_id: str, user_id: str) -> GeneratedPlaylist:
+    row = db.query(GeneratedPlaylist).filter(GeneratedPlaylist.id == str(playlist_id)).first()
+    if not row:
+        raise LookupError(f"Playlist {playlist_id} not found")
+    if str(row.user_id) != str(user_id):
+        raise PermissionError("User does not own this playlist")
+    return row
+
+
 def save_generated_playlist(
     user_id: str,
     playlist_name: str,
@@ -1407,10 +1611,18 @@ def save_generated_playlist(
     playlist_type: str = "genome_based",
     description: Optional[str] = None,
     genome_snapshot_id: Optional[str] = None,
+    source_type: str = "adaptive_dna",
+    energy_curve: str = "steady",
+    mood: Optional[str] = None,
+    activity: Optional[str] = None,
+    duration_minutes: Optional[float] = None,
+    prompt_summary: Optional[str] = None,
+    is_custom_edited: bool = False,
 ) -> str:
-    """Save a generated playlist."""
+    """Save a generated playlist with optional M10 metadata."""
     playlist_id = str(uuid.uuid4())
-    persisted_tracks = sanitize_playlist_for_persistence(tracks)
+    persisted_tracks = _prepare_playlist_tracks(tracks, deduplicate=False, reindex_positions=True)
+    now = _utcnow()
     with SessionLocal() as db:
         pl = GeneratedPlaylist(
             id=playlist_id,
@@ -1420,7 +1632,15 @@ def save_generated_playlist(
             description=description,
             tracks=json.dumps(persisted_tracks),
             genome_snapshot_id=genome_snapshot_id,
-            created_at=_utcnow(),
+            created_at=now,
+            updated_at=now,
+            source_type=source_type or "adaptive_dna",
+            energy_curve=energy_curve or "steady",
+            mood=mood,
+            activity=activity,
+            duration_minutes=float(duration_minutes) if duration_minutes is not None else None,
+            is_custom_edited=bool(is_custom_edited),
+            prompt_summary=prompt_summary,
         )
         db.add(pl)
         db.commit()
@@ -1436,24 +1656,284 @@ def get_user_playlists(user_id: str) -> List[dict]:
             .order_by(desc(GeneratedPlaylist.created_at))
             .all()
         )
-        playlists = []
-        for r in rows:
-            try:
-                tracks = json.loads(r.tracks) if r.tracks else []
-            except Exception:
-                tracks = []
-            playlists.append({
-                "id": str(r.id),
-                "name": r.playlist_name,
-                "type": r.playlist_type,
-                "description": r.description,
-                "tracks": tracks,
-                "track_count": len(tracks),
-                "spotify_playlist_id": r.spotify_playlist_id,
-                "genome_snapshot_id": str(r.genome_snapshot_id) if r.genome_snapshot_id else None,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-            })
-        return playlists
+        return [_playlist_to_dict(r) for r in rows]
+
+
+def get_user_playlist_by_id(playlist_id: str, user_id: str) -> Optional[dict]:
+    """Return a playlist dict only if it exists and is owned by `user_id`, else None."""
+    with SessionLocal() as db:
+        row = (
+            db.query(GeneratedPlaylist)
+            .filter(
+                GeneratedPlaylist.id == str(playlist_id),
+                GeneratedPlaylist.user_id == str(user_id),
+            )
+            .first()
+        )
+        return _playlist_to_dict(row) if row else None
+
+
+def get_playlist_for_owner(playlist_id: str, user_id: str) -> dict:
+    """
+    Fetch a playlist enforcing ownership.
+    Raises LookupError if missing (404) or PermissionError if owned by another user (403).
+    """
+    with SessionLocal() as db:
+        row = _get_owned_playlist_row(db, playlist_id, user_id)
+        return _playlist_to_dict(row)
+
+
+def rename_or_update_playlist(
+    playlist_id: str,
+    user_id: str,
+    *,
+    playlist_name: Optional[str] = None,
+    description: Optional[str] = None,
+    tracks: Optional[Sequence[Mapping[str, Any]]] = None,
+    mood: Optional[str] = None,
+    activity: Optional[str] = None,
+    energy_curve: Optional[str] = None,
+    source_type: Optional[str] = None,
+    duration_minutes: Optional[float] = None,
+    prompt_summary: Optional[str] = None,
+    is_custom_edited: bool = True,
+    deduplicate_tracks: bool = False,
+) -> dict:
+    """Update playlist metadata and/or track list with strict ownership checks."""
+    with SessionLocal() as db:
+        row = _get_owned_playlist_row(db, playlist_id, user_id)
+        if playlist_name is not None:
+            cleaned_name = str(playlist_name).strip()
+            if not cleaned_name:
+                raise ValueError("playlist_name cannot be empty")
+            row.playlist_name = cleaned_name
+        if description is not None:
+            row.description = description
+        if mood is not None:
+            row.mood = mood
+        if activity is not None:
+            row.activity = activity
+        if energy_curve is not None:
+            row.energy_curve = energy_curve
+        if source_type is not None:
+            row.source_type = source_type
+        if duration_minutes is not None:
+            row.duration_minutes = float(duration_minutes)
+        if prompt_summary is not None:
+            row.prompt_summary = prompt_summary
+        if tracks is not None:
+            prepared = _prepare_playlist_tracks(
+                tracks,
+                deduplicate=deduplicate_tracks,
+                reindex_positions=True,
+            )
+            row.tracks = json.dumps(prepared)
+        row.is_custom_edited = bool(is_custom_edited)
+        row.updated_at = _utcnow()
+        db.commit()
+        return _playlist_to_dict(row)
+
+
+def add_track_to_playlist(
+    playlist_id: str,
+    user_id: str,
+    track: Mapping[str, Any],
+    *,
+    allow_duplicate: bool = False,
+) -> dict:
+    """Append a sanitized track to an owned playlist, preventing duplicates by default."""
+    if not isinstance(track, Mapping):
+        raise ValueError("track must be a mapping")
+    with SessionLocal() as db:
+        row = _get_owned_playlist_row(db, playlist_id, user_id)
+        try:
+            existing = json.loads(row.tracks) if row.tracks else []
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            existing = []
+
+        sanitized_new = _sanitize_single_track(track)
+        if not sanitized_new:
+            raise ValueError("Invalid track payload")
+
+        new_id = str(sanitized_new.get("track_id") or sanitized_new.get("id") or "").strip().lower()
+        new_pair = _playlist_track_pair(sanitized_new)
+        if not allow_duplicate:
+            for item in existing:
+                if not isinstance(item, Mapping):
+                    continue
+                item_id = str(item.get("track_id") or item.get("id") or "").strip().lower()
+                if new_id and item_id and new_id == item_id:
+                    raise ValueError(f"Duplicate track_id in playlist: {new_id}")
+                if new_pair[0] and _playlist_track_pair(item) == new_pair:
+                    raise ValueError(f"Duplicate track in playlist: {new_pair[0]}")
+
+        existing.append(sanitized_new)
+        prepared = _prepare_playlist_tracks(existing, deduplicate=False, reindex_positions=True)
+        row.tracks = json.dumps(prepared)
+        row.is_custom_edited = True
+        row.updated_at = _utcnow()
+        db.commit()
+        return _playlist_to_dict(row)
+
+
+def remove_track_from_playlist(
+    playlist_id: str,
+    user_id: str,
+    *,
+    track_id: Optional[str] = None,
+    position: Optional[int] = None,
+) -> dict:
+    """Remove a track from an owned playlist by track_id or position and re-index positions."""
+    if track_id is None and position is None:
+        raise ValueError("Either track_id or position must be provided")
+
+    with SessionLocal() as db:
+        row = _get_owned_playlist_row(db, playlist_id, user_id)
+        try:
+            existing = json.loads(row.tracks) if row.tracks else []
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            existing = []
+
+        remove_idx: Optional[int] = None
+        if track_id is not None:
+            target_id = str(track_id).strip()
+            for idx, item in enumerate(existing):
+                if not isinstance(item, Mapping):
+                    continue
+                cand_id = str(item.get("track_id") or item.get("id") or "").strip()
+                if cand_id and cand_id == target_id:
+                    remove_idx = idx
+                    break
+        elif position is not None:
+            pos_int = int(position)
+            for idx, item in enumerate(existing):
+                if isinstance(item, Mapping) and item.get("position") == pos_int:
+                    remove_idx = idx
+                    break
+            if remove_idx is None and not any(isinstance(i, Mapping) and "position" in i for i in existing):
+                if 1 <= pos_int <= len(existing):
+                    remove_idx = pos_int - 1
+
+        if remove_idx is None:
+            raise LookupError("Track not found in playlist")
+
+        updated_tracks = [item for idx, item in enumerate(existing) if idx != remove_idx]
+        prepared = _prepare_playlist_tracks(updated_tracks, deduplicate=False, reindex_positions=True)
+        row.tracks = json.dumps(prepared)
+        row.is_custom_edited = True
+        row.updated_at = _utcnow()
+        db.commit()
+        return _playlist_to_dict(row)
+
+
+def reorder_playlist_tracks(
+    playlist_id: str,
+    user_id: str,
+    ordered_track_ids: Sequence[str],
+) -> dict:
+    """Reorder tracks in an owned playlist after validating an exact permutation of track IDs."""
+    with SessionLocal() as db:
+        row = _get_owned_playlist_row(db, playlist_id, user_id)
+        try:
+            existing = json.loads(row.tracks) if row.tracks else []
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            existing = []
+
+        requested_ids = [str(tid).strip() for tid in ordered_track_ids]
+        if len(requested_ids) != len(set(requested_ids)):
+            raise ValueError("ordered_track_ids contains duplicate IDs")
+
+        by_id: Dict[str, dict] = {}
+        existing_ids: List[str] = []
+        for item in existing:
+            if not isinstance(item, Mapping):
+                continue
+            tid = _playlist_track_identity(item)
+            if tid in by_id:
+                raise ValueError("Playlist contains duplicate track IDs; cannot reorder unambiguously")
+            by_id[tid] = dict(item)
+            existing_ids.append(tid)
+
+        if len(requested_ids) != len(existing_ids) or set(requested_ids) != set(existing_ids):
+            raise ValueError("ordered_track_ids must match the exact set of tracks in the playlist")
+
+        reordered = [by_id[tid] for tid in requested_ids]
+        prepared = _prepare_playlist_tracks(reordered, deduplicate=False, reindex_positions=True)
+        row.tracks = json.dumps(prepared)
+        row.is_custom_edited = True
+        row.updated_at = _utcnow()
+        db.commit()
+        return _playlist_to_dict(row)
+
+
+def duplicate_generated_playlist(
+    playlist_id: str,
+    user_id: str,
+    *,
+    new_name: Optional[str] = None,
+) -> dict:
+    """Clone an owned playlist into a new persisted GeneratedPlaylist row."""
+    with SessionLocal() as db:
+        src = _get_owned_playlist_row(db, playlist_id, user_id)
+        try:
+            src_tracks = json.loads(src.tracks) if src.tracks else []
+            if not isinstance(src_tracks, list):
+                src_tracks = []
+        except Exception:
+            src_tracks = []
+
+        resolved_name = (
+            str(new_name).strip()
+            if new_name is not None and str(new_name).strip()
+            else f"{src.playlist_name} (Copy)"
+        )
+        now = _utcnow()
+        clone_id = str(uuid.uuid4())
+        prepared = _prepare_playlist_tracks(src_tracks, deduplicate=False, reindex_positions=True)
+        clone = GeneratedPlaylist(
+            id=clone_id,
+            user_id=src.user_id,
+            playlist_name=resolved_name,
+            playlist_type=src.playlist_type,
+            description=src.description,
+            tracks=json.dumps(prepared),
+            genome_snapshot_id=src.genome_snapshot_id,
+            spotify_playlist_id=None,
+            created_at=now,
+            updated_at=now,
+            source_type=getattr(src, "source_type", None) or "adaptive_dna",
+            energy_curve=getattr(src, "energy_curve", None) or "steady",
+            mood=getattr(src, "mood", None),
+            activity=getattr(src, "activity", None),
+            duration_minutes=getattr(src, "duration_minutes", None),
+            is_custom_edited=bool(getattr(src, "is_custom_edited", False) or False),
+            prompt_summary=getattr(src, "prompt_summary", None),
+        )
+        db.add(clone)
+        db.commit()
+        return _playlist_to_dict(clone)
+
+
+def delete_generated_playlist(playlist_id: str, user_id: str) -> bool:
+    """
+    Delete an owned playlist. Returns False if not found, raises PermissionError if
+    owned by a different user, and returns True when deleted.
+    """
+    with SessionLocal() as db:
+        row = db.query(GeneratedPlaylist).filter(GeneratedPlaylist.id == str(playlist_id)).first()
+        if not row:
+            return False
+        if str(row.user_id) != str(user_id):
+            raise PermissionError("User does not own this playlist")
+        db.delete(row)
+        db.commit()
+        return True
 
 
 def save_genome_comparison(
