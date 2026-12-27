@@ -28,6 +28,7 @@ Executed via parallel isolated Git worktrees across independent engineering depa
 - **Pair Isolation Re-Audit:** `6/6` real pairs match intended DSP polarity (`1/6` `clean_isolation`, `5/6` `multi_dimension_confounding`); `0/12` synthetic pairs satisfy zero-confounder isolation (`9/12` `multi_dimension_confounding`, `3/12` `polarity_mismatch_or_confounded`); `human_perceptual_validation_status = "pending_real_listener_study"`.
 - **Full Automated Test Suite (`pytest --ignore=test_live_e2e_suite.py -q`):** **211 passed, 0 failed** in `95.88s`.
 - **Live Server E2E Suite (`pytest -v test_live_e2e_suite.py` at `http://127.0.0.1:8000`):** **4 passed, 0 failed** in `1.33s`.
+- **Live Chrome Verification (`1280x800` & `390x844`):** **PASS** (`0` console errors, `0` failed requests out of `76`, `GET 206` verified WAV audio playback on A/B clips + `/real-audio/`, `/catalog/real` rendering `24 VERIFIED PLAYABLE`, all 5 discovery modes live without `SoundHelix` or `/audio/*.mp3`, `#scene-listener-study` `0` participants, `390x844` `overflow: false`).
 - **Frontend Inline JS (`node --check`):** **22/22 scripts passed**.
 - **Listener Validation Status:** `participant_count: 0`, `synthetic_participants_allowed: false`, `status: "awaiting_real_participants"` (zero fabricated participants).
 
@@ -38,4 +39,4 @@ Executed via parallel isolated Git worktrees across independent engineering depa
 1. **Human Study Recruitment:** Requires opt-in human participants for `/validation/` (`0` enrolled locally).
 2. **Jamendo API Access:** Adapter implemented & tested (`status: "credentials_unconfigured"` cleanly); requires `JAMENDO_CLIENT_ID` and Jamendo Pro commercial agreement (`licensing@jamendo.com`) for commercial non-NC catalogs.
 3. **Gemini & Spotify Credentials / Approvals:** `GEMINI_API_KEY` and `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` are `UNSET`; Spotify multi-user distribution requires Spotify Developer KYB Business approval and Feb 2026 playlist/library endpoint migration.
-4. **Local Docker Build / Live Chrome Remote Debugging:** `docker compose config --quiet` passed (`0`); local `docker build` & managed Postgres 16 require active daemon/deployment provisioning, and browser verification requires Chrome's `"Allow remote debugging?"` approval dialog.
+4. **Local Docker Build & Production Postgres 16:** `docker compose config --quiet` passed (`0`); local `docker build` image run & managed Postgres 16 deployment require target environment provisioning.

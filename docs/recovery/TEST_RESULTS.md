@@ -18,6 +18,12 @@
     - `test_m9_real_catalog_playback.py` (`2` QA tests: end-to-end real assessment -> logout/login persistence -> 5-mode real recommendations -> WAV byte streaming -> `/feedback/signal` suppression; frontend HTML/mobile guardrails)
 - **Live Server E2E Suite (`pytest test_live_e2e_suite.py -v` against `http://127.0.0.1:8000`):**
   - Result: **4 passed, 0 failed, 1 warning** in **1.33s**, exit code **`0`**.
+- **Live Chrome DevTools Verification (`http://127.0.0.1:8000/frontend/index.html`, `1280x800` & `390x844`):**
+  - **Console / Network:** `0` uncaught console errors, `0` broken images (`brokenImgs: []`), `0` failed network requests across `76` requests (`200`, `206`, `302->200`, `304`).
+  - **Real-Audio Adaptive Assessment:** Step 02 defaults to `real_music` (`Real Licensed Music — CC0/CC-BY`); A/B cards stream `/real-assessment-audio/*.wav` (`GET 206`, `readyState: 4`, `duration: 10`) with CC-BY/CC0 license & IA attribution; completion updates 16D panel (`#sonic-16d-panel`) with real-music pair evidence.
+  - **Real Music Discovery & Playback:** Clicking Play resolves via `POST /playback/resolve [200]` and streams `/real-audio/real_cat_01.wav [206]`; `Explore Verified Real Catalog` calls `GET /catalog/real?limit=50 [200]` (`24 CATALOG TRACKS`, `24 VERIFIED PLAYABLE`, `0 METADATA ONLY`); all 5 `#rec-intent` discovery modes switch cleanly (`comfort`: 7/16 real, `adjacent_discovery`: 9/16 real, `cultural_exploration`: 10/16 real, `experimental_discovery`: 4/16 real, `mood_discovery`: 10/16 real) with `pageHasSoundhelix: false` and `pageAudioMp3Matches: []`.
+  - **Listener Study (`#scene-listener-study`):** Displays `AWAITING REAL PARTICIPANTS`, `0` real participants, and live `/validation/info [200]` + `/validation/summary [200]` disclosure.
+  - **Mobile (`390x844`):** `document.documentElement.scrollWidth == 390`, `#header-bar` `scrollWidth == 390`, `.rec-card` `scrollWidth == 341`, `#sonic-16d-panel` `scrollWidth == 250`, `.dim-adjust-slider` + `Adjust` `scrollWidth == 118` (all `overflow: false`).
 
 ---
 

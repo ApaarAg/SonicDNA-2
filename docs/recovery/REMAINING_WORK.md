@@ -7,8 +7,8 @@
 - **Live Gemini API:** Set `GEMINI_API_KEY` (and optional `GEMINI_MODEL`) in deployment secrets and validate live responses across all 5 adapter capabilities.
 - **Spotify Business Tier / KYB & Export Migration:** Complete Spotify KYB business verification for multi-user launch, supply OAuth credentials (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`), and migrate playlist write endpoints to Feb 2026 APIs (`/v1/me/library`, `/v1/me/playlists`, `/v1/playlists/{id}/items`).
 - **Production Postgres 16 + Backups + Docker Image Build:** Run `docker build`, provision managed Postgres 16 (`DATABASE_URL`, `SONICDNA_REQUIRE_POSTGRES=1`), rotate legacy M0 credentials (`SD2-001`), configure SMTP and automated backups.
-- **Browser Visual Confirmation:** If Chrome displays the `"Allow remote debugging?"` prompt, click **"Allow"** so automated Chromium DevTools can verify visual layouts at desktop (`1280px`) and mobile (`390px`).
 
 ## 2. Optional Future Research & Code Hygiene
 - **Promote `m8_v3_candidate` Scoring Calibration:** Evaluated in `run_m8_benchmark.py` (ECE `0.5513 -> 0.1396`, P@10 `0.3900 -> 0.4330`); promote once opt-in human study data validates calibration improvements.
+- **Mobile `#scene-3` Vertical Flex Wrapping at `390px`:** No page overflow (`scrollWidth: 390 <= 390`), though stacking `#scene-3` vertically on `<640px` would give `#sonic-16d-panel` full column width instead of a 250px right column.
 - **Deprecation Warning Cleanup:** Migrate remaining `datetime.utcnow()` calls (`backend/main.py`, `backend/genome_verification.py`, `backend/spotify_oauth_service.py`, `backend/email_scheduler.py`, `backend/Email_service.py`) to `datetime.now(datetime.UTC)` and adopt Alembic migrations.
