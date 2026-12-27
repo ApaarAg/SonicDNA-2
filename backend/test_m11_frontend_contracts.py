@@ -327,6 +327,7 @@ def test_js_bugs_xss_responsive_account_and_audio_contracts():
     assert 'id="btn-account-delete"' in html
     assert 'id="account-delete-password"' in html
     assert "sonicState.has_password" in html
+    assert "requiresPwd ? { confirm_password: password } : {}" in html
 
     # Anchor navigation preserves persistent mini-player playback
     anchor_match = re.search(

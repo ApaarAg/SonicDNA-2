@@ -83,8 +83,16 @@ def test_trigger_recalibration_reminders_structure():
     assert "skipped" in result
 
 
-def test_genome_verification_endpoint():
-    res = client.get("/api/debug/verify-genome")
+def test_genome_verification_endpoint(monkeypatch):
+    monkeypatch.delenv("SONICDNA_ADMIN_TOKEN", raising=False)
+    assert client.get("/api/debug/verify-genome").status_code in (401, 503)
+
+    monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "test-verify-genome-admin")
+    assert client.get("/api/debug/verify-genome").status_code == 401
+    res = client.get(
+        "/api/debug/verify-genome",
+        headers={"X-Admin-Token": "test-verify-genome-admin"},
+    )
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "passed"

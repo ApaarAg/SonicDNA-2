@@ -2749,8 +2749,13 @@ class PlaylistGenerator:
         if avail_state in cls._M10_DISALLOWED_STATES:
             return False
 
-        # Reject spotify / scdn.co across all metadata & identifier fields
-        if any(track.get(k) for k in ("spotify_uri", "spotify_id", "spotify_url")):
+        # Reject spotify / scdn.co across all metadata & identifier fields.
+        # RecommendationService populates legacy compat field `spotify_uri` as
+        # "sonicdna:track:<id>" for real non-Spotify catalog tracks; reject anything else.
+        if any(track.get(k) for k in ("spotify_id", "spotify_url")):
+            return False
+        sp_uri = str(track.get("spotify_uri") or "").strip().lower()
+        if sp_uri and not sp_uri.startswith("sonicdna:"):
             return False
         for meta_key in (
             "source_id",

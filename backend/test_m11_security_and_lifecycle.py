@@ -177,27 +177,33 @@ def test_p0_delete_account_and_export_lifecycle():
         )
         assert upd_other.status_code == 200
 
-        # Seed secondary table rows lacking ON DELETE CASCADE (when present)
+        # Seed child/secondary rows referencing genome_snapshots.id & users.id
+        # (including tables without ON DELETE CASCADE) to verify FK-safe deletion order
+        snap_id = app_database.latest_snapshot_id_for_user(uid)
         with app_database.SessionLocal() as db:
             db.add(app_database.PasswordResetToken(
                 token=f"rst_{uuid.uuid4().hex}",
                 user_id=uid,
                 expires_at=datetime.utcnow() + timedelta(hours=1),
             ))
+            from models.recommendation_models import RecommendationCache
+            db.add(RecommendationCache(
+                user_id=uid,
+                genome_snapshot_id=snap_id,
+                context_key="default",
+                recommendations_json="[]",
+                expires_at=datetime.utcnow() + timedelta(hours=1),
+            ))
+            import social_constellation
+            db.add(social_constellation.UserSimilarity(
+                user_a_id=min(uid, other_uid),
+                user_b_id=max(uid, other_uid),
+                genome_score=0.7,
+                archetype_score=0.7,
+                shadow_score=0.5,
+                similarity_score=0.7,
+            ))
             db.commit()
-            try:
-                import social_constellation
-                db.add(social_constellation.UserSimilarity(
-                    user_a_id=min(uid, other_uid),
-                    user_b_id=max(uid, other_uid),
-                    genome_score=0.7,
-                    archetype_score=0.7,
-                    shadow_score=0.5,
-                    similarity_score=0.7,
-                ))
-                db.commit()
-            except Exception:
-                db.rollback()
 
         # Export requires auth
         assert client.get("/auth/export").status_code == 401
@@ -246,6 +252,14 @@ def test_p0_delete_account_and_export_lifecycle():
         assert ok_del.status_code == 200, ok_del.text
         assert ok_del.json() == {"deleted": True, "user_id": uid}
         assert app_database.get_user_by_id(uid) is None
+        with app_database.SessionLocal() as db:
+            from models.recommendation_models import RecommendationCache
+            import social_constellation
+            assert db.query(RecommendationCache).filter(RecommendationCache.user_id == uid).count() == 0
+            assert db.query(social_constellation.UserSimilarity).filter(
+                (social_constellation.UserSimilarity.user_a_id == uid)
+                | (social_constellation.UserSimilarity.user_b_id == uid)
+            ).count() == 0
         assert client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
         assert app_database.delete_user_account(uid) is False
 
@@ -619,7 +633,14 @@ def test_p2_social_neighbors_recompute_cooldown(monkeypatch: pytest.MonkeyPatch)
         assert second.status_code == 429
         assert "retry-after" in {k.lower() for k in second.headers.keys()}
 
-        # Admin bypasses cooldown (with valid session owner check handled by router or admin)
+        # Admin token bypasses cooldown even when recompute=true
+        admin_recompute = client.get(
+            f"/social/neighbors/{uid}",
+            params={"recompute": "true"},
+            headers={"Authorization": f"Bearer {tok}", "X-Admin-Token": "social-admin-secret"},
+        )
+        assert admin_recompute.status_code == 200
+
         no_recompute = client.get(f"/social/neighbors/{uid}", headers=headers)
         assert no_recompute.status_code == 200
 
@@ -705,3 +726,42 @@ def test_rate_limiter_auth_and_nl_endpoints(monkeypatch: pytest.MonkeyPatch):
         assert int(blocked_nl.headers.get("retry-after", "0")) >= 1
 
     main._rate_limiter.reset()
+
+
+def test_nl_track_with_sonicdna_compat_uri_can_be_added_to_playlist():
+    """Tracks from NL discovery carry `spotify_uri='sonicdna:track:...'` compat metadata;
+    they must be accepted on POST /playlists/{id}/tracks while real Spotify URIs remain blocked.
+    """
+    with TestClient(main.app) as client:
+        tok, _uid = _create_anon_user(client, "PlaylistAddUser")
+        nl = client.post(
+            "/recommendations/nl",
+            json={"session_token": tok, "query": "warm electronic ambient focus", "limit": 2},
+        )
+        assert nl.status_code == 200, nl.text
+        tracks = nl.json().get("tracks") or []
+        assert tracks, "Expected verified real catalog tracks from /recommendations/nl"
+        rec_track = tracks[0]
+        assert str(rec_track.get("spotify_uri") or "").startswith("sonicdna:track:")
+
+        created = client.post(
+            "/playlists",
+            json={"session_token": tok, "playlist_name": "NL Mix", "tracks": []},
+        )
+        assert created.status_code == 200, created.text
+        pid = created.json()["playlist"]["id"]
+
+        added = client.post(
+            f"/playlists/{pid}/tracks",
+            json={"session_token": tok, "track": rec_track},
+        )
+        assert added.status_code == 200, added.text
+        assert len(added.json()["playlist"]["tracks"]) == 1
+
+        spoofed = dict(rec_track)
+        spoofed["spotify_uri"] = "spotify:track:1234567890"
+        blocked = client.post(
+            f"/playlists/{pid}/tracks",
+            json={"session_token": tok, "track": spoofed},
+        )
+        assert blocked.status_code == 400

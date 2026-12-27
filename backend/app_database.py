@@ -1072,38 +1072,9 @@ def delete_user_account(user_id: str) -> bool:
         db_inspector = inspect(db.get_bind())
         params = {"uid": target_id}
 
-        # Core tables (explicit delete handles SQLite/Postgres uniformly even without ON DELETE CASCADE)
-        core_single_col_models = (
-            (AssessmentEvent, AssessmentEvent.user_id),
-            (AssessmentSession, AssessmentSession.user_id),
-            (PreferenceFeedbackEvent, PreferenceFeedbackEvent.user_id),
-            (ProfileVersion, ProfileVersion.user_id),
-            (GenomeSnapshot, GenomeSnapshot.user_id),
-            (SpotifyTrack, SpotifyTrack.user_id),
-            (SpotifyConnection, SpotifyConnection.user_id),
-            (GeneratedPlaylist, GeneratedPlaylist.user_id),
-            (UserLocation, UserLocation.user_id),
-            (EmailQueue, EmailQueue.user_id),
-            (TasteDriftSnapshot, TasteDriftSnapshot.user_id),
-            (PasswordResetToken, PasswordResetToken.user_id),
-        )
-        for model_cls, col in core_single_col_models:
-            if db_inspector.has_table(model_cls.__tablename__):
-                db.query(model_cls).filter(col == target_id).delete(synchronize_session=False)
-
-        if db_inspector.has_table(GenomeComparison.__tablename__):
-            db.query(GenomeComparison).filter(
-                or_(GenomeComparison.user_a_id == target_id, GenomeComparison.user_b_id == target_id)
-            ).delete(synchronize_session=False)
-
-        if db_inspector.has_table(ShareLink.__tablename__):
-            db.query(ShareLink).filter(ShareLink.inviter_user_id == target_id).delete(synchronize_session=False)
-            db.query(ShareLink).filter(ShareLink.invitee_user_id == target_id).update(
-                {"invitee_user_id": None, "invitee_snapshot_id": None},
-                synchronize_session=False,
-            )
-
-        # Optional / secondary tables (including those without ON DELETE CASCADE)
+        # Delete secondary/child tables that may reference genome_snapshots.id or
+        # user_playlists.id (without ON DELETE CASCADE in PostgreSQL) BEFORE deleting
+        # GenomeSnapshot or User rows.
         if db_inspector.has_table("playlist_items") and db_inspector.has_table("user_playlists"):
             db.execute(
                 text(
@@ -1156,6 +1127,37 @@ def delete_user_account(user_id: str) -> bool:
                 text("UPDATE leaderboard_recalc_logs SET triggered_by = NULL WHERE triggered_by = :uid"),
                 params,
             )
+
+        if db_inspector.has_table(GenomeComparison.__tablename__):
+            db.query(GenomeComparison).filter(
+                or_(GenomeComparison.user_a_id == target_id, GenomeComparison.user_b_id == target_id)
+            ).delete(synchronize_session=False)
+
+        if db_inspector.has_table(ShareLink.__tablename__):
+            db.query(ShareLink).filter(ShareLink.inviter_user_id == target_id).delete(synchronize_session=False)
+            db.query(ShareLink).filter(ShareLink.invitee_user_id == target_id).update(
+                {"invitee_user_id": None, "invitee_snapshot_id": None},
+                synchronize_session=False,
+            )
+
+        # Core tables ordered child-before-parent (GenomeSnapshot last before User)
+        core_single_col_models = (
+            (AssessmentEvent, AssessmentEvent.user_id),
+            (AssessmentSession, AssessmentSession.user_id),
+            (PreferenceFeedbackEvent, PreferenceFeedbackEvent.user_id),
+            (ProfileVersion, ProfileVersion.user_id),
+            (SpotifyTrack, SpotifyTrack.user_id),
+            (SpotifyConnection, SpotifyConnection.user_id),
+            (GeneratedPlaylist, GeneratedPlaylist.user_id),
+            (UserLocation, UserLocation.user_id),
+            (EmailQueue, EmailQueue.user_id),
+            (TasteDriftSnapshot, TasteDriftSnapshot.user_id),
+            (PasswordResetToken, PasswordResetToken.user_id),
+            (GenomeSnapshot, GenomeSnapshot.user_id),
+        )
+        for model_cls, col in core_single_col_models:
+            if db_inspector.has_table(model_cls.__tablename__):
+                db.query(model_cls).filter(col == target_id).delete(synchronize_session=False)
 
         db.delete(user)
         db.commit()

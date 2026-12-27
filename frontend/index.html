@@ -12710,7 +12710,7 @@ in the songs."></h2>
     if (confirmBtn) confirmBtn.disabled = true;
     setAccountModalStatus('Deleting account and all associated data…', 'info');
     try {
-      const bodyPayload = requiresPwd ? { password } : {};
+      const bodyPayload = requiresPwd ? { confirm_password: password } : {};
       const resp = await fetch(`${API}/auth/me?session_token=${encodeURIComponent(token)}`, {
         method: 'DELETE',
         headers: {
