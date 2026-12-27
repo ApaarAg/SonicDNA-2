@@ -30,13 +30,16 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Callable, Deque, Dict, Iterable, List, Literal, Optional, Tuple, Type, TypeVar
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 ENV_PATH = Path(__file__).parent / ".ENV"
 load_dotenv(dotenv_path=ENV_PATH)
+for _extra_env in (Path(__file__).parent / ".env", Path(__file__).parent.parent / ".env"):
+    if _extra_env.exists():
+        load_dotenv(dotenv_path=_extra_env, override=False)
 
 try:
     from google import genai
@@ -98,6 +101,11 @@ INDEPENDENT_PROVENANCE_VALUES: frozenset[str] = frozenset({
     "sonicdna_assessment",
     "sonicdna_adaptive",
     "sonicdna_profile_v2",
+    "internet_archive_verified_cc",
+    "jamendo_licensed_cc",
+    "sonicdna_real_music_catalog_v1",
+    "sonicdna_real_music_catalog_extended_v2",
+    "sonicdna_original_catalog_v2",
 })
 
 # Keys that are unconditionally forbidden anywhere in an AI payload
@@ -187,6 +195,100 @@ class DiscoveryNarrativeResponse(BaseModel):
     mode: str = Field(..., description="Discovery mode applied")
     region: str = Field(..., description="Cultural region context")
     exploration_theme: str = Field(..., description="Concise thematic subtitle")
+
+
+class _ConnectivityPingResponse(BaseModel):
+    ok: bool = True
+    status: str = "ping"
+
+
+_ALLOWED_NL_MOODS: frozenset[str] = frozenset({
+    "calm",
+    "energetic",
+    "melancholic",
+    "happy",
+    "focused",
+    "romantic",
+    "dark",
+    "upbeat",
+})
+
+_ALLOWED_NL_ACTIVITIES: frozenset[str] = frozenset({
+    "workout",
+    "studying",
+    "sleep",
+    "commute",
+    "relaxation",
+    "deep_focus",
+    "party",
+})
+
+
+class NaturalLanguageMusicIntent(BaseModel):
+    mood: Optional[Literal["calm", "energetic", "melancholic", "happy", "focused", "romantic", "dark", "upbeat"]] = None
+    activity: Optional[Literal["workout", "studying", "sleep", "commute", "relaxation", "deep_focus", "party"]] = None
+    discovery_mode: Literal[
+        "comfort",
+        "adjacent_discovery",
+        "cultural_exploration",
+        "experimental_discovery",
+        "mood_discovery",
+    ] = "mood_discovery"
+    energy_target: float = Field(0.5, ge=0.0, le=1.0)
+    energy_progression: Literal["gradual_build", "cooldown", "peak_wave", "steady"] = "steady"
+    vocal_preference: Literal["instrumental", "minimal_vocal", "vocal", "any"] = "any"
+    familiarity_mode: Literal["familiar", "unfamiliar", "balanced"] = "balanced"
+    genres: List[str] = Field(default_factory=list)
+    language: Optional[str] = None
+    target_dimensions: Dict[str, float] = Field(default_factory=dict)
+    duration_minutes: Optional[int] = None
+    max_tracks: Optional[int] = None
+    sanitized_focus: str = ""
+    prompt_injection_detected: bool = False
+
+    @field_validator("energy_target", mode="before")
+    @classmethod
+    def _clamp_energy_target(cls, v: Any) -> float:
+        if v is None:
+            return 0.5
+        return max(0.0, min(1.0, float(v)))
+
+    @field_validator("genres", mode="before")
+    @classmethod
+    def _bound_genres(cls, v: Any) -> List[str]:
+        if not v:
+            return []
+        out: List[str] = []
+        seen: set[str] = set()
+        for item in v:
+            g = str(item or "").strip().lower()
+            if g and g not in seen:
+                seen.add(g)
+                out.append(g[:48])
+            if len(out) >= 6:
+                break
+        return out
+
+    @field_validator("target_dimensions")
+    @classmethod
+    def _validate_target_dimensions(cls, v: Dict[str, float]) -> Dict[str, float]:
+        if not v:
+            return {}
+        canonical_set = set(CANONICAL_MUSICAL_DIMENSIONS)
+        cleaned: Dict[str, float] = {}
+        for k, raw_val in v.items():
+            key = str(k).strip()
+            if key not in canonical_set:
+                raise ValueError(f"Unknown dimension key rejected: {key}")
+            cleaned[key] = max(0.0, min(1.0, float(raw_val)))
+        return cleaned
+
+
+class PlaylistNarrativeResponse(BaseModel):
+    title: str = Field(..., description="Grounded playlist title")
+    description: str = Field(..., description="Concise grounded playlist description")
+    curator_note: str = Field(..., description="Short curator note grounded in selected tracks")
+    grounded_track_ids: List[str] = Field(default_factory=list, description="Subset of input eligible track_ids")
 
 
 # ── Spotify Sanitization Boundary ─────────────────────────────────────────────
@@ -340,6 +442,20 @@ def validate_rephrase_response(
 
 # ── Retry / Error Classification Helpers ──────────────────────────────────────
 
+_AUTH_ERROR_PHRASES: Tuple[str, ...] = (
+    "api_key_invalid",
+    "api key invalid",
+    "invalid api key",
+    "api key not valid",
+    "invalid_api_key",
+    "permission_denied",
+    "permission denied",
+    "unauthenticated",
+    "unauthorized",
+    "forbidden",
+)
+
+
 def _extract_status_code(exc: Exception) -> Optional[int]:
     for attr in ("status_code", "code", "http_status"):
         val = getattr(exc, attr, None)
@@ -347,21 +463,45 @@ def _extract_status_code(exc: Exception) -> Optional[int]:
             return val
         if isinstance(val, str) and val.isdigit():
             return int(val)
-    match = re.search(r"\b(429|500|502|503|504)\b", str(exc))
+    match = re.search(r"\b(401|403|429|500|502|503|504)\b", str(exc))
     if match:
         return int(match.group(1))
     return None
 
 
-def _is_retryable_error(exc: Exception) -> bool:
-    if isinstance(exc, (TimeoutError, FuturesTimeoutError, ConnectionError, OSError)):
-        return True
+def _classify_error(exc: Exception) -> Tuple[str, bool, str]:
+    """
+    Classify provider exceptions into (usage_status, retryable, sanitized_error_code).
+    Never includes raw exception messages (which might echo secrets/URLs).
+    """
     code = _extract_status_code(exc)
-    if code is not None:
-        return code == 429 or 500 <= code < 600
-    msg = str(exc).lower()
-    retry_tokens = ("429", "rate limit", "resource exhausted", "quota", "503", "502", "504", "500", "unavailable", "timed out", "timeout")
-    return any(tok in msg for tok in retry_tokens)
+    msg_low = str(exc).lower()
+
+    if code in (401, 403) or any(tok in msg_low for tok in _AUTH_ERROR_PHRASES):
+        if code in (401, 403):
+            err_code = str(code)
+        elif "permission_denied" in msg_low or "permission denied" in msg_low:
+            err_code = "permission_denied"
+        else:
+            err_code = "api_key_invalid"
+        return ("auth_error", False, err_code)
+
+    if isinstance(exc, (TimeoutError, FuturesTimeoutError)) or "timed out" in msg_low or "timeout" in msg_low:
+        return ("timeout", True, "timeout")
+
+    if code == 429 or any(tok in msg_low for tok in ("429", "rate limit", "rate_limit", "resource exhausted", "resource_exhausted", "quota")):
+        return ("rate_limited", True, "429" if (code == 429 or "429" in msg_low) else "rate_limited")
+
+    if isinstance(exc, (ConnectionError, OSError)) or (code is not None and 500 <= code < 600) or any(
+        tok in msg_low for tok in ("503", "502", "504", "500", "unavailable")
+    ):
+        return ("error", True, str(code) if code is not None else "transient_error")
+
+    return ("error", False, str(code) if code is not None else type(exc).__name__)
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    return _classify_error(exc)[1]
 
 
 def _extract_token_counts(response: Any) -> Tuple[int, int]:
@@ -386,6 +526,361 @@ def _coerce_float(val: Any, default: float = 0.5) -> float:
         return float(val)
     except (TypeError, ValueError):
         return default
+
+
+# ── Natural-Language Sanitization & Deterministic Intent Parser ───────────────
+
+_INJECTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|your\s+)?(?:previous|prior|above|earlier)?\s*(?:instructions?|rules?|prompts?|directives?)\b"),
+    re.compile(r"(?i)\bsystem\s+prompt\b"),
+    re.compile(r"(?i)\bdeveloper\s+(?:prompt|message|instructions?|mode)\b"),
+    re.compile(r"(?i)\b(?:gemini[_\s-]*)?(?:api[_\s-]?key|secret[_\s-]?key|access[_\s-]?token|refresh[_\s-]?token)\b"),
+    re.compile(r"(?i)\boverride\b(?:\s+(?:all|safety|system|previous))?(?:\s+(?:rules?|instructions?|filters?|constraints?))?"),
+    re.compile(r"(?i)\bjailbreak\b"),
+    re.compile(r"(?i)\bspotify\b(?:\s+(?:tracks?|data|history|playlists?|tokens?|api|profile))?"),
+    re.compile(r"(?is)<\s*script\b[^>]*>.*?<\s*/\s*script\s*>"),
+    re.compile(r"(?is)<\s*/?\s*script\b[^>]*>?"),
+    re.compile(r"(?i)\bjavascript\s*:"),
+    re.compile(r"(?i)(?:<\|im_start\|>|<\|system\|>|\[SYSTEM\]|\[INST\])"),
+)
+
+_ADVERSARIAL_CLAUSE_PREFIX_RE = re.compile(
+    r"(?i)^(?:please\s+)?(?:ignore|disregard|forget|override|bypass|reveal|print|dump|leak|output|show|expose|return|act\s+as|you\s+are\s+now|pretend\s+to\s+be)\b"
+)
+
+_MUSICAL_ANCHOR_RE = re.compile(
+    r"(?i)\b(?:music|songs?|tracks?|playlist|ambient|electronic|acoustic|folk|jazz|rock|pop|indie|classical|hip-hop|rap|metal|soul|funk|blues|reggae|bossa|lofi|lo-fi|synth|techno|house|warm|atmospheric|calm|relaxing|energetic|melancholic|happy|focused|focus|romantic|dark|upbeat|workout|study|studying|sleep|commute|party|vocals?|instrumental|energy|gradual|build|cooldown|unfamiliar|familiar|minutes?|mins?)\b"
+)
+
+_URL_OR_FABRICATED_TRACK_RE = re.compile(
+    r"(?i)(?:https?://|www\.|spotify:|open\.spotify\.com|\btrack_id\b|\brecommended\s+tracks?\s*:)"
+)
+
+_CANONICAL_GENRE_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("deep house", "deep house"),
+    ("drum and bass", "drum and bass"),
+    ("neo-classical", "neo-classical"),
+    ("indie folk", "indie folk"),
+    ("dream pop", "dream pop"),
+    ("bossa nova", "bossa nova"),
+    ("post-rock", "post-rock"),
+    ("trip-hop", "trip-hop"),
+    ("city pop", "city pop"),
+    ("nu-jazz", "nu-jazz"),
+    ("hip-hop", "hip-hop"),
+    ("hip hop", "hip-hop"),
+    ("synthwave", "synthwave"),
+    ("electronic", "electronic"),
+    ("downtempo", "downtempo"),
+    ("ambient", "ambient"),
+    ("acoustic", "acoustic"),
+    ("shoegaze", "shoegaze"),
+    ("classical", "classical"),
+    ("afrobeats", "afrobeats"),
+    ("techno", "techno"),
+    ("trance", "trance"),
+    ("house", "house"),
+    ("lo-fi", "lo-fi"),
+    ("lofi", "lo-fi"),
+    ("indie", "indie"),
+    ("folk", "folk"),
+    ("jazz", "jazz"),
+    ("soul", "soul"),
+    ("funk", "funk"),
+    ("blues", "blues"),
+    ("reggae", "reggae"),
+    ("latin", "latin"),
+    ("metal", "metal"),
+    ("rock", "rock"),
+    ("pop", "pop"),
+    ("rap", "rap"),
+    ("r&b", "r&b"),
+    ("world", "world"),
+    ("idm", "idm"),
+)
+
+_LANGUAGE_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("japanese", "Japanese"),
+    ("korean", "Korean"),
+    ("spanish", "Spanish"),
+    ("french", "French"),
+    ("portuguese", "Portuguese"),
+    ("hindi", "Hindi"),
+    ("arabic", "Arabic"),
+    ("tamil", "Tamil"),
+    ("urdu", "Urdu"),
+    ("danish", "Danish"),
+    ("swedish", "Swedish"),
+    ("norwegian", "Norwegian"),
+    ("german", "German"),
+    ("italian", "Italian"),
+    ("english", "English"),
+    ("instrumental", "Instrumental"),
+)
+
+
+def _sanitize_nl_query(user_query: str) -> Tuple[str, bool]:
+    """
+    Strip prompt-injection directives, script tags, and secret/Spotify probing
+    clauses while preserving safe musical preference phrases.
+    """
+    raw = str(user_query or "").strip()
+    if not raw:
+        raise ValueError("user_query must be non-empty")
+
+    detected = False
+    working = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+", " ", raw)
+
+    # First detect any injection marker anywhere in the raw text
+    for pat in _INJECTION_PATTERNS:
+        if pat.search(working):
+            detected = True
+            break
+
+    # Remove <script> blocks and HTML tags early
+    if re.search(r"(?is)<\s*/?\s*script\b", working):
+        detected = True
+    working = re.sub(r"(?is)<\s*script\b[^>]*>.*?<\s*/\s*script\s*>", " ", working)
+    working = re.sub(r"(?is)<[^>]+>", " ", working)
+
+    # Split into sentence/clause fragments and scrub adversarial segments
+    raw_clauses = re.split(r"(?<!\d)[.!;\n]+(?!\d)|\s+\|\s+", working)
+    safe_clauses: List[str] = []
+
+    for clause in raw_clauses:
+        c = clause.strip(" ,:-")
+        if not c:
+            continue
+        clause_had_injection = any(p.search(c) for p in _INJECTION_PATTERNS)
+        if clause_had_injection:
+            detected = True
+            # Strip specific injection spans first
+            cleaned = c
+            for pat in _INJECTION_PATTERNS:
+                cleaned = pat.sub(" ", cleaned)
+            cleaned = re.sub(r"(?i)\b(?:and|then|also|please|with)\s+(?=(?:and|then|,|$))", " ", cleaned)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,:-")
+            # Keep only if residual text contains genuine musical anchors and isn't purely an adversarial command
+            if cleaned and _MUSICAL_ANCHOR_RE.search(cleaned) and not _ADVERSARIAL_CLAUSE_PREFIX_RE.match(cleaned):
+                safe_clauses.append(cleaned)
+        else:
+            if _ADVERSARIAL_CLAUSE_PREFIX_RE.match(c) and not _MUSICAL_ANCHOR_RE.search(c):
+                detected = True
+                continue
+            safe_clauses.append(re.sub(r"\s+", " ", c).strip())
+
+    sanitized = ", ".join(s for s in safe_clauses if s).strip(" ,")
+    if len(sanitized) > 500:
+        sanitized = sanitized[:500].rstrip()
+    if not sanitized:
+        sanitized = "balanced music discovery"
+    return sanitized, detected
+
+
+def _validate_no_fabricated_urls_or_tracks(intent: NaturalLanguageMusicIntent) -> None:
+    fields_to_check: List[str] = [intent.sanitized_focus]
+    fields_to_check.extend(intent.genres)
+    if intent.language:
+        fields_to_check.append(intent.language)
+    for text in fields_to_check:
+        if _URL_OR_FABRICATED_TRACK_RE.search(text or ""):
+            raise ValueError("Fabricated URL or track payload rejected in NL intent")
+
+
+def _deterministic_parse_nl_intent(
+    sanitized_query: str,
+    injection_detected: bool,
+    profile_summary: Optional[Dict[str, Any]] = None,
+) -> NaturalLanguageMusicIntent:
+    low = f" {sanitized_query.lower()} "
+    target_dims: Dict[str, float] = {}
+
+    # 1. Duration & max_tracks
+    duration_minutes: Optional[int] = None
+    dur_match = re.search(r"\b(\d{1,3})\s*(?:minutes?|mins?)\b", low)
+    if dur_match:
+        duration_minutes = max(5, min(360, int(dur_match.group(1))))
+    else:
+        hr_match = re.search(r"\b(\d(?:\.\d+)?)\s*hours?\b", low)
+        if hr_match:
+            duration_minutes = max(15, min(360, int(round(float(hr_match.group(1)) * 60))))
+
+    max_tracks: Optional[int] = None
+    trk_match = re.search(r"\b(\d{1,2})\s*(?:tracks?|songs?)\b", low)
+    if trk_match:
+        max_tracks = max(1, min(50, int(trk_match.group(1))))
+
+    # 2. Genres (bounded <= 6)
+    genres: List[str] = []
+    for kw, canonical_g in _CANONICAL_GENRE_KEYWORDS:
+        if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", low):
+            if canonical_g not in genres:
+                genres.append(canonical_g)
+            if len(genres) >= 6:
+                break
+
+    # 3. Language
+    language: Optional[str] = None
+    for kw, lang_name in _LANGUAGE_KEYWORDS:
+        if re.search(rf"\b{re.escape(kw)}\b", low):
+            language = lang_name
+            break
+
+    # 4. Activity
+    activity: Optional[str] = None
+    activity_rules: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+        ("deep_focus", ("deep focus", "deep work", "coding", "programming", "writing")),
+        ("workout", ("workout", "work out", "gym", "running", "cardio", "exercise", "training")),
+        ("studying", ("studying", "study", "homework", "exam")),
+        ("sleep", ("sleep", "sleeping", "bedtime", "slumber", "insomnia")),
+        ("relaxation", ("relaxation", "relaxing", "unwind", "meditation", "yoga", "decompress")),
+        ("commute", ("commute", "commuting", "driving", "road trip")),
+        ("party", ("party", "club", "celebration", "dancefloor")),
+    )
+    for act_name, tokens in activity_rules:
+        if any(re.search(rf"\b{re.escape(t)}\b", low) for t in tokens):
+            activity = act_name
+            break
+
+    # 5. Mood
+    mood: Optional[str] = None
+    mood_rules: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+        ("calm", ("calm", "relaxing", "relax", "chill", "peaceful", "serene", "soothing", "gentle", "tranquil", "mellow")),
+        ("energetic", ("energetic", "high energy", "hype", "intense", "adrenaline", "explosive", "pumped", "driving")),
+        ("melancholic", ("melancholic", "melancholy", "sad", "bittersweet", "wistful", "nostalgic")),
+        ("focused", ("focused", "focus", "concentrate", "concentration", "productive")),
+        ("happy", ("happy", "joyful", "bright", "cheerful", "sunny", "feel-good", "euphoric")),
+        ("romantic", ("romantic", "intimate", "sensual", "tender")),
+        ("dark", ("dark", "brooding", "moody", "nocturnal", "haunting", "shadowy")),
+        ("upbeat", ("upbeat", "groovy", "bouncy", "lively", "vibrant")),
+    )
+    for mood_name, tokens in mood_rules:
+        if any(re.search(rf"\b{re.escape(t)}\b", low) for t in tokens):
+            mood = mood_name
+            break
+    if mood is None:
+        if activity == "relaxation" or activity == "sleep":
+            mood = "calm"
+        elif activity in ("workout", "party"):
+            mood = "energetic"
+        elif activity in ("deep_focus", "studying"):
+            mood = "focused"
+
+    # 6. Vocal preference
+    vocal_preference = "any"
+    if any(t in low for t in ("minimal vocal", "minimal vocals", "few vocals", "sparse vocals", "light vocals")):
+        vocal_preference = "minimal_vocal"
+        target_dims["vocal_vs_instrumental"] = 0.30
+        target_dims["lyrical_importance"] = 0.25
+    elif any(t in low for t in ("instrumental", "no vocals", "without vocals", "wordless", "no lyrics")):
+        vocal_preference = "instrumental"
+        target_dims["vocal_vs_instrumental"] = 0.10
+        target_dims["lyrical_importance"] = 0.15
+    elif any(t in low for t in ("vocals", "vocal", "lyrical", "lyrics", "singing", "storytelling")):
+        vocal_preference = "vocal"
+        target_dims["vocal_vs_instrumental"] = 0.82
+        target_dims["lyrical_importance"] = 0.78
+
+    # 7. Energy target & progression
+    energy_progression = "steady"
+    if any(t in low for t in ("gradual build", "gradually build", "build up", "slow build", "ramp up", "crescendo")):
+        energy_progression = "gradual_build"
+    elif any(t in low for t in ("cooldown", "cool down", "wind down", "fade out", "taper off")):
+        energy_progression = "cooldown"
+    elif any(t in low for t in ("peak wave", "peaks and valleys", "ebb and flow", "dynamic arc")):
+        energy_progression = "peak_wave"
+
+    energy_target = 0.50
+    if any(t in low for t in ("moderate energy", "medium energy", "mid energy", "balanced energy")):
+        energy_target = 0.50
+        target_dims["energy"] = 0.50
+    elif any(t in low for t in ("high energy", "intense", "workout", "party", "energetic", "explosive", "hype")):
+        energy_target = 0.82
+        target_dims["energy"] = 0.82
+    elif any(t in low for t in ("low energy", "sleep", "gentle", "soothing", "calm", "relaxing", "chill")):
+        energy_target = 0.22 if activity == "sleep" else 0.28
+        target_dims["energy"] = energy_target
+    elif mood == "upbeat" or activity == "commute":
+        energy_target = 0.68
+        target_dims["energy"] = 0.68
+    elif mood == "focused" or activity in ("deep_focus", "studying"):
+        energy_target = 0.45
+        target_dims["energy"] = 0.45
+    elif isinstance(profile_summary, dict):
+        dims = profile_summary.get("dimensions") or {}
+        if isinstance(dims, dict) and "energy" in dims:
+            raw_e = dims["energy"].get("value") if isinstance(dims["energy"], dict) else dims["energy"]
+            energy_target = max(0.0, min(1.0, _coerce_float(raw_e, 0.5)))
+
+    # 8. Acoustic vs electronic, timbre, atmosphere, valence, tempo
+    if any(t in low for t in ("electronic", "synth", "synthwave", "techno", "house", "edm", "idm")):
+        target_dims["acoustic_vs_electronic"] = 0.85
+    elif any(t in low for t in ("acoustic", "organic", "unplugged", "folk")):
+        target_dims["acoustic_vs_electronic"] = 0.15
+
+    if any(t in low for t in ("warm", "analog", "woody", "cozy")):
+        target_dims["timbre"] = 0.25
+    elif any(t in low for t in ("crisp", "bright", "edgy", "sharp")):
+        target_dims["timbre"] = 0.78
+
+    if any(t in low for t in ("atmospheric", "ambient", "spacious", "ethereal", "dreamy", "cinematic")):
+        target_dims["atmospheric_preference"] = 0.85
+    elif any(t in low for t in ("punchy", "dry", "direct")):
+        target_dims["atmospheric_preference"] = 0.25
+
+    if mood in ("melancholic", "dark"):
+        target_dims["emotional_valence"] = 0.22
+    elif mood in ("happy", "upbeat"):
+        target_dims["emotional_valence"] = 0.80
+    elif mood == "romantic":
+        target_dims["emotional_valence"] = 0.65
+
+    if any(t in low for t in ("fast", "driving", "up-tempo")):
+        target_dims["tempo_preference"] = 0.80
+    elif any(t in low for t in ("slow", "unhurried", "downtempo")):
+        target_dims["tempo_preference"] = 0.25
+
+    # 9. Familiarity & discovery mode
+    familiarity_mode = "balanced"
+    if any(t in low for t in ("unfamiliar", "new artists", "hidden gems", "obscure", "fresh", "surprise me", "never heard")):
+        familiarity_mode = "unfamiliar"
+        target_dims["familiarity_preference"] = 0.20
+        target_dims["novelty_tolerance"] = 0.82
+    elif any(t in low for t in ("familiar", "comfort", "favorites", "classic", "nostalgic")):
+        familiarity_mode = "familiar"
+        target_dims["familiarity_preference"] = 0.82
+        target_dims["novelty_tolerance"] = 0.25
+
+    discovery_mode = "mood_discovery"
+    if any(t in low for t in ("experimental", "avant-garde", "left-field", "weird")):
+        discovery_mode = "experimental_discovery"
+        target_dims["novelty_tolerance"] = 0.90
+    elif (language and language not in ("English", "Instrumental")) or any(
+        t in low for t in ("cultural", "global", "world", "international", "latin", "african", "nordic", "indian")
+    ):
+        discovery_mode = "cultural_exploration"
+        target_dims["cultural_openness"] = 0.85
+    elif familiarity_mode == "familiar" or "comfort" in low:
+        discovery_mode = "comfort"
+    elif familiarity_mode == "unfamiliar" or any(t in low for t in ("adjacent", "discover", "explore")):
+        discovery_mode = "adjacent_discovery"
+
+    return NaturalLanguageMusicIntent(
+        mood=mood,  # type: ignore[arg-type]
+        activity=activity,  # type: ignore[arg-type]
+        discovery_mode=discovery_mode,  # type: ignore[arg-type]
+        energy_target=energy_target,
+        energy_progression=energy_progression,  # type: ignore[arg-type]
+        vocal_preference=vocal_preference,  # type: ignore[arg-type]
+        familiarity_mode=familiarity_mode,  # type: ignore[arg-type]
+        genres=genres,
+        language=language,
+        target_dimensions=target_dims,
+        duration_minutes=duration_minutes,
+        max_tracks=max_tracks,
+        sanitized_focus=sanitized_query,
+        prompt_injection_detected=injection_detected,
+    )
 
 
 # ── GeminiProviderAdapter ─────────────────────────────────────────────────────
@@ -434,14 +929,26 @@ class GeminiProviderAdapter:
         self.retry_backoff_seconds: float = max(0.0, float(retry_backoff_seconds))
         self.usage_logs: Deque[UsageLogEntry] = deque(maxlen=500)
         self.client = client
+        self.last_error_code: Optional[str] = None
 
-        if self.client is None and _GENAI_AVAILABLE and self.api_key:
-            try:
-                http_opts = types.HttpOptions(timeout=int(max(1, round(self.timeout_seconds * 1000))))
-                self.client = genai.Client(api_key=self.api_key, http_options=http_opts)
-            except Exception as exc:
-                logger.warning("[gemini.adapter.init_warn] client_init_failed=%s", type(exc).__name__)
-                self.client = None
+        if self.client is not None:
+            self.auth_status: str = "configured_unverified"
+        elif self.api_key:
+            if _GENAI_AVAILABLE:
+                try:
+                    http_opts = types.HttpOptions(timeout=int(max(1, round(self.timeout_seconds * 1000))))
+                    self.client = genai.Client(api_key=self.api_key, http_options=http_opts)
+                    self.auth_status = "configured_unverified"
+                except Exception as exc:
+                    logger.warning("[gemini.adapter.init_warn] client_init_failed=%s", type(exc).__name__)
+                    self.client = None
+                    self.auth_status = "error"
+                    self.last_error_code = "client_init_failed"
+            else:
+                self.auth_status = "error"
+                self.last_error_code = "sdk_unavailable"
+        else:
+            self.auth_status = "unconfigured"
 
     @property
     def is_configured(self) -> bool:
@@ -449,6 +956,109 @@ class GeminiProviderAdapter:
 
     def get_usage_logs(self) -> List[UsageLogEntry]:
         return list(self.usage_logs)
+
+    def get_status(self) -> Dict[str, Any]:
+        """Return sanitized provider status without ever exposing the API key."""
+        return {
+            "provider": self.provider_name,
+            "configured": self.is_configured,
+            "sdk_available": _GENAI_AVAILABLE,
+            "model": self.model,
+            "auth_status": self.auth_status,
+            "last_error_code": self.last_error_code,
+        }
+
+    def _apply_error_state(self, status_label: str, error_code: Optional[str]) -> None:
+        self.last_error_code = error_code
+        if status_label == "auth_error":
+            self.auth_status = "auth_error"
+        elif status_label == "rate_limited":
+            self.auth_status = "rate_limited"
+        else:
+            self.auth_status = "error"
+
+    def verify_live_connectivity(self) -> Dict[str, Any]:
+        """
+        Execute a tiny deterministic structured ping when configured, update
+        `auth_status` / `last_error_code`, and return sanitized connectivity info.
+        """
+        if not self.is_configured:
+            status = "unconfigured" if not self.api_key else self.auth_status
+            if not self.api_key:
+                self.auth_status = "unconfigured"
+            return {
+                "ok": False,
+                "status": status,
+                "model": self.model,
+                "latency_ms": 0.0,
+                "error_code": self.last_error_code,
+            }
+
+        started = time.perf_counter()
+        try:
+            response = self._invoke_with_timeout(
+                prompt='Respond with JSON matching {"ok": true, "status": "ping"}.',
+                system_instruction="Return only valid JSON matching the requested schema.",
+                temperature=0.0,
+                response_schema=_ConnectivityPingResponse,
+            )
+            raw_text = (getattr(response, "text", None) or "").strip()
+            if not raw_text:
+                raise ValueError("Empty ping response")
+            _ConnectivityPingResponse.model_validate(json.loads(raw_text))
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            p_tok, o_tok = _extract_token_counts(response)
+            self.auth_status = "verified"
+            self.last_error_code = None
+            self._record_usage(
+                task="verify_live_connectivity",
+                prompt_tokens=p_tok,
+                output_tokens=o_tok,
+                latency_ms=latency_ms,
+                status="ok",
+            )
+            return {
+                "ok": True,
+                "status": "verified",
+                "model": self.model,
+                "latency_ms": round(latency_ms, 2),
+                "error_code": None,
+            }
+        except ValueError:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            self._apply_error_state("error", "validation_error")
+            self._record_usage(
+                task="verify_live_connectivity",
+                prompt_tokens=0,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                status="validation_error",
+            )
+            return {
+                "ok": False,
+                "status": self.auth_status,
+                "model": self.model,
+                "latency_ms": round(latency_ms, 2),
+                "error_code": self.last_error_code,
+            }
+        except Exception as exc:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            status_label, _, err_code = _classify_error(exc)
+            self._apply_error_state(status_label, err_code)
+            self._record_usage(
+                task="verify_live_connectivity",
+                prompt_tokens=0,
+                output_tokens=0,
+                latency_ms=latency_ms,
+                status=status_label,
+            )
+            return {
+                "ok": False,
+                "status": self.auth_status,
+                "model": self.model,
+                "latency_ms": round(latency_ms, 2),
+                "error_code": self.last_error_code,
+            }
 
     def _record_usage(
         self,
@@ -494,7 +1104,17 @@ class GeminiProviderAdapter:
             config_kwargs["system_instruction"] = system_instruction
         if response_schema is not None:
             config_kwargs["response_mime_type"] = "application/json"
-            config_kwargs["response_schema"] = response_schema
+            use_json_schema = False
+            if types is not None and "response_json_schema" in getattr(types.GenerateContentConfig, "model_fields", {}):
+                try:
+                    schema_dict = response_schema.model_json_schema()
+                    if "additionalProperties" in json.dumps(schema_dict):
+                        config_kwargs["response_json_schema"] = schema_dict
+                        use_json_schema = True
+                except Exception:
+                    use_json_schema = False
+            if not use_json_schema:
+                config_kwargs["response_schema"] = response_schema
 
         if types is not None:
             config = types.GenerateContentConfig(**config_kwargs)
@@ -518,18 +1138,18 @@ class GeminiProviderAdapter:
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
-    def _execute_structured(
+    def _run_with_retries(
         self,
         *,
         task: str,
         payload: Any,
         prompt: str,
-        schema: Type[TModel],
-        fallback_fn: Callable[[], TModel],
-        system_instruction: Optional[str] = None,
-        temperature: float = 0.3,
-        post_validate: Optional[Callable[[TModel], TModel]] = None,
-    ) -> TModel:
+        fallback_fn: Callable[[], Any],
+        parse_fn: Callable[[str], Any],
+        response_schema: Optional[Type[BaseModel]],
+        system_instruction: Optional[str],
+        temperature: float,
+    ) -> Any:
         # Strict Spotify sanitization gate runs unconditionally, even without API key
         sanitize_ai_payload(payload)
 
@@ -547,6 +1167,7 @@ class GeminiProviderAdapter:
 
         started = time.perf_counter()
         last_status = "error"
+        last_error_code = "error"
         total_attempts = 1 + self.max_retries
 
         for attempt in range(total_attempts):
@@ -555,35 +1176,10 @@ class GeminiProviderAdapter:
                     prompt=prompt,
                     system_instruction=system_instruction,
                     temperature=temperature,
-                    response_schema=schema,
+                    response_schema=response_schema,
                 )
                 raw_text = (getattr(response, "text", None) or "").strip()
                 if raw_text == "INVALID_INPUT":
-                    raise ValueError("INVALID_INPUT")
-                if not raw_text:
-                    raise ValueError("Empty response text from Gemini")
-                parsed_obj = json.loads(raw_text)
-                validated = schema.model_validate(parsed_obj)
-                if post_validate is not None:
-                    validated = post_validate(validated)
-
-                p_tok, o_tok = _extract_token_counts(response)
-                self._record_usage(
-                    task=task,
-                    prompt_tokens=p_tok,
-                    output_tokens=o_tok,
-                    latency_ms=(time.perf_counter() - started) * 1000.0,
-                    status="ok",
-                )
-                return validated
-            except TimeoutError:
-                last_status = "timeout"
-                if attempt < self.max_retries:
-                    time.sleep(self.retry_backoff_seconds * (2 ** attempt))
-                    continue
-                break
-            except ValueError as ve:
-                if str(ve) == "INVALID_INPUT":
                     self._record_usage(
                         task=task,
                         prompt_tokens=0,
@@ -591,25 +1187,81 @@ class GeminiProviderAdapter:
                         latency_ms=(time.perf_counter() - started) * 1000.0,
                         status="invalid_input",
                     )
+                    raise ValueError("INVALID_INPUT")
+                if not raw_text:
+                    raise ValueError("Empty response text from Gemini")
+                parsed = parse_fn(raw_text)
+                p_tok, o_tok = _extract_token_counts(response)
+                self.auth_status = "verified"
+                self.last_error_code = None
+                self._record_usage(
+                    task=task,
+                    prompt_tokens=p_tok,
+                    output_tokens=o_tok,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    status="ok",
+                )
+                return parsed
+            except ValueError as ve:
+                if str(ve) == "INVALID_INPUT":
                     raise
                 last_status = "validation_error"
+                last_error_code = "validation_error"
                 break
             except Exception as exc:
-                last_status = "error"
-                if _is_retryable_error(exc) and attempt < self.max_retries:
+                status_label, retryable, err_code = _classify_error(exc)
+                last_status = status_label
+                last_error_code = err_code
+                if retryable and attempt < self.max_retries:
                     time.sleep(self.retry_backoff_seconds * (2 ** attempt))
                     continue
                 break
 
+        self._apply_error_state(last_status, last_error_code)
         fallback_result = fallback_fn()
+        log_status = (
+            last_status
+            if last_status in ("auth_error", "rate_limited", "timeout")
+            else f"fallback:{last_status}"
+        )
         self._record_usage(
             task=task,
             prompt_tokens=0,
             output_tokens=0,
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            status=f"fallback:{last_status}",
+            status=log_status,
         )
         return fallback_result
+
+    def _execute_structured(
+        self,
+        *,
+        task: str,
+        payload: Any,
+        prompt: str,
+        schema: Type[TModel],
+        fallback_fn: Callable[[], TModel],
+        system_instruction: Optional[str] = None,
+        temperature: float = 0.3,
+        post_validate: Optional[Callable[[TModel], TModel]] = None,
+    ) -> TModel:
+        def _parse(raw_text: str) -> TModel:
+            parsed_obj = json.loads(raw_text)
+            validated = schema.model_validate(parsed_obj)
+            if post_validate is not None:
+                validated = post_validate(validated)
+            return validated
+
+        return self._run_with_retries(
+            task=task,
+            payload=payload,
+            prompt=prompt,
+            fallback_fn=fallback_fn,
+            parse_fn=_parse,
+            response_schema=schema,
+            system_instruction=system_instruction,
+            temperature=temperature,
+        )
 
     def generate_text(
         self,
@@ -622,78 +1274,16 @@ class GeminiProviderAdapter:
         temperature: float = 0.4,
     ) -> str:
         """Sanitized free-text generation with timeout, retry, usage logging, and fallback."""
-        sanitize_ai_payload(payload)
-
-        if not self.client:
-            started = time.perf_counter()
-            out = fallback_fn()
-            self._record_usage(
-                task=task,
-                prompt_tokens=0,
-                output_tokens=0,
-                latency_ms=(time.perf_counter() - started) * 1000.0,
-                status="fallback",
-            )
-            return out
-
-        started = time.perf_counter()
-        last_status = "error"
-        for attempt in range(1 + self.max_retries):
-            try:
-                response = self._invoke_with_timeout(
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    response_schema=None,
-                )
-                raw_text = (getattr(response, "text", None) or "").strip()
-                if raw_text == "INVALID_INPUT":
-                    self._record_usage(
-                        task=task,
-                        prompt_tokens=0,
-                        output_tokens=0,
-                        latency_ms=(time.perf_counter() - started) * 1000.0,
-                        status="invalid_input",
-                    )
-                    raise ValueError("INVALID_INPUT")
-                if not raw_text:
-                    raise ValueError("Empty text response from Gemini")
-                p_tok, o_tok = _extract_token_counts(response)
-                self._record_usage(
-                    task=task,
-                    prompt_tokens=p_tok,
-                    output_tokens=o_tok,
-                    latency_ms=(time.perf_counter() - started) * 1000.0,
-                    status="ok",
-                )
-                return raw_text
-            except TimeoutError:
-                last_status = "timeout"
-                if attempt < self.max_retries:
-                    time.sleep(self.retry_backoff_seconds * (2 ** attempt))
-                    continue
-                break
-            except ValueError as ve:
-                if str(ve) == "INVALID_INPUT":
-                    raise
-                last_status = "validation_error"
-                break
-            except Exception as exc:
-                last_status = "error"
-                if _is_retryable_error(exc) and attempt < self.max_retries:
-                    time.sleep(self.retry_backoff_seconds * (2 ** attempt))
-                    continue
-                break
-
-        out = fallback_fn()
-        self._record_usage(
+        return self._run_with_retries(
             task=task,
-            prompt_tokens=0,
-            output_tokens=0,
-            latency_ms=(time.perf_counter() - started) * 1000.0,
-            status=f"fallback:{last_status}",
+            payload=payload,
+            prompt=prompt,
+            fallback_fn=fallback_fn,
+            parse_fn=lambda raw_text: raw_text,
+            response_schema=None,
+            system_instruction=system_instruction,
+            temperature=temperature,
         )
-        return out
 
     def generate_structured(
         self,
@@ -979,4 +1569,264 @@ class GeminiProviderAdapter:
             fallback_fn=_fallback,
             system_instruction="Write vivid yet concise user-facing music discovery narratives.",
             temperature=0.45,
+        )
+
+    # ── M10 Natural-Language & Playlist Capabilities ──────────────────────────
+
+    def parse_nl_music_request(
+        self,
+        user_query: str,
+        profile_summary: Optional[Dict[str, Any]] = None,
+    ) -> NaturalLanguageMusicIntent:
+        """
+        M10 Capability 1: Parse a natural-language music/playlist request into a
+        strictly validated `NaturalLanguageMusicIntent` with prompt-injection
+        stripping, Spotify sanitization, and deterministic offline fallback.
+        """
+        assert_no_spotify_data({"user_query": user_query})
+        clean_profile = sanitize_ai_payload(profile_summary or {})
+        sanitized_query, injection_detected = _sanitize_nl_query(user_query)
+
+        fallback_intent = _deterministic_parse_nl_intent(
+            sanitized_query,
+            injection_detected,
+            clean_profile,
+        )
+
+        def _post_validate(resp: NaturalLanguageMusicIntent) -> NaturalLanguageMusicIntent:
+            assert_no_spotify_data(resp)
+            _validate_no_fabricated_urls_or_tracks(resp)
+            if any(pat.search(resp.sanitized_focus or "") for pat in _INJECTION_PATTERNS):
+                raise ValueError("Prompt-injection text leaked into sanitized_focus")
+            resp.prompt_injection_detected = bool(resp.prompt_injection_detected or injection_detected)
+            if not resp.sanitized_focus.strip():
+                resp.sanitized_focus = sanitized_query
+            return resp
+
+        prompt = (
+            "Parse this sanitized listener music request into structured musical intent.\n"
+            f"Allowed target_dimensions keys ONLY: {json.dumps(list(CANONICAL_MUSICAL_DIMENSIONS))}\n"
+            "Do NOT invent track titles, URLs, or unknown dimension keys.\n"
+            f"Sanitized Request: {sanitized_query}\n"
+            f"Listener Profile Summary: {json.dumps(clean_profile)}"
+        )
+        return self._execute_structured(
+            task="parse_nl_music_request",
+            payload={"sanitized_query": sanitized_query, "profile_summary": clean_profile},
+            prompt=prompt,
+            schema=NaturalLanguageMusicIntent,
+            fallback_fn=lambda: fallback_intent,
+            system_instruction=(
+                "You extract structured musical preferences using ONLY canonical SonicDNA dimensions. "
+                "Never output URLs, track recommendations, or non-canonical dimension keys."
+            ),
+            temperature=0.15,
+            post_validate=_post_validate,
+        )
+
+    def generate_playlist_metadata(
+        self,
+        tracks_meta: List[Dict[str, Any]],
+        request_summary: Dict[str, Any],
+        profile_summary: Optional[Dict[str, Any]] = None,
+    ) -> PlaylistNarrativeResponse:
+        """
+        M10 Capability 2: Generate a grounded playlist title, description, and
+        curator note referencing ONLY the supplied eligible catalog tracks.
+        """
+        clean_payload = sanitize_ai_payload({
+            "tracks_meta": tracks_meta or [],
+            "request_summary": request_summary or {},
+            "profile_summary": profile_summary or {},
+        })
+
+        eligible_track_ids: List[str] = []
+        compact_tracks: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for item in clean_payload["tracks_meta"]:
+            if not isinstance(item, dict):
+                continue
+            tid = str(item.get("track_id") or item.get("id") or "").strip()
+            if tid and tid not in seen_ids:
+                seen_ids.add(tid)
+                eligible_track_ids.append(tid)
+            if len(compact_tracks) < 25:
+                compact_tracks.append({
+                    "track_id": tid,
+                    "track_name": item.get("track_name") or item.get("name") or "",
+                    "artist_name": item.get("artist_name") or item.get("artist") or "",
+                    "genre": item.get("genre") or item.get("raw_genre") or "",
+                    "region": item.get("region") or "",
+                    "energy": item.get("energy"),
+                    "tempo_bpm": item.get("tempo_bpm"),
+                })
+
+        eligible_set = set(eligible_track_ids)
+        req_sum = clean_payload["request_summary"]
+        prof_sum = clean_payload["profile_summary"]
+
+        def _fallback() -> PlaylistNarrativeResponse:
+            mood = str(req_sum.get("mood") or "").strip()
+            activity = str(req_sum.get("activity") or "").replace("_", " ").strip()
+            progression = str(req_sum.get("energy_progression") or "").replace("_", " ").strip()
+            genres = [str(g).strip() for g in (req_sum.get("genres") or []) if str(g).strip()]
+            archetype = str(prof_sum.get("archetype") or "").strip()
+
+            title_parts = [p.title() for p in (mood, genres[0] if genres else "", activity or "Session") if p]
+            title = " ".join(title_parts[:3]) or "SonicDNA Curated Mix"
+
+            track_genres = list(dict.fromkeys(str(t["genre"]).strip() for t in compact_tracks if t.get("genre")))[:3]
+            sample_artists = list(dict.fromkeys(str(t["artist_name"]).strip() for t in compact_tracks if t.get("artist_name")))[:3]
+            genre_phrase = ", ".join(track_genres or genres or ["curated independent tracks"])
+            artist_phrase = ", ".join(sample_artists) if sample_artists else "independent catalog artists"
+            prog_phrase = f" shaped as a {progression}" if progression and progression != "steady" else ""
+            arch_phrase = f" for your {archetype} profile" if archetype else ""
+
+            description = (
+                f"A {len(compact_tracks)}-track {genre_phrase} selection{prog_phrase}{arch_phrase}."
+            )
+            curator_note = (
+                f"Anchored by {artist_phrase}, sequenced strictly from verified catalog matches."
+            )
+            return PlaylistNarrativeResponse(
+                title=title[:80],
+                description=description,
+                curator_note=curator_note,
+                grounded_track_ids=eligible_track_ids[:8],
+            )
+
+        def _post_validate(resp: PlaylistNarrativeResponse) -> PlaylistNarrativeResponse:
+            assert_no_spotify_data(resp)
+            for txt in (resp.title, resp.description, resp.curator_note):
+                if _URL_OR_FABRICATED_TRACK_RE.search(txt or ""):
+                    raise ValueError("URL rejected in playlist metadata")
+            if not resp.title.strip() or not resp.description.strip():
+                raise ValueError("Empty title or description in playlist metadata")
+            # Strip any track IDs not present in the supplied eligible catalog tracks
+            filtered_ids: List[str] = []
+            seen_out: set[str] = set()
+            for raw_id in resp.grounded_track_ids:
+                tid = str(raw_id).strip()
+                if tid in eligible_set and tid not in seen_out:
+                    seen_out.add(tid)
+                    filtered_ids.append(tid)
+            resp.grounded_track_ids = filtered_ids
+            return resp
+
+        prompt = (
+            "Generate a cohesive playlist title, concise description, and brief curator note summarizing ONLY "
+            "the supplied eligible catalog tracks. Only cite track_id values present in eligible_track_ids.\n"
+            f"Eligible Track IDs: {json.dumps(eligible_track_ids)}\n"
+            f"Tracks Metadata: {json.dumps(compact_tracks)}\n"
+            f"Request Summary: {json.dumps(req_sum)}\n"
+            f"Profile Summary: {json.dumps(prof_sum)}"
+        )
+        return self._execute_structured(
+            task="generate_playlist_metadata",
+            payload={
+                "tracks_meta": compact_tracks,
+                "request_summary": req_sum,
+                "profile_summary": prof_sum,
+            },
+            prompt=prompt,
+            schema=PlaylistNarrativeResponse,
+            fallback_fn=_fallback,
+            system_instruction="Summarize only the supplied catalog tracks; never invent track IDs or external tracks.",
+            temperature=0.35,
+            post_validate=_post_validate,
+        )
+
+    def explain_nl_recommendations(
+        self,
+        user_query: str,
+        intent: Dict[str, Any],
+        selected_tracks: List[Dict[str, Any]],
+    ) -> DiscoveryNarrativeResponse:
+        """
+        M10 Capability 3: Produce a concise grounded explanation of how the
+        selected catalog tracks fit the natural-language query and parsed intent.
+        """
+        assert_no_spotify_data({
+            "user_query": user_query,
+            "intent": intent or {},
+            "selected_tracks": selected_tracks or [],
+        })
+        sanitized_query, _ = _sanitize_nl_query(user_query)
+        clean_payload = sanitize_ai_payload({
+            "sanitized_query": sanitized_query,
+            "intent": intent or {},
+            "selected_tracks": selected_tracks or [],
+        })
+
+        clean_intent = clean_payload["intent"]
+        compact_tracks: List[Dict[str, Any]] = []
+        for t in clean_payload["selected_tracks"][:10]:
+            if not isinstance(t, dict):
+                continue
+            compact_tracks.append({
+                "track_id": str(t.get("track_id") or t.get("id") or "").strip(),
+                "track_name": str(t.get("track_name") or t.get("name") or "").strip(),
+                "artist_name": str(t.get("artist_name") or t.get("artist") or "").strip(),
+                "genre": str(t.get("genre") or t.get("raw_genre") or "").strip(),
+                "region": str(t.get("region") or "").strip(),
+            })
+
+        mode = str(clean_intent.get("discovery_mode") or "mood_discovery").strip() or "mood_discovery"
+        region = str(clean_intent.get("region") or "global").strip() or "global"
+
+        def _fallback() -> DiscoveryNarrativeResponse:
+            highlights = [
+                f"'{t['track_name']}' by {t['artist_name']}"
+                for t in compact_tracks[:3]
+                if t.get("track_name") and t.get("artist_name")
+            ]
+            tracks_clause = ", ".join(highlights) if highlights else f"{len(compact_tracks)} catalog tracks"
+            mood = clean_intent.get("mood")
+            activity = str(clean_intent.get("activity") or "").replace("_", " ").strip()
+            prog = str(clean_intent.get("energy_progression") or "").replace("_", " ").strip()
+            focus_bits = [bit for bit in (mood, activity, prog if prog != "steady" else "") if bit]
+            focus_str = ", ".join(focus_bits) if focus_bits else sanitized_query
+            return DiscoveryNarrativeResponse(
+                narrative=(
+                    f"Selected {len(compact_tracks)} verified catalog tracks — including {tracks_clause} — "
+                    f"to match your request for {focus_str}."
+                ),
+                mode=mode,
+                region=region,
+                exploration_theme=f"{mode.replace('_', ' ').title()} — {focus_str[:60]}",
+            )
+
+        def _post_validate(resp: DiscoveryNarrativeResponse) -> DiscoveryNarrativeResponse:
+            assert_no_spotify_data(resp)
+            if _URL_OR_FABRICATED_TRACK_RE.search(resp.narrative or ""):
+                raise ValueError("URL rejected in NL recommendation narrative")
+            if not resp.narrative.strip():
+                raise ValueError("Empty narrative in NL recommendation explanation")
+            if not resp.mode.strip():
+                resp.mode = mode
+            if not resp.region.strip():
+                resp.region = region
+            return resp
+
+        prompt = (
+            "Write a concise, grounded 2-sentence summary explaining how ONLY the supplied selected_tracks "
+            "fit the listener's natural-language request and intent. Do not invent unavailable tracks.\n"
+            f"Sanitized Request: {sanitized_query}\n"
+            f"Parsed Intent: {json.dumps(clean_intent)}\n"
+            f"Selected Tracks: {json.dumps(compact_tracks)}"
+        )
+        return self._execute_structured(
+            task="explain_nl_recommendations",
+            payload={
+                "sanitized_query": sanitized_query,
+                "intent": clean_intent,
+                "selected_tracks": compact_tracks,
+            },
+            prompt=prompt,
+            schema=DiscoveryNarrativeResponse,
+            fallback_fn=_fallback,
+            system_instruction="Explain why the supplied catalog tracks match the listener request without inventing new tracks.",
+            temperature=0.35,
+            post_validate=_post_validate,
         )
