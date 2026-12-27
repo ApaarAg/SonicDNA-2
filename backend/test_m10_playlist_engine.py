@@ -502,8 +502,9 @@ def test_similarity_duration_shortfall_and_eligibility_guards():
     assert all(t["track_id"] != "real_cat_01" for t in sim_playlist["tracks"])
 
     # 2. Honest duration budgeting using real 15s preview clips (target_minutes=2 -> 120s -> 8 tracks)
+    core_preview_tracks = load_real_catalog(include_invalid=False, include_extended=False)["tracks"]
     two_min = pg.generate_intelligent_playlist(
-        candidate_tracks=catalog_tracks,
+        candidate_tracks=core_preview_tracks,
         target_minutes=2,
         max_tracks=12,
     )
