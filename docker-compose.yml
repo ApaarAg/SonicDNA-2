@@ -2,6 +2,8 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sonicdna}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sonicdna_dev_password}
@@ -22,6 +24,11 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    stop_grace_period: 20s
+    mem_limit: 1g
+    cpus: "1.0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,15 +47,10 @@ services:
       SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
       # Canonical OAuth callback path (must match Spotify Developer Dashboard exactly)
       SPOTIFY_REDIRECT_URI: ${SPOTIFY_REDIRECT_URI:-http://127.0.0.1:8000/auth/callback}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-15}
       GEMINI_MAX_RETRIES: ${GEMINI_MAX_RETRIES:-2}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/free}
-      OPENROUTER_QUIZ_MODEL: ${OPENROUTER_QUIZ_MODEL:-openrouter/free}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}

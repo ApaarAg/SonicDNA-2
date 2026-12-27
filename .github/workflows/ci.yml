@@ -183,7 +183,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
-      - name: Verify PostgreSQL 16 schema migration and core tables
+      - name: Run Alembic migrations against PostgreSQL 16
+        working-directory: backend
+        run: |
+          alembic upgrade head
+
+      - name: Verify PostgreSQL 16 schema migration, tables, and indexes
         working-directory: backend
         run: |
           python -c "
@@ -197,7 +202,17 @@ jobs:
           tables = sorted(inspector.get_table_names())
           print(f'PostgreSQL 16 schema verified with {len(tables)} table(s): {tables}')
           assert len(tables) > 0, 'Expected core tables to be created on PostgreSQL 16'
+
+          index_counts = {t: len(inspector.get_indexes(t)) for t in tables}
+          total_indexes = sum(index_counts.values())
+          print(f'PostgreSQL 16 indexes verified ({total_indexes} index(es) across {len(tables)} tables): {index_counts}')
+          assert total_indexes > 0, 'Expected indexes on PostgreSQL 16 tables'
           "
+
+      - name: Run PostgreSQL 16 backup/restore round-trip check
+        working-directory: backend
+        run: |
+          python scripts/backup_restore.py
 
   docker-build:
     runs-on: ubuntu-latest
@@ -208,3 +223,55 @@ jobs:
       - name: Build Docker image
         run: |
           docker build -t sonicdna-2:ci .
+
+      - name: Boot container, verify /health, and test graceful shutdown
+        run: |
+          set -euo pipefail
+          docker run -d --name sonicdna-ci-smoke \
+            -p 127.0.0.1:8000:8000 \
+            -e SONICDNA_ENV=development \
+            -e DISABLE_EMAIL_SCHEDULER=1 \
+            -e SONICDNA_ALLOW_SQLITE_PERSISTENCE=1 \
+            sonicdna-2:ci
+
+          healthy=0
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/health || true)
+            if [ "$code" = "200" ]; then
+              healthy=1
+              echo "Container /health returned 200 on attempt $i"
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$healthy" -ne 1 ]; then
+            docker logs sonicdna-ci-smoke || true
+            docker rm -f sonicdna-ci-smoke || true
+            exit 1
+          fi
+
+          docker stop --time 20 sonicdna-ci-smoke
+          docker rm sonicdna-ci-smoke
+
+      - name: Cleanup container on failure
+        if: failure()
+        run: |
+          docker rm -f sonicdna-ci-smoke || true
+
+  release-readiness-gate:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [backend-and-frontend, postgres16-schema-check, docker-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release readiness summary (no auto-deploy)
+        run: |
+          {
+            echo "## SonicDNA-2 Release Readiness Gate"
+            echo ""
+            echo "- \`backend-and-frontend\`: **${{ needs.backend-and-frontend.result }}**"
+            echo "- \`postgres16-schema-check\`: **${{ needs.postgres16-schema-check.result }}**"
+            echo "- \`docker-build\`: **${{ needs.docker-build.result }}**"
+            echo ""
+            echo "Manual promotion required (no auto-deploy)."
+          } >> "$GITHUB_STEP_SUMMARY"
