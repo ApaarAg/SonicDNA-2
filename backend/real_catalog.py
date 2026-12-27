@@ -39,12 +39,27 @@ from independent_catalog import CANONICAL_DIMENSIONS
 
 REAL_CATALOG_SCHEMA_VERSION = "1.0.0"
 DEFAULT_REAL_CATALOG_PATH = Path(__file__).resolve().parent / "data" / "real_music_catalog.json"
+DEFAULT_EXTENDED_REAL_CATALOG_PATH = (
+    Path(__file__).resolve().parent / "data" / "real_music_catalog_extended.json"
+)
 
 
 def _resolve_catalog_path(catalog_path: Optional[Path | str] = None) -> Path:
     if catalog_path is None:
         return DEFAULT_REAL_CATALOG_PATH
     return Path(catalog_path)
+
+
+def _norm_dedupe_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _track_source_audio_url(track: Dict[str, Any]) -> str:
+    for key in ("source_audio_url", "audio_url", "preview_url", "playback_url"):
+        val = str(track.get(key) or "").strip()
+        if val.startswith(("http://", "https://")):
+            return val
+    return ""
 
 
 def validate_real_catalog_record(record: Dict[str, Any]) -> Tuple[bool, List[str], Dict[str, Any]]:
@@ -104,9 +119,11 @@ def validate_real_catalog_record(record: Dict[str, Any]) -> Tuple[bool, List[str
         rec["license_id"] = norm_explicit_id or norm_lic_id
 
     # Spotify URL / field guard + remote SSRF scheme/IP guard
-    audio_url = str(rec.get("audio_url") or rec.get("preview_url") or "").strip()
+    audio_url = str(rec.get("audio_url") or rec.get("preview_url") or rec.get("playback_url") or "").strip()
     preview_url = str(rec.get("preview_url") or audio_url).strip()
-    for u in (audio_url, preview_url):
+    playback_url = str(rec.get("playback_url") or audio_url).strip()
+    source_audio_url = str(rec.get("source_audio_url") or "").strip()
+    for u in (audio_url, preview_url, playback_url, source_audio_url):
         if "spotify" in u.lower() or "scdn.co" in u.lower():
             reasons.append("blocked_spotify_url")
             break
@@ -199,18 +216,8 @@ def _compute_stats(
     }
 
 
-def load_real_catalog(
-    catalog_path: Optional[Path | str] = None,
-    *,
-    include_invalid: bool = False,
-) -> Dict[str, Any]:
-    """
-    Load and validate the real music catalog JSON.
-
-    If the file does not exist yet, returns an empty `tracks` list and honest
-    metadata without fabricating any tracks.
-    """
-    path = _resolve_catalog_path(catalog_path)
+def _load_single_catalog_file(path: Path) -> Dict[str, Any]:
+    """Load and validate a single catalog JSON file without cross-file merging."""
     if not path.exists():
         stats = _compute_stats(
             [],
@@ -263,7 +270,6 @@ def load_real_catalog(
                 "reasons": reasons,
             })
 
-    returned_tracks = (valid_tracks + invalid_tracks) if include_invalid else valid_tracks
     stats = _compute_stats(
         valid_tracks,
         exists=True,
@@ -276,10 +282,95 @@ def load_real_catalog(
         "catalog_path": str(path),
         "schema_version": schema_ver,
         "generated_at_utc": generated_at,
-        "tracks": returned_tracks,
+        "tracks": valid_tracks,
         "invalid_tracks": invalid_tracks,
         "validation_errors": validation_errors,
         "source_statuses": source_statuses,
+        "stats": stats,
+    }
+
+
+def load_real_catalog(
+    catalog_path: Optional[Path | str] = None,
+    *,
+    include_invalid: bool = False,
+    include_extended: bool = True,
+) -> Dict[str, Any]:
+    """
+    Load and validate the real music catalog JSON.
+
+    When `catalog_path` is None and `include_extended=True`, merges the core local
+    WAV catalog (`real_music_catalog.json`) with the extended streaming catalog
+    (`real_music_catalog_extended.json`) using cross-file deduplication on
+    `track_id`, normalized `(artist_name, track_name)`, and `source_audio_url`.
+    When an explicit `catalog_path` is passed, loads strictly that single file.
+    """
+    if catalog_path is not None:
+        loaded = _load_single_catalog_file(_resolve_catalog_path(catalog_path))
+        if include_invalid:
+            loaded = dict(loaded)
+            loaded["tracks"] = loaded["tracks"] + loaded["invalid_tracks"]
+        return loaded
+
+    core = _load_single_catalog_file(DEFAULT_REAL_CATALOG_PATH)
+    extended_exists = bool(include_extended and DEFAULT_EXTENDED_REAL_CATALOG_PATH.exists())
+    if not extended_exists:
+        if include_invalid:
+            core = dict(core)
+            core["tracks"] = core["tracks"] + core["invalid_tracks"]
+        return core
+
+    ext = _load_single_catalog_file(DEFAULT_EXTENDED_REAL_CATALOG_PATH)
+    seen_ids = {str(t.get("track_id") or "").strip() for t in core["tracks"] if t.get("track_id")}
+    seen_artist_titles = {
+        (_norm_dedupe_text(t.get("artist_name")), _norm_dedupe_text(t.get("track_name")))
+        for t in core["tracks"]
+    }
+    seen_urls = {u for t in core["tracks"] if (u := _track_source_audio_url(t))}
+
+    merged_valid: List[Dict[str, Any]] = list(core["tracks"])
+    for track in ext["tracks"]:
+        tid = str(track.get("track_id") or "").strip()
+        at_key = (_norm_dedupe_text(track.get("artist_name")), _norm_dedupe_text(track.get("track_name")))
+        src_url = _track_source_audio_url(track)
+        if tid and tid in seen_ids:
+            continue
+        if at_key in seen_artist_titles:
+            continue
+        if src_url and src_url in seen_urls:
+            continue
+        if tid:
+            seen_ids.add(tid)
+        seen_artist_titles.add(at_key)
+        if src_url:
+            seen_urls.add(src_url)
+        merged_valid.append(track)
+
+    merged_invalid = list(core["invalid_tracks"]) + list(ext["invalid_tracks"])
+    merged_errors = list(core["validation_errors"]) + list(ext["validation_errors"])
+    merged_statuses = {**core["source_statuses"], **ext["source_statuses"]}
+    generated_at = ext.get("generated_at_utc") or core.get("generated_at_utc")
+    exists = bool(core["exists"] or ext["exists"])
+
+    stats = _compute_stats(
+        merged_valid,
+        exists=exists,
+        catalog_path=DEFAULT_REAL_CATALOG_PATH,
+        validation_errors=merged_errors,
+        generated_at_utc=generated_at,
+    )
+    returned_tracks = (merged_valid + merged_invalid) if include_invalid else merged_valid
+    return {
+        "exists": exists,
+        "catalog_path": str(DEFAULT_REAL_CATALOG_PATH),
+        "extended_catalog_path": str(DEFAULT_EXTENDED_REAL_CATALOG_PATH),
+        "extended_exists": ext["exists"],
+        "schema_version": core.get("schema_version") or REAL_CATALOG_SCHEMA_VERSION,
+        "generated_at_utc": generated_at,
+        "tracks": returned_tracks,
+        "invalid_tracks": merged_invalid,
+        "validation_errors": merged_errors,
+        "source_statuses": merged_statuses,
         "stats": stats,
     }
 
@@ -337,6 +428,7 @@ def get_playable_real_tracks(
     catalog_path: Optional[Path | str] = None,
     *,
     include_preview_only: bool = True,
+    include_extended: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Return only validated tracks with verified playable audio.
@@ -344,7 +436,11 @@ def get_playable_real_tracks(
     Excludes `metadata_only`, `temporarily_unavailable`, `rights_unverified`,
     and `quarantined` records. Never fabricates tracks if JSON is absent.
     """
-    loaded = load_real_catalog(catalog_path=catalog_path, include_invalid=False)
+    loaded = load_real_catalog(
+        catalog_path=catalog_path,
+        include_invalid=False,
+        include_extended=include_extended,
+    )
     allowed_states = (
         set(PLAYABLE_AVAILABILITY_STATES)
         if include_preview_only
@@ -354,13 +450,21 @@ def get_playable_real_tracks(
     for track in loaded["tracks"]:
         if track.get("availability_state") not in allowed_states:
             continue
-        if not str(track.get("audio_url") or track.get("preview_url") or "").strip():
+        if not str(track.get("audio_url") or track.get("preview_url") or track.get("playback_url") or "").strip():
             continue
         playable.append(track)
     return playable
 
 
-def get_real_catalog_stats(catalog_path: Optional[Path | str] = None) -> Dict[str, Any]:
+def get_real_catalog_stats(
+    catalog_path: Optional[Path | str] = None,
+    *,
+    include_extended: bool = True,
+) -> Dict[str, Any]:
     """Return honest counts by `availability_state` and `source_id`."""
-    loaded = load_real_catalog(catalog_path=catalog_path, include_invalid=False)
+    loaded = load_real_catalog(
+        catalog_path=catalog_path,
+        include_invalid=False,
+        include_extended=include_extended,
+    )
     return loaded["stats"]

@@ -811,7 +811,10 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
         *,
         queries: Optional[Sequence[str]] = None,
         query: Optional[str] = None,
+        identifiers: Optional[Sequence[str]] = None,
         limit: int = 20,
+        max_pages_per_query: int = 10,
+        rows_per_page: Optional[int] = None,
         timeout_sec: float = 15.0,
         max_retries: int = 3,
         backoff_base_sec: float = 0.5,
@@ -824,9 +827,18 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
             self.queries = [q for q in queries if q and q.strip()]
         elif query is not None:
             self.queries = [query]
+        elif identifiers is not None:
+            self.queries = []
         else:
             self.queries = [self.DEFAULT_QUERY]
+        self.identifiers = [str(i).strip() for i in (identifiers or []) if str(i).strip()]
         self.limit = max(1, int(limit))
+        self.max_pages_per_query = max(1, int(max_pages_per_query))
+        self.rows_per_page = (
+            max(1, min(100, int(rows_per_page)))
+            if rows_per_page is not None
+            else None
+        )
         self.timeout_sec = timeout_sec
         self.max_retries = max_retries
         self.backoff_base_sec = backoff_base_sec
@@ -862,6 +874,159 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
                 by_stem[stem] = (prio, fobj, ext.lstrip("."))
         return [{"file": v[1], "format": v[2], "stem": k} for k, v in by_stem.items()]
 
+    def _fetch_item_records(
+        self,
+        client: httpx.Client,
+        identifier: str,
+        doc: Dict[str, Any],
+        seen_identifiers: Set[str],
+        skipped_counts: Dict[str, int],
+        remaining_limit: int,
+    ) -> List[Dict[str, Any]]:
+        """Fetch and normalize all compliant audio tracks for a single Internet Archive identifier."""
+        if not identifier or identifier in seen_identifiers or remaining_limit <= 0:
+            return []
+        seen_identifiers.add(identifier)
+
+        try:
+            meta_resp = _http_request_with_retries(
+                client,
+                "GET",
+                self.METADATA_URL_TEMPLATE.format(identifier=quote(identifier, safe="")),
+                headers={"User-Agent": self.user_agent},
+                max_retries=self.max_retries,
+                backoff_base_sec=self.backoff_base_sec,
+                sleep_fn=self._sleep_fn,
+            )
+            meta_payload = meta_resp.json()
+        except Exception:
+            skipped_counts["metadata_fetch_error"] += 1
+            return []
+
+        meta = meta_payload.get("metadata") or {}
+        files = meta_payload.get("files") or []
+
+        raw_license = meta.get("license") or doc.get("license") or ""
+        if isinstance(raw_license, list):
+            raw_license = raw_license[0] if raw_license else ""
+        raw_license_url = meta.get("licenseurl") or doc.get("licenseurl") or ""
+        if isinstance(raw_license_url, list):
+            raw_license_url = raw_license_url[0] if raw_license_url else ""
+
+        license_id = normalize_license_id(str(raw_license), str(raw_license_url))
+        if license_id not in {"CC0-1.0", "PDM-1.0", "CC-BY-3.0", "CC-BY-4.0"}:
+            skipped_counts["bad_or_unverified_license"] += 1
+            return []
+
+        item_title = meta.get("title") or doc.get("title") or identifier
+        if isinstance(item_title, list):
+            item_title = item_title[0] if item_title else identifier
+        item_creator = meta.get("creator") or doc.get("creator") or "Internet Archive Contributor"
+        if isinstance(item_creator, list):
+            item_creator = ", ".join(str(x) for x in item_creator if x)
+        item_desc = meta.get("description") or doc.get("description") or ""
+        if isinstance(item_desc, list):
+            item_desc = " ".join(str(x) for x in item_desc)
+        raw_subject = meta.get("subject") or doc.get("subject") or []
+        if isinstance(raw_subject, str):
+            tags = [s.strip() for s in re.split(r"[;,]", raw_subject) if s.strip()]
+        elif isinstance(raw_subject, list):
+            tags = [str(s).strip() for s in raw_subject if str(s).strip()]
+        else:
+            tags = []
+
+        if is_cover_song_metadata(item_title, item_desc, tags, item_creator):
+            skipped_counts["cover_song_filtered"] += 1
+            return []
+
+        selected_files = self._select_audio_files(files)
+        if not selected_files:
+            skipped_counts["no_playable_audio_files"] += 1
+            return []
+
+        raw_lang = meta.get("language") or doc.get("language") or ""
+        if isinstance(raw_lang, list):
+            raw_lang = raw_lang[0] if raw_lang else ""
+        language, region = _infer_language_and_region(raw_lang, tags)
+        genre = tags[0].lower() if tags else "eclectic"
+
+        item_records: List[Dict[str, Any]] = []
+        for entry in selected_files:
+            if len(item_records) >= remaining_limit:
+                break
+            fobj = entry["file"]
+            filename = str(fobj["name"])
+            file_title = str(fobj.get("title") or "").strip() or (
+                str(item_title) if len(selected_files) == 1 else Path(filename).stem.replace("_", " ")
+            )
+            if is_cover_song_metadata(file_title):
+                skipped_counts["cover_song_filtered"] += 1
+                continue
+
+            artist_name = str(fobj.get("creator") or item_creator).strip() or "Unknown Artist"
+            duration_sec = _parse_duration_sec(fobj.get("length"))
+            size_bytes = int(fobj.get("size") or 0)
+            encoded_file = quote(filename.lstrip("/"), safe="/")
+            audio_url = self.DOWNLOAD_URL_TEMPLATE.format(
+                identifier=quote(identifier, safe=""),
+                filename=encoded_file,
+            )
+            stem_slug = _slugify(entry["stem"])
+            track_id = (
+                f"ia_{_slugify(identifier, 40)}"
+                if len(selected_files) == 1
+                else f"ia_{_slugify(identifier, 32)}_{stem_slug}"
+            )
+            canonical_license_url = str(raw_license_url or "").strip() or {
+                "CC0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "PDM-1.0": "https://creativecommons.org/publicdomain/mark/1.0/",
+                "CC-BY-3.0": "https://creativecommons.org/licenses/by/3.0/",
+                "CC-BY-4.0": "https://creativecommons.org/licenses/by/4.0/",
+            }[license_id]
+
+            attribution = f"{artist_name} - {file_title} ({license_id}, Internet Archive: {identifier})"
+            dims = derive_16d_dimensions_from_metadata(
+                genre=genre,
+                tags=tags,
+                duration_sec=duration_sec,
+                language=language,
+                region=region,
+                description=str(item_desc),
+            )
+
+            item_records.append({
+                "track_id": track_id,
+                "source_id": self.source_name,
+                "source_record_id": identifier,
+                "source_url": f"https://archive.org/details/{quote(identifier, safe='')}",
+                "artist_name": artist_name,
+                "track_name": file_title,
+                "album": str(item_title),
+                "region": region,
+                "genre": genre,
+                "subgenre": " · ".join(tags[:2]).lower() if tags else genre,
+                "language": language,
+                "mood_tags": tags[:5],
+                "duration_sec": duration_sec,
+                "audio_format": entry["format"],
+                "file_size_bytes": size_bytes,
+                "audio_url": audio_url,
+                "preview_url": audio_url,
+                "source_audio_url": audio_url,
+                "audio_verified": True,
+                "availability_state": "verified_playable",
+                "is_preview_only": False,
+                "license": license_id,
+                "license_id": license_id,
+                "license_url": canonical_license_url,
+                "usage_rights": license_id,
+                "attribution": attribution,
+                "provenance": f"{self.source_name}:{identifier}",
+                "dimensions": dims,
+                "dimensions_source": "metadata_heuristic_v1",
+            })
+        return item_records
+
     def fetch_records(self) -> List[Dict[str, Any]]:
         owns_client = self._http_client is None
         client = self._http_client or httpx.Client(
@@ -877,173 +1042,75 @@ class InternetArchiveCatalogAdapter(CatalogSourceAdapter):
             "metadata_fetch_error": 0,
         }
         seen_identifiers: Set[str] = set()
+        rows = (
+            self.rows_per_page
+            if self.rows_per_page is not None
+            else min(max(self.limit * 2, 10), 100)
+        )
 
         try:
+            for identifier in self.identifiers:
+                if len(records) >= self.limit:
+                    break
+                records.extend(
+                    self._fetch_item_records(
+                        client,
+                        identifier,
+                        {},
+                        seen_identifiers,
+                        skipped_counts,
+                        self.limit - len(records),
+                    )
+                )
+
             for q in self.queries:
                 if len(records) >= self.limit:
                     break
-                params = {
-                    "q": q,
-                    "fl[]": ["identifier", "title", "creator", "licenseurl", "subject", "description", "language", "date"],
-                    "rows": min(max(self.limit * 2, 10), 100),
-                    "page": 1,
-                    "output": "json",
-                }
-                search_resp = _http_request_with_retries(
-                    client,
-                    "GET",
-                    self.SEARCH_URL,
-                    params=params,
-                    headers={"User-Agent": self.user_agent},
-                    max_retries=self.max_retries,
-                    backoff_base_sec=self.backoff_base_sec,
-                    sleep_fn=self._sleep_fn,
-                )
-                docs = search_resp.json().get("response", {}).get("docs", [])
-
-                for doc in docs:
+                for page in range(1, self.max_pages_per_query + 1):
                     if len(records) >= self.limit:
                         break
-                    identifier = str(doc.get("identifier") or "").strip()
-                    if not identifier or identifier in seen_identifiers:
-                        continue
-                    seen_identifiers.add(identifier)
+                    params = {
+                        "q": q,
+                        "fl[]": ["identifier", "title", "creator", "licenseurl", "subject", "description", "language", "date"],
+                        "rows": rows,
+                        "page": page,
+                        "output": "json",
+                    }
+                    search_resp = _http_request_with_retries(
+                        client,
+                        "GET",
+                        self.SEARCH_URL,
+                        params=params,
+                        headers={"User-Agent": self.user_agent},
+                        max_retries=self.max_retries,
+                        backoff_base_sec=self.backoff_base_sec,
+                        sleep_fn=self._sleep_fn,
+                    )
+                    resp_body = search_resp.json().get("response", {})
+                    docs = resp_body.get("docs", [])
+                    num_found = resp_body.get("numFound")
+                    if not docs:
+                        break
 
-                    try:
-                        meta_resp = _http_request_with_retries(
-                            client,
-                            "GET",
-                            self.METADATA_URL_TEMPLATE.format(identifier=quote(identifier, safe="")),
-                            headers={"User-Agent": self.user_agent},
-                            max_retries=self.max_retries,
-                            backoff_base_sec=self.backoff_base_sec,
-                            sleep_fn=self._sleep_fn,
-                        )
-                        meta_payload = meta_resp.json()
-                    except Exception:
-                        skipped_counts["metadata_fetch_error"] += 1
-                        continue
-
-                    meta = meta_payload.get("metadata") or {}
-                    files = meta_payload.get("files") or []
-
-                    raw_license = meta.get("license") or doc.get("license") or ""
-                    if isinstance(raw_license, list):
-                        raw_license = raw_license[0] if raw_license else ""
-                    raw_license_url = meta.get("licenseurl") or doc.get("licenseurl") or ""
-                    if isinstance(raw_license_url, list):
-                        raw_license_url = raw_license_url[0] if raw_license_url else ""
-
-                    license_id = normalize_license_id(str(raw_license), str(raw_license_url))
-                    if license_id not in {"CC0-1.0", "PDM-1.0", "CC-BY-3.0", "CC-BY-4.0"}:
-                        skipped_counts["bad_or_unverified_license"] += 1
-                        continue
-
-                    item_title = meta.get("title") or doc.get("title") or identifier
-                    if isinstance(item_title, list):
-                        item_title = item_title[0] if item_title else identifier
-                    item_creator = meta.get("creator") or doc.get("creator") or "Internet Archive Contributor"
-                    if isinstance(item_creator, list):
-                        item_creator = ", ".join(str(x) for x in item_creator if x)
-                    item_desc = meta.get("description") or doc.get("description") or ""
-                    if isinstance(item_desc, list):
-                        item_desc = " ".join(str(x) for x in item_desc)
-                    raw_subject = meta.get("subject") or doc.get("subject") or []
-                    if isinstance(raw_subject, str):
-                        tags = [s.strip() for s in re.split(r"[;,]", raw_subject) if s.strip()]
-                    elif isinstance(raw_subject, list):
-                        tags = [str(s).strip() for s in raw_subject if str(s).strip()]
-                    else:
-                        tags = []
-
-                    if is_cover_song_metadata(item_title, item_desc, tags, item_creator):
-                        skipped_counts["cover_song_filtered"] += 1
-                        continue
-
-                    selected_files = self._select_audio_files(files)
-                    if not selected_files:
-                        skipped_counts["no_playable_audio_files"] += 1
-                        continue
-
-                    raw_lang = meta.get("language") or doc.get("language") or ""
-                    if isinstance(raw_lang, list):
-                        raw_lang = raw_lang[0] if raw_lang else ""
-                    language, region = _infer_language_and_region(raw_lang, tags)
-                    genre = tags[0].lower() if tags else "eclectic"
-
-                    for entry in selected_files:
+                    for doc in docs:
                         if len(records) >= self.limit:
                             break
-                        fobj = entry["file"]
-                        filename = str(fobj["name"])
-                        file_title = str(fobj.get("title") or "").strip() or (
-                            str(item_title) if len(selected_files) == 1 else Path(filename).stem.replace("_", " ")
-                        )
-                        if is_cover_song_metadata(file_title):
-                            skipped_counts["cover_song_filtered"] += 1
-                            continue
-
-                        artist_name = str(fobj.get("creator") or item_creator).strip() or "Unknown Artist"
-                        duration_sec = _parse_duration_sec(fobj.get("length"))
-                        size_bytes = int(fobj.get("size") or 0)
-                        encoded_file = quote(filename.lstrip("/"), safe="/")
-                        audio_url = self.DOWNLOAD_URL_TEMPLATE.format(
-                            identifier=quote(identifier, safe=""),
-                            filename=encoded_file,
-                        )
-                        stem_slug = _slugify(entry["stem"])
-                        track_id = (
-                            f"ia_{_slugify(identifier, 40)}"
-                            if len(selected_files) == 1
-                            else f"ia_{_slugify(identifier, 32)}_{stem_slug}"
-                        )
-                        canonical_license_url = str(raw_license_url or "").strip() or {
-                            "CC0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
-                            "PDM-1.0": "https://creativecommons.org/publicdomain/mark/1.0/",
-                            "CC-BY-3.0": "https://creativecommons.org/licenses/by/3.0/",
-                            "CC-BY-4.0": "https://creativecommons.org/licenses/by/4.0/",
-                        }[license_id]
-
-                        attribution = f"{artist_name} - {file_title} ({license_id}, Internet Archive: {identifier})"
-                        dims = derive_16d_dimensions_from_metadata(
-                            genre=genre,
-                            tags=tags,
-                            duration_sec=duration_sec,
-                            language=language,
-                            region=region,
-                            description=str(item_desc),
+                        identifier = str(doc.get("identifier") or "").strip()
+                        records.extend(
+                            self._fetch_item_records(
+                                client,
+                                identifier,
+                                doc,
+                                seen_identifiers,
+                                skipped_counts,
+                                self.limit - len(records),
+                            )
                         )
 
-                        records.append({
-                            "track_id": track_id,
-                            "source_id": self.source_name,
-                            "source_record_id": identifier,
-                            "source_url": f"https://archive.org/details/{quote(identifier, safe='')}",
-                            "artist_name": artist_name,
-                            "track_name": file_title,
-                            "album": str(item_title),
-                            "region": region,
-                            "genre": genre,
-                            "subgenre": " · ".join(tags[:2]).lower() if tags else genre,
-                            "language": language,
-                            "mood_tags": tags[:5],
-                            "duration_sec": duration_sec,
-                            "audio_format": entry["format"],
-                            "file_size_bytes": size_bytes,
-                            "audio_url": audio_url,
-                            "preview_url": audio_url,
-                            "audio_verified": True,
-                            "availability_state": "verified_playable",
-                            "is_preview_only": False,
-                            "license": license_id,
-                            "license_id": license_id,
-                            "license_url": canonical_license_url,
-                            "usage_rights": license_id,
-                            "attribution": attribution,
-                            "provenance": f"{self.source_name}:{identifier}",
-                            "dimensions": dims,
-                            "dimensions_source": "metadata_heuristic_v1",
-                        })
+                    if len(docs) < rows:
+                        break
+                    if num_found is not None and page * rows >= int(num_found):
+                        break
 
             self.last_status = {
                 "status": "ok",

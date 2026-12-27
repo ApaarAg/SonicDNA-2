@@ -31,7 +31,11 @@ from urllib.parse import unquote
 from audit_catalog_truth import CLIPS_DIR, inspect_audio_asset
 from catalog_pipeline import PLAYABLE_AVAILABILITY_STATES
 from independent_catalog import INDEPENDENT_CATALOG
-from real_catalog import DEFAULT_REAL_CATALOG_PATH, validate_real_catalog_record
+from real_catalog import (
+    DEFAULT_EXTENDED_REAL_CATALOG_PATH,
+    DEFAULT_REAL_CATALOG_PATH,
+    validate_real_catalog_record,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parent
 DEFAULT_ASSESSMENT_CATALOG_PATH = BACKEND_DIR / "data" / "assessment_catalog.json"
@@ -171,6 +175,7 @@ def run_m9_asset_audit(
     clips_dir: Optional[Path] = None,
     assessment_catalog_path: Optional[Path] = None,
     real_catalog_path: Optional[Path] = None,
+    real_extended_catalog_path: Optional[Path] = None,
     real_assessment_catalog_path: Optional[Path] = None,
     legacy_catalog: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
@@ -185,6 +190,11 @@ def run_m9_asset_audit(
         Path(real_catalog_path)
         if real_catalog_path is not None
         else DEFAULT_REAL_CATALOG_PATH
+    )
+    eff_real_ext_path: Optional[Path] = (
+        Path(real_extended_catalog_path)
+        if real_extended_catalog_path is not None
+        else (DEFAULT_EXTENDED_REAL_CATALOG_PATH if real_catalog_path is None else None)
     )
     eff_real_assess_path = (
         Path(real_assessment_catalog_path)
@@ -298,6 +308,22 @@ def run_m9_asset_audit(
                 ),
             )
 
+    # 4b. Extended real music catalog (`backend/data/real_music_catalog_extended.json`) if present
+    real_extended_present = bool(eff_real_ext_path is not None and eff_real_ext_path.exists())
+    if real_extended_present and eff_real_ext_path is not None:
+        ext_payload = json.loads(eff_real_ext_path.read_text(encoding="utf-8"))
+        ext_rows = ext_payload if isinstance(ext_payload, list) else (ext_payload.get("tracks") or [])
+        for row in ext_rows:
+            _record(
+                "real_music_catalog_extended",
+                _classify_real_record(
+                    row,
+                    source_file_label=str(eff_real_ext_path),
+                    clips_dir=eff_clips_dir,
+                    backend_dir=eff_real_ext_path.parent.parent,
+                ),
+            )
+
     # 5. Real assessment catalog (`backend/data/real_assessment_catalog.json`) if present
     real_assess_present = eff_real_assess_path.exists()
     if real_assess_present:
@@ -336,6 +362,7 @@ def run_m9_asset_audit(
             "legacy_independent_catalog_count": len(eff_legacy),
             "assessment_catalog_present": eff_assess_path.exists(),
             "real_music_catalog_present": real_catalog_present,
+            "real_music_catalog_extended_present": real_extended_present,
             "real_assessment_catalog_present": real_assess_present,
         },
         "summary": {

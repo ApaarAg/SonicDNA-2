@@ -70,6 +70,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional custom Internet Archive search query.",
     )
     parser.add_argument(
+        "--ia-identifiers",
+        type=str,
+        default=None,
+        help="Optional comma-separated Internet Archive item identifiers.",
+    )
+    parser.add_argument(
+        "--ia-max-pages",
+        type=int,
+        default=10,
+        help="Maximum search result pages per Internet Archive query (default: 10).",
+    )
+    parser.add_argument(
         "--mb-query",
         type=str,
         default="tag:ambient OR tag:electronic OR tag:jazz",
@@ -134,10 +146,17 @@ def run_ingestion_from_args(
                 continue
             adapters.append(JsonCatalogAdapter(json_path=args.seed_json))
         elif src == "ia":
+            ia_idents = (
+                [s.strip() for s in str(args.ia_identifiers).split(",") if s.strip()]
+                if getattr(args, "ia_identifiers", None)
+                else None
+            )
             adapters.append(
                 InternetArchiveCatalogAdapter(
                     query=args.ia_query,
+                    identifiers=ia_idents,
                     limit=args.limit,
+                    max_pages_per_query=getattr(args, "ia_max_pages", 10),
                 )
             )
         elif src == "jamendo":
