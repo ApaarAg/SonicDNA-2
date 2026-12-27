@@ -138,3 +138,25 @@
   - Review fixes (`2fa6c5d` + `982bb2d`): added `threading.RLock` + per-user error isolation in `PlaybackService`, gated global URL/state mutation on `_require_admin_token`, added `"/validation"` to `Cache-Control: no-store`, prioritized verified real tracks ahead of regional illustrative pools at index 0, rejected empty `audio_source`, and completed `assessment_get_state` step checks.
 - **Wave 3 QA & Dependencies (`dd32756`):**
   - Added `miniaudio>=1.60,<2.0.0` to `backend/requirements.txt` and created `backend/test_m9_real_catalog_playback.py` (`211 passed` full pytest suite + `4 passed` live E2E suite).
+
+---
+
+## M10 Real Music Discovery, Playlist Engine, Live Gemini & GitHub Workflow (`b278ecb` .. `ce10077`)
+
+### Wave 1 — 534-Track Real Catalog Expansion, Gemini NL/CI Hardening & Playlist Intelligence Engine
+- **`m10/catalog-expansion-real-music` (`b278ecb`):**
+  - Created `backend/expand_catalog_m10.py` and `backend/data/real_music_catalog_extended.json` (**510** verified playable Internet Archive `.mp3` recordings verified via SSRF-checked HTTP Range probes + `miniaudio` decode + pure-NumPy DSP analysis `dsp_measured_range_sample`, `0` probe failures), expanding merged catalog from `24` to **`534`** verified playable recordings (`546` total counting `12` real assessment clips).
+  - Updated `backend/catalog_pipeline.py` (multi-page `/advancedsearch.php` pagination), `backend/real_catalog.py` (deduplicated merge of core + extended catalogs), `backend/ingest_catalog.py` (`--ia-identifiers`, `--ia-max-pages`), `backend/audit_m9_assets.py` (`real_music_catalog_extended` bucket: `846` total classified), and added `backend/test_m10_catalog_expansion.py`.
+- **`m10/gemini-nl-and-github-ci` (`64de0e0` -> merged `6297752`):**
+  - Expanded `backend/gemini_adapter.py` & `backend/gemini_service.py`: added verified real-catalog provenances to Spotify boundary, non-retryable fail-fast auth classification (`401`/`403`), `429`/timeout retry backoff without secret leaks, `get_status()`, `verify_live_connectivity()`, `parse_nl_music_request` (prompt-injection stripping + strict dimension validation + deterministic fallback), `generate_playlist_metadata` (grounded track ID filtering), and `explain_nl_recommendations`.
+  - Updated `.github/workflows/ci.yml` (workspace secret check, `--ignore=test_live_e2e_suite.py`, fork-isolated `gemini-live-integration` job forwarding `GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}`), `.env.example`, and `backend/.env.production.example`.
+  - Created `backend/test_m10_gemini_and_nl.py` and credential-gated `backend/test_m10_gemini_live.py`.
+- **`m10/playlist-intelligence-and-nl-api` (`baf76f4`, `d59353a` -> merged `6772ede` + `97f09ce`):**
+  - Extended `GeneratedPlaylist` ORM & idempotent SQLite/PostgreSQL migrations (`migrate_database()`, regex-guarded `_ensure_column`), URL/query-secret sanitization in `sanitize_playlist_for_persistence`, and strict ownership CRUD helpers (`get_playlist_for_owner`, `rename_or_update_playlist`, `add_track_to_playlist`, `remove_track_from_playlist`, `reorder_playlist_tracks`, `duplicate_generated_playlist`, `delete_generated_playlist`) in `backend/app_database.py`.
+  - Added `generate_intelligent_playlist` and `find_similar_tracks` in `backend/playlist_generator.py` with word/tag-boundary genre filtering, duration-only `shortfall` reporting, artist caps, real-duration budgeting, and `gradual_build`/`cooldown`/`peak_wave`/`steady` sequencing. Created `backend/test_m10_playlist_engine.py`.
+
+### Wave 2 — Backend NL/Playlist APIs, Playback Wiring & Frontend Discovery/Mini-Player (`8108ba4` .. `ce10077`)
+- **`m10/frontend-m10-discovery-and-playlists` (`d8ad107`):**
+  - Upgraded `frontend/index.html` with `#ai-gemini-status-badge`, `#nl-discovery-panel` (`#nl-query-input`, `#nl-discover-btn`, intent pills, shortfall banner, `#nl-save-playlist-btn`), `#similar-tracks-drawer`, `#catalog-search-input`, `#pl-workspace` / `#pl-builder-form` / `#pl-editor-panel` (save/rename/reorder/add/remove/duplicate/regenerate/delete), honest Spotify pending gating (`syncSpotifyExportButton`), and persistent bottom `#sonic-mini-player` (removing fake `#nowPlaying` strings).
+- **`m10/nl-discovery-playlist-api` (`dbd3d1c` -> merged `8108ba4` + `ce10077`):**
+  - Created `backend/nl_discovery.py` and wired `GET /ai/gemini/status`, `POST /recommendations/nl`, `GET /recommendations/similar/{track_id}`, all 11 ownership-enforced `/playlists/*` endpoints, 534-track `playback_service` loading, `.ogg` mime inference in `recommendations.py`, `_extract_session_token` `X-Session-Token` parity in `main.py`, tightened non-fork CI expression + `.dockerignore` `.ENV` exclusions, and `backend/test_m10_nl_and_playlists_api.py`.
