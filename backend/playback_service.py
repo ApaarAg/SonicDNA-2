@@ -34,6 +34,7 @@ import json
 import math
 import re
 import socket
+import threading
 import wave
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -350,8 +351,10 @@ class PlaybackService:
     ) -> None:
         self.data_dir = Path(data_dir) if data_dir is not None else DATA_DIR
         self.verify_disk_assets = verify_disk_assets
+        self._playback_lock = threading.RLock()
         self._records_by_id: Dict[str, Dict[str, Any]] = {}
         self._error_registry: Dict[str, Dict[str, str]] = {}
+        self._user_error_registry: Dict[Tuple[str, str], str] = {}
 
         self._mount_map: Dict[str, Path] = {
             "/real-audio/": (self.data_dir / "real_catalog_previews").resolve(),
@@ -379,24 +382,48 @@ class PlaybackService:
         return len(items)
 
     def register_records(self, records: Iterable[Dict[str, Any]]) -> None:
-        for rec in records:
-            tid = str(rec.get("track_id") or rec.get("asset_id") or "").strip()
-            if tid:
-                self._records_by_id[tid] = dict(rec)
+        with self._playback_lock:
+            for rec in records:
+                tid = str(rec.get("track_id") or rec.get("asset_id") or "").strip()
+                if tid:
+                    self._records_by_id[tid] = dict(rec)
 
-    def report_playback_error(self, track_id: str, reason: str = "playback_stream_error") -> PlaybackResolution:
+    def has_record(self, track_id: str) -> bool:
+        tid = str(track_id or "").strip()
+        with self._playback_lock:
+            return bool(tid and tid in self._records_by_id)
+
+    def get_record(self, track_id: str) -> Optional[Dict[str, Any]]:
+        tid = str(track_id or "").strip()
+        with self._playback_lock:
+            rec = self._records_by_id.get(tid)
+            return dict(rec) if rec is not None else None
+
+    def report_playback_error(
+        self,
+        track_id: str,
+        reason: str = "playback_stream_error",
+        user_id: Optional[str] = None,
+    ) -> PlaybackResolution:
         """
         Record a runtime playback / expired-URL error so subsequent resolutions
         cleanly return `temporarily_unavailable` instead of falling back to fake audio.
+        When `user_id` is supplied, isolate the transient error to `(user_id, track_id)`
+        so one listener cannot poison the global catalog for other listeners.
         """
-        tid = str(track_id).strip()
-        clean_reason = str(reason or "playback_stream_error").strip()
-        self._error_registry[tid] = {
-            "reason": clean_reason,
-            "reported_at_utc": datetime.now(timezone.utc).isoformat(),
-        }
-        rec = self._records_by_id.get(tid, {"track_id": tid})
-        return self.resolve_track(rec)
+        with self._playback_lock:
+            tid = str(track_id).strip()
+            clean_reason = str(reason or "playback_stream_error").strip()
+            uid = str(user_id).strip() if user_id is not None else ""
+            if uid:
+                self._user_error_registry[(uid, tid)] = clean_reason
+            else:
+                self._error_registry[tid] = {
+                    "reason": clean_reason,
+                    "reported_at_utc": datetime.now(timezone.utc).isoformat(),
+                }
+            rec = dict(self._records_by_id.get(tid, {"track_id": tid}))
+            return self.resolve_track(rec, user_id=uid or None)
 
     def recover_track(
         self,
@@ -404,18 +431,55 @@ class PlaybackService:
         *,
         new_playback_url: Optional[str] = None,
         new_availability_state: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> PlaybackResolution:
-        """Clear a transient playback error (e.g. after refreshing an expired URL)."""
-        tid = str(track_id).strip()
-        self._error_registry.pop(tid, None)
-        rec = dict(self._records_by_id.get(tid, {"track_id": tid}))
-        if new_playback_url is not None:
-            rec["playback_url"] = new_playback_url
-        if new_availability_state is not None:
-            rec["availability_state"] = new_availability_state
-        if tid in self._records_by_id:
-            self._records_by_id[tid] = rec
-        return self.resolve_track(rec)
+        """
+        Clear a transient playback error (per-user when `user_id` is provided, or
+        globally when `user_id` is None). Validates `new_availability_state` and
+        `new_playback_url` before mutating any catalog state.
+        """
+        with self._playback_lock:
+            tid = str(track_id).strip()
+            uid = str(user_id).strip() if user_id is not None else ""
+
+            if new_availability_state is not None:
+                clean_state = str(new_availability_state).strip()
+                if clean_state not in AVAILABILITY_STATES:
+                    raise ValueError(f"Unrecognized availability state: {new_availability_state}")
+            else:
+                clean_state = None
+
+            if new_playback_url is not None:
+                clean_url = str(new_playback_url).strip()
+                if not clean_url:
+                    raise ValueError("new_playback_url cannot be empty.")
+                spotify_err = _detect_spotify_contamination({"playback_url": clean_url})
+                if spotify_err:
+                    raise ValueError(f"Rejected unsafe recovery playback URL: {spotify_err}")
+                url_kind, _, url_err = self._validate_candidate_url(clean_url)
+                if url_kind == "invalid" or url_err is not None:
+                    raise ValueError(f"Rejected unsafe recovery playback URL: {url_err or 'invalid_playback_url'}")
+            else:
+                clean_url = None
+
+            if uid:
+                self._user_error_registry.pop((uid, tid), None)
+                rec = dict(self._records_by_id.get(tid, {"track_id": tid}))
+                return self.resolve_track(rec, user_id=uid)
+
+            self._error_registry.pop(tid, None)
+            if clean_url is not None or clean_state is not None:
+                stale_user_keys = [k for k in self._user_error_registry if k[1] == tid]
+                for k in stale_user_keys:
+                    self._user_error_registry.pop(k, None)
+            rec = dict(self._records_by_id.get(tid, {"track_id": tid}))
+            if clean_url is not None:
+                rec["playback_url"] = clean_url
+            if clean_state is not None:
+                rec["availability_state"] = clean_state
+            if tid in self._records_by_id:
+                self._records_by_id[tid] = rec
+            return self.resolve_track(rec)
 
     def _resolve_local_file(self, url_or_path: str) -> Tuple[Optional[Path], Optional[str]]:
         """
@@ -501,26 +565,28 @@ class PlaybackService:
             str(source_id).strip() if source_id else None,
         )
 
-    def resolve_by_id(self, track_id: str) -> PlaybackResolution:
-        tid = str(track_id).strip()
-        if tid not in self._records_by_id:
-            return PlaybackResolution(
-                track_id=tid,
-                availability_state="temporarily_unavailable",
-                playable=False,
-                playback_url=None,
-                is_preview=False,
-                duration_sec=None,
-                license_id=None,
-                attribution=None,
-                source_id=None,
-                mime_type=None,
-                error_reason="track_not_found",
-            )
-        return self.resolve_track(self._records_by_id[tid])
+    def resolve_by_id(self, track_id: str, user_id: Optional[str] = None) -> PlaybackResolution:
+        with self._playback_lock:
+            tid = str(track_id).strip()
+            if tid not in self._records_by_id:
+                return PlaybackResolution(
+                    track_id=tid,
+                    availability_state="temporarily_unavailable",
+                    playable=False,
+                    playback_url=None,
+                    is_preview=False,
+                    duration_sec=None,
+                    license_id=None,
+                    attribution=None,
+                    source_id=None,
+                    mime_type=None,
+                    error_reason="track_not_found",
+                )
+            return self.resolve_track(dict(self._records_by_id[tid]), user_id=user_id)
 
-    def resolve_track(self, record: Dict[str, Any]) -> PlaybackResolution:
+    def resolve_track(self, record: Dict[str, Any], user_id: Optional[str] = None) -> PlaybackResolution:
         tid = str(record.get("track_id") or record.get("asset_id") or "").strip()
+        uid = str(user_id).strip() if user_id is not None else ""
         license_id, attribution, source_id = self._extract_license_info(record)
         duration_raw = record.get("duration_sec")
         duration_sec = float(duration_raw) if isinstance(duration_raw, (int, float)) else None
@@ -536,9 +602,28 @@ class PlaybackService:
         )
         candidate_url = str(candidate_url_raw).strip() or None
 
-        # 1. Runtime error registry (expired URL / stream failure)
-        if tid and tid in self._error_registry:
-            err = self._error_registry[tid]["reason"]
+        # 1. Runtime error registry (per-user first, then global expired URL / stream failure)
+        with self._playback_lock:
+            user_err = self._user_error_registry.get((uid, tid)) if (tid and uid) else None
+            global_err_entry = self._error_registry.get(tid) if tid else None
+
+        if user_err is not None:
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="temporarily_unavailable",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=user_err,
+            )
+
+        if global_err_entry is not None:
+            err = global_err_entry["reason"]
             return PlaybackResolution(
                 track_id=tid,
                 availability_state="temporarily_unavailable",

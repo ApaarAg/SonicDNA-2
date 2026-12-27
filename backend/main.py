@@ -25,7 +25,7 @@ import urllib.parse
 from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
@@ -82,6 +82,8 @@ from adaptive_assessment import (
 )
 from assessment_audio import load_assessment_catalog as load_audio_catalog
 from gemini_adapter import GeminiProviderAdapter, SonicDnaExplanationResponse
+from playback_service import PlaybackService
+from real_catalog import get_real_catalog_stats, load_real_catalog
 from preference_schema import (
     ContradictionRecord,
     DIMENSION_METADATA,
@@ -556,9 +558,9 @@ async def production_safety_headers(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     path = request.url.path
-    if path.startswith(("/audio", "/assessment-audio", "/static")):
+    if path.startswith(("/audio", "/assessment-audio", "/real-audio", "/real-assessment-audio", "/static")):
         response.headers.setdefault("Cache-Control", "public, max-age=86400")
-    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile")):
+    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile", "/playback", "/catalog", "/validation")):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
@@ -577,6 +579,21 @@ mimetypes.add_type("audio/wav", ".wav")
 ASSESSMENT_AUDIO_DIR = DATA_DIR / "assessment_audio"
 ASSESSMENT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/assessment-audio", StaticFiles(directory=str(ASSESSMENT_AUDIO_DIR)), name="assessment-audio")
+
+REAL_CATALOG_PREVIEWS_DIR = DATA_DIR / "real_catalog_previews"
+REAL_CATALOG_PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/real-audio", StaticFiles(directory=str(REAL_CATALOG_PREVIEWS_DIR)), name="real-audio")
+
+REAL_ASSESSMENT_AUDIO_DIR = DATA_DIR / "real_assessment_audio"
+REAL_ASSESSMENT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/real-assessment-audio", StaticFiles(directory=str(REAL_ASSESSMENT_AUDIO_DIR)), name="real-assessment-audio")
+
+# Module-level M9 verified playback service
+playback_service = PlaybackService(data_dir=DATA_DIR, verify_disk_assets=True)
+if (DATA_DIR / "real_music_catalog.json").exists():
+    playback_service.load_catalog_file(DATA_DIR / "real_music_catalog.json")
+if (DATA_DIR / "real_assessment_catalog.json").exists():
+    playback_service.load_catalog_file(DATA_DIR / "real_assessment_catalog.json")
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -897,6 +914,21 @@ def _require_admin_token(request: Request) -> None:
             provided = auth_header[7:].strip()
     if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(status_code=401, detail="Invalid admin token.")
+
+
+def _is_valid_admin_request(request: Request, session_token: Optional[str] = None) -> bool:
+    """Return True only when SONICDNA_ADMIN_TOKEN is configured and matched by the request."""
+    expected = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
+    if not expected:
+        return False
+    provided = (request.headers.get("x-admin-token") or "").strip()
+    if not provided:
+        auth_header = request.headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            cand = auth_header[7:].strip()
+            if cand and cand != (session_token or ""):
+                provided = cand
+    return bool(provided and hmac.compare_digest(provided, expected))
 
 
 def _feedback_events_path() -> Path:
@@ -3335,7 +3367,15 @@ def _fallback_tracks(region_key: str, requested_limit: int) -> List[dict]:
         if key in seen:
             continue
         seen.add(key)
-        tracks.append(track)
+        clean_track = dict(track)
+        clean_track["preview_url"] = None
+        clean_track["playback_url"] = None
+        clean_track["audio_url"] = None
+        clean_track["playable"] = False
+        clean_track["playable_real_audio"] = False
+        clean_track["asset_class"] = "illustrative_metadata"
+        clean_track["availability_state"] = "metadata_only"
+        tracks.append(clean_track)
         if len(tracks) >= requested_limit:
             break
     return tracks
@@ -3418,14 +3458,61 @@ def _normalize_user_recommendation_track(
     match_score = track.get("match_score")
     if match_score is None:
         match_score = max(70, 97 - idx)
+
+    is_verified_real = (
+        track.get("asset_class") == "verified_real_recording"
+        and str(track.get("availability_state") or "").strip() in {"verified_playable", "verified_preview_only"}
+        and bool(track.get("playable_real_audio"))
+        and bool(track.get("playback_url") or track.get("audio_url"))
+    )
+    if is_verified_real:
+        playback_url = track.get("playback_url") or track.get("audio_url")
+        audio_url = playback_url
+        preview_url = None
+        playable = True
+        playable_real_audio = True
+        asset_class = "verified_real_recording"
+        availability_state = str(track.get("availability_state"))
+    else:
+        playback_url = None
+        audio_url = None
+        preview_url = None
+        playable = False
+        playable_real_audio = False
+        asset_class = "illustrative_metadata"
+        availability_state = "metadata_only"
+
+    normalized_uri = (
+        spotify_uri
+        if (isinstance(spotify_uri, str) and spotify_uri.strip())
+        else (f"sonicdna:track:{track_id}" if track_id else None)
+    )
     return {
         "id": track_id,
+        "track_id": track.get("track_id") or track_id,
         "title": title,
         "name": title,
         "artist": artist,
-        "preview_url": track.get("preview_url") or track.get("audio_url"),
-        "spotify_url": track.get("spotify_url") or track.get("external_url"),
-        "spotify_uri": spotify_uri or (f"spotify:track:{track_id}" if track_id else None),
+        "preview_url": preview_url,
+        "playback_url": playback_url,
+        "audio_url": audio_url,
+        "playable": playable,
+        "playable_real_audio": playable_real_audio,
+        "asset_class": asset_class,
+        "availability_state": availability_state,
+        "is_preview": bool(track.get("is_preview", False)) if is_verified_real else False,
+        "duration_sec": track.get("duration_sec"),
+        "license_id": track.get("license_id") if is_verified_real else None,
+        "license_url": track.get("license_url") if is_verified_real else None,
+        "attribution": track.get("attribution") if is_verified_real else None,
+        "source_id": track.get("source_id") if is_verified_real else None,
+        "source_url": track.get("source_url") if is_verified_real else None,
+        "provenance": track.get("provenance"),
+        "region_provenance": track.get("region_provenance"),
+        "feature_provenance": track.get("feature_provenance"),
+        "mime_type": track.get("mime_type") if is_verified_real else None,
+        "spotify_url": None,
+        "spotify_uri": normalized_uri,
         "bpm": bpm,
         "match_score": match_score,
         "reason": track.get("reason") or "Aligned with your sonic profile.",
@@ -4210,6 +4297,27 @@ class AssessmentStartPayload(BaseModel):
     mode: str = "standard"
     min_comparisons: int = 8
     max_comparisons: int = 30
+    audio_source: Optional[str] = "real_music"
+
+
+class PlaybackResolvePayload(BaseModel):
+    session_token: Optional[str] = None
+    track_id: Optional[str] = None
+    track: Optional[Dict[str, Any]] = None
+    verify_disk_assets: Optional[bool] = True
+
+
+class PlaybackErrorReportPayload(BaseModel):
+    session_token: Optional[str] = None
+    track_id: str
+    reason: str = "playback_stream_error"
+
+
+class PlaybackRecoverPayload(BaseModel):
+    session_token: Optional[str] = None
+    track_id: str
+    new_playback_url: Optional[str] = None
+    new_availability_state: Optional[str] = None
 
 
 class AssessmentComparePayload(BaseModel):
@@ -4485,14 +4593,213 @@ def _build_unified_profile_response(
     return response
 
 
+@app.get("/catalog/real")
+def get_real_music_catalog(
+    availability_state: Optional[str] = None,
+    genre: Optional[str] = None,
+    source_id: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Return verified real licensed catalog tracks strictly from real_catalog.py."""
+    loaded = load_real_catalog(include_invalid=False)
+    tracks = list(loaded.get("tracks") or [])
+
+    if availability_state:
+        target_state = availability_state.strip().lower()
+        tracks = [t for t in tracks if str(t.get("availability_state") or "").strip().lower() == target_state]
+    if genre:
+        target_genre = genre.strip().lower()
+        tracks = [
+            t
+            for t in tracks
+            if target_genre in str(t.get("genre") or "").lower()
+            or target_genre in str(t.get("subgenre") or "").lower()
+        ]
+    if source_id:
+        target_src = source_id.strip().lower()
+        tracks = [t for t in tracks if str(t.get("source_id") or "").strip().lower() == target_src]
+
+    sliced = tracks[:limit]
+    if not loaded.get("exists"):
+        empty_reason = "real_music_catalog_not_built"
+    elif not sliced:
+        empty_reason = "no_matching_tracks"
+    else:
+        empty_reason = None
+
+    return {
+        "catalog_version": loaded.get("schema_version", "1.0.0"),
+        "total_tracks": len(sliced),
+        "stats": loaded.get("stats") or get_real_catalog_stats(),
+        "tracks": sliced,
+        "empty_reason": empty_reason,
+    }
+
+
+def _enrich_resolution_response(resolution: Any, record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    res_dict = resolution.to_dict()
+    is_quarantined = res_dict.get("availability_state") == "quarantined"
+    rec = record or {}
+    res_dict["license_url"] = None if is_quarantined else rec.get("license_url")
+    res_dict["source_url"] = None if is_quarantined else rec.get("source_url")
+    return {
+        "resolution": res_dict,
+        **res_dict,
+    }
+
+
+@app.post("/playback/resolve")
+def resolve_playback(payload: PlaybackResolvePayload, request: Request):
+    """
+    Resolve a track or track_id through PlaybackService with disk asset verification
+    strictly enforced (`verify_disk_assets=True` cannot be bypassed by caller payload).
+    """
+    token = _extract_session_token(payload.session_token, request)
+    caller_user_id = resolve_session_token(token) if token else None
+
+    tid = str(payload.track_id or "").strip()
+    if payload.track is not None:
+        rec = dict(payload.track)
+        if tid and not rec.get("track_id") and not rec.get("asset_id"):
+            rec["track_id"] = tid
+        resolution = playback_service.resolve_track(rec, user_id=caller_user_id)
+        return _enrich_resolution_response(resolution, rec)
+
+    if not tid or not playback_service.has_record(tid):
+        raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
+
+    rec = playback_service.get_record(tid) or {}
+    resolution = playback_service.resolve_by_id(tid, user_id=caller_user_id)
+    return _enrich_resolution_response(resolution, rec)
+
+
+@app.post("/playback/report-error")
+def report_playback_error(payload: PlaybackErrorReportPayload, request: Request):
+    """
+    Record a transient playback error for a catalog track (authenticated users only).
+    Normal users record a per-user error so they cannot DoS/poison the global catalog
+    for other listeners; only admins (or confirmed missing disk files) mark globally.
+    """
+    user_id = _require_authenticated_user(payload.session_token, request)
+    tid = str(payload.track_id or "").strip()
+    if not tid or not playback_service.has_record(tid):
+        raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
+
+    rec = playback_service.get_record(tid) or {}
+    disk_check = playback_service.resolve_by_id(tid)
+    token = _extract_session_token(payload.session_token, request)
+    is_admin = _is_valid_admin_request(request, session_token=token)
+    missing_on_disk = (
+        not disk_check.playable
+        and str(disk_check.error_reason or "").startswith("audio_file_missing:")
+    )
+
+    if is_admin or missing_on_disk:
+        resolution = playback_service.report_playback_error(tid, reason=payload.reason)
+    else:
+        resolution = playback_service.report_playback_error(
+            tid,
+            reason=payload.reason,
+            user_id=user_id,
+        )
+    out = _enrich_resolution_response(resolution, rec)
+    out["ok"] = True
+    return out
+
+
+@app.post("/playback/recover")
+def recover_playback(payload: PlaybackRecoverPayload, request: Request):
+    """
+    Recover a catalog track from transient playback error (authenticated users only).
+    Normal users can only clear their own per-user error and re-verify the existing server
+    asset. Updating `new_playback_url` or setting a custom `new_availability_state`
+    requires admin authorization via `X-Admin-Token`.
+    """
+    user_id = _require_authenticated_user(payload.session_token, request)
+    tid = str(payload.track_id or "").strip()
+    if not tid or not playback_service.has_record(tid):
+        raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
+
+    existing_rec = playback_service.get_record(tid) or {}
+    custom_state_requested = (
+        payload.new_availability_state is not None
+        and str(payload.new_availability_state).strip() != "verified_playable"
+    )
+    is_global_mutation = (payload.new_playback_url is not None) or custom_state_requested
+
+    if is_global_mutation:
+        expected_admin = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
+        if not expected_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Admin privileges required to update catalog playback URL or state.",
+            )
+        token = _extract_session_token(payload.session_token, request)
+        provided_admin = (request.headers.get("x-admin-token") or "").strip()
+        if not provided_admin:
+            auth_header = request.headers.get("authorization") or ""
+            if auth_header.lower().startswith("bearer "):
+                cand = auth_header[7:].strip()
+                if cand and cand != (token or ""):
+                    provided_admin = cand
+        if not provided_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Admin privileges (X-Admin-Token) required to update catalog playback URL or state.",
+            )
+        _require_admin_token(request)
+
+        try:
+            resolution = playback_service.recover_track(
+                tid,
+                new_playback_url=payload.new_playback_url,
+                new_availability_state=payload.new_availability_state,
+                user_id=None,
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        updated_rec = playback_service.get_record(tid) or existing_rec
+        out = _enrich_resolution_response(resolution, updated_rec)
+        out["ok"] = True
+        return out
+
+    token = _extract_session_token(payload.session_token, request)
+    if _is_valid_admin_request(request, session_token=token) and payload.new_availability_state is None:
+        playback_service.recover_track(tid, user_id=None)
+    resolution = playback_service.recover_track(tid, user_id=user_id)
+    updated_rec = playback_service.get_record(tid) or existing_rec
+    out = _enrich_resolution_response(resolution, updated_rec)
+    out["ok"] = True
+    return out
+
+
 @app.get("/assessment/audio-catalog")
-def get_assessment_audio_catalog(request: Request, session_token: Optional[str] = None):
-    """Return the synthesized lossless assessment audio catalog metadata."""
+def get_assessment_audio_catalog(
+    request: Request,
+    session_token: Optional[str] = None,
+    audio_source: str = "synthetic_controlled",
+):
+    """Return the assessment audio catalog metadata for the requested audio_source."""
     _require_authenticated_user(session_token, request)
+    if audio_source == "real_music":
+        real_path = DATA_DIR / "real_assessment_catalog.json"
+        if not real_path.exists():
+            raise HTTPException(status_code=404, detail="Real assessment audio catalog not built.")
+        catalog = json.loads(real_path.read_text(encoding="utf-8"))
+        clips = catalog.get("clips", [])
+        return {
+            **catalog,
+            "audio_source": "real_music",
+            "clips": clips,
+            "count": len(clips),
+            "schema_version": catalog.get("schema_version", "1.0.0"),
+        }
+
     catalog = load_audio_catalog()
     clips = catalog.get("clips", [])
     return {
         **catalog,
+        "audio_source": "synthetic_controlled",
         "clips": clips,
         "count": len(clips),
         "schema_version": catalog.get("schema_version", "1.0.0"),
@@ -4507,13 +4814,31 @@ def assessment_start(payload: AssessmentStartPayload, request: Request):
         request,
         expected_user_id=(payload.user_id or None),
     )
+    requested_source = (
+        "real_music"
+        if payload.audio_source is None
+        else str(payload.audio_source).strip()
+    )
+    if requested_source not in ("real_music", "synthetic_controlled"):
+        raise HTTPException(
+            status_code=400,
+            detail="audio_source must be 'real_music' or 'synthetic_controlled'.",
+        )
+    effective_source = requested_source
+    if effective_source == "real_music" and not (DATA_DIR / "real_assessment_catalog.json").exists():
+        effective_source = "synthetic_controlled"
+
     min_c = max(1, min(int(payload.min_comparisons or 8), 30))
     max_c = max(min_c, min(int(payload.max_comparisons or 30), 60))
     assessment_id = str(uuid.uuid4())
     config = AssessmentConfig(min_comparisons=min_c, max_comparisons=max_c)
-    state = create_assessment_state(session_id=assessment_id, config=config)
+    state = create_assessment_state(
+        session_id=assessment_id,
+        config=config,
+        audio_source=effective_source,
+    )
 
-    catalog = aa_load_assessment_catalog()
+    catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
     pair_sel = select_next_pair(state, catalog)
     create_assessment_session(
         user_id=user_id,
@@ -4525,6 +4850,7 @@ def assessment_start(payload: AssessmentStartPayload, request: Request):
 
     return {
         "assessment_id": assessment_id,
+        "audio_source": state.audio_source,
         "next_step": "compare",
         "pair": _serialize_pair(pair_sel),
         "question": None,
@@ -4541,7 +4867,7 @@ def assessment_compare(payload: AssessmentComparePayload, request: Request):
     user_id = _require_authenticated_user(payload.session_token, request)
     session_row = _load_owned_assessment(payload.assessment_id, user_id)
     state = deserialize_assessment_state(session_row["state_json"])
-    catalog = aa_load_assessment_catalog()
+    catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
 
     try:
         result = process_comparison_response(
@@ -4618,6 +4944,7 @@ def assessment_compare(payload: AssessmentComparePayload, request: Request):
 
     return {
         "assessment_id": payload.assessment_id,
+        "audio_source": state.audio_source,
         "next_step": next_step,
         "pair": pair_out,
         "question": question_out,
@@ -4635,7 +4962,7 @@ def assessment_answer(payload: AssessmentAnswerPayload, request: Request):
     user_id = _require_authenticated_user(payload.session_token, request)
     session_row = _load_owned_assessment(payload.assessment_id, user_id)
     state = deserialize_assessment_state(session_row["state_json"])
-    catalog = aa_load_assessment_catalog()
+    catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
 
     try:
         result = process_question_answer(
@@ -4687,6 +5014,7 @@ def assessment_answer(payload: AssessmentAnswerPayload, request: Request):
 
     return {
         "assessment_id": payload.assessment_id,
+        "audio_source": state.audio_source,
         "next_step": next_step,
         "pair": pair_out,
         "question": question_out,
@@ -4704,7 +5032,7 @@ def assessment_back(payload: AssessmentBackPayload, request: Request):
     user_id = _require_authenticated_user(payload.session_token, request)
     session_row = _load_owned_assessment(payload.assessment_id, user_id)
     state = deserialize_assessment_state(session_row["state_json"])
-    catalog = aa_load_assessment_catalog()
+    catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
 
     back_result = step_back(state, preserve_answer=True)
     preserved = back_result.get("preserved_answer")
@@ -4780,6 +5108,7 @@ def assessment_back(payload: AssessmentBackPayload, request: Request):
 
     return {
         "assessment_id": payload.assessment_id,
+        "audio_source": state.audio_source,
         "restored": bool(back_result.get("restored")),
         "next_step": next_step,
         "pair": pair_out,
@@ -4790,6 +5119,77 @@ def assessment_back(payload: AssessmentBackPayload, request: Request):
         "can_go_back": bool(state.history_stack),
         "preserved_answer": preserved,
         "preserved_response": preserved_response,
+    }
+
+
+@app.get("/assessment/state/{assessment_id}")
+def assessment_get_state(
+    assessment_id: str,
+    request: Request,
+    session_token: Optional[str] = None,
+):
+    """Return current assessment state, audio_source, progress, and next prompt."""
+    user_id = _require_authenticated_user(session_token, request)
+    session_row = _load_owned_assessment(assessment_id, user_id, allow_completed=True)
+    state = deserialize_assessment_state(session_row["state_json"])
+    status_val = session_row.get("status", "in_progress")
+    pair_out = None
+    question_out = None
+
+    if status_val == "completed":
+        next_step = "complete"
+    else:
+        stopping = evaluate_stopping(state)
+        if stopping.ready_to_stop:
+            next_step = "ready_to_complete"
+        else:
+            next_q = select_next_question(state)
+            has_high_contradiction = any(
+                (not c.resolved) and c.severity >= 0.35
+                for c in state.contradictions
+            )
+            last_action_type = (
+                state.history_stack[-1].get("action_record", {}).get("type")
+                if state.history_stack
+                else None
+            )
+            contradiction_trigger = (
+                next_q is not None
+                and (has_high_contradiction or stopping.stop_reason == "continue_resolve_contradiction")
+                and next_q.category == "contradiction_probe"
+            )
+            periodic_trigger = (
+                next_q is not None
+                and last_action_type == "comparison"
+                and state.comparisons_completed > 0
+                and state.comparisons_completed % 3 == 0
+            )
+            branch_trigger = (
+                next_q is not None
+                and last_action_type == "comparison"
+                and state.comparisons_completed >= 2
+                and next_q.category in ("vocal_branch", "instrumental_branch", "context_probe")
+                and len(state.question_history) < max(1, state.comparisons_completed // 2)
+            )
+            if contradiction_trigger or periodic_trigger or branch_trigger:
+                next_step = "question"
+                question_out = _serialize_question(next_q, state)
+            else:
+                next_step = "compare"
+                catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
+                pair_out = _serialize_pair(select_next_pair(state, catalog))
+
+    return {
+        "assessment_id": assessment_id,
+        "status": status_val,
+        "audio_source": state.audio_source,
+        "next_step": next_step,
+        "pair": pair_out,
+        "question": question_out,
+        "progress": _build_assessment_progress(state),
+        "dimensions": _serialize_dimensions(state),
+        "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
+        "can_go_back": bool(state.history_stack),
     }
 
 
@@ -4825,7 +5225,7 @@ def assessment_complete(payload: AssessmentCompletePayload, request: Request):
         skipped_count=state.skipped_count,
     )
 
-    return _build_unified_profile_response(
+    out = _build_unified_profile_response(
         profile_v2,
         profile_version_id=saved_version["id"],
         version_number=saved_version["version_number"],
@@ -4835,6 +5235,8 @@ def assessment_complete(payload: AssessmentCompletePayload, request: Request):
         dna_explanation=dna_explanation,
         stopping=stopping,
     )
+    out["audio_source"] = state.audio_source
+    return out
 
 
 @app.get("/profile/versions")

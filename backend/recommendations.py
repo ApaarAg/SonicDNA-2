@@ -26,6 +26,7 @@ from independent_catalog import (
 )
 from models.recommendation_models import RecommendationCache
 from playlist_generator import PlaylistGenerator
+from real_catalog import load_real_catalog
 from preference_schema import (
     DIMENSION_METADATA,
     DIMENSION_NAMES,
@@ -263,6 +264,22 @@ class TrackRecommendation(BaseModel):
     preview_url: Optional[str] = None
     album_image: Optional[str] = None
     spotify_url: Optional[str] = None
+    asset_class: str = "illustrative_metadata"
+    availability_state: str = "metadata_only"
+    playable: bool = False
+    playable_real_audio: bool = False
+    playback_url: Optional[str] = None
+    audio_url: Optional[str] = None
+    is_preview: bool = False
+    duration_sec: Optional[float] = None
+    license_id: Optional[str] = None
+    license_url: Optional[str] = None
+    attribution: Optional[str] = None
+    source_id: Optional[str] = None
+    source_url: Optional[str] = None
+    region_provenance: Optional[str] = None
+    feature_provenance: Optional[str] = None
+    mime_type: Optional[str] = None
 
 
 class RecResponse(BaseModel):
@@ -947,7 +964,95 @@ class RecommendationService:
             "preview_url": entry.get("preview_url"),
             "source": "discovery" if float(entry.get("novelty_score", 0.5)) >= 0.45 else "library",
             "provenance": entry.get("provenance", INDEPENDENT_PROVENANCE_TAG),
+            "asset_class": "illustrative_metadata",
+            "availability_state": "metadata_only",
+            "playable_real_audio": False,
+            "playback_url": None,
+            "is_preview": False,
+            "region_provenance": "curated_catalog_metadata",
+            "feature_provenance": "curated_metadata_estimate",
             "is_regional_seed": entry.get("region") != "global_english",
+            "dimensions_16d": dims_16d,
+            "audio_features": audio_features,
+        }
+
+    def _real_catalog_entry_to_candidate(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
+        """Convert a verified M9 real_music_catalog entry into canonical candidate format."""
+        raw_dims = entry.get("dimensions") or {}
+        dims_16d = {dim: _clamp01(raw_dims.get(dim, 0.5)) for dim in DIMENSION_NAMES}
+        acousticness = _clamp01(1.0 - dims_16d["acoustic_vs_electronic"])
+        energy = dims_16d["energy"]
+        valence = dims_16d["emotional_valence"]
+        rhythm = dims_16d["rhythmic_complexity"]
+        vocal_vs_inst = dims_16d["vocal_vs_instrumental"]
+        lyrical = dims_16d["lyrical_importance"]
+        tempo_bpm = float(entry.get("tempo_bpm") or 110.0)
+        duration_sec = float(entry.get("duration_sec") or 15.0)
+        duration_ms = int(round(duration_sec * 1000.0))
+
+        audio_features = {
+            "danceability": round(_clamp01(0.65 * rhythm + 0.35 * energy), 3),
+            "energy": round(energy, 3),
+            "valence": round(valence, 3),
+            "acousticness": round(acousticness, 3),
+            "instrumentalness": round(_clamp01(1.0 - vocal_vs_inst), 3),
+            "speechiness": round(_clamp01(0.65 * lyrical), 3),
+            "tempo": round(tempo_bpm, 1),
+        }
+
+        avail_state = str(entry.get("availability_state") or "metadata_only").strip()
+        raw_url = str(
+            entry.get("playback_url")
+            or entry.get("local_audio_url")
+            or entry.get("audio_url")
+            or entry.get("preview_url")
+            or ""
+        ).strip()
+        is_playable = avail_state in {"verified_playable", "verified_preview_only"} and bool(raw_url)
+        playback_url = raw_url if is_playable else None
+        is_preview = bool(entry.get("is_preview", avail_state == "verified_preview_only"))
+        mime_type = "audio/wav" if (playback_url and playback_url.lower().endswith(".wav")) else (
+            "audio/mpeg" if (playback_url and playback_url.lower().endswith(".mp3")) else None
+        )
+
+        return {
+            "id": entry.get("track_id"),
+            "track_id": entry.get("track_id"),
+            "track_name": entry.get("track_name", ""),
+            "artist_name": entry.get("artist_name", ""),
+            "region": entry.get("region") or "unspecified",
+            "seed_region": entry.get("region") or "unspecified",
+            "genre": entry.get("genre", "indie"),
+            "subgenre": entry.get("subgenre") or entry.get("genre", "indie"),
+            "album": entry.get("album"),
+            "availability": "playable" if is_playable else "metadata_only",
+            "availability_state": avail_state,
+            "asset_class": "verified_real_recording",
+            "playable": is_playable,
+            "playable_real_audio": is_playable,
+            "playback_url": playback_url,
+            "audio_url": playback_url,
+            "preview_url": None,
+            "is_preview": is_preview,
+            "duration_sec": duration_sec,
+            "license_id": entry.get("license_id"),
+            "license_url": entry.get("license_url"),
+            "attribution": entry.get("attribution"),
+            "source_id": entry.get("source_id"),
+            "source_url": entry.get("source_url"),
+            "region_provenance": entry.get("region_provenance") or "not_specified_by_source",
+            "feature_provenance": entry.get("feature_provenance") or "dsp_measured_from_real_audio",
+            "mime_type": mime_type,
+            "catalog_version": entry.get("catalog_version", "3.0.0-real-ia"),
+            "language": entry.get("language", "Instrumental"),
+            "mood_tags": list(entry.get("mood_tags") or []),
+            "popularity": int(entry.get("popularity", 50)),
+            "novelty_score": round(_clamp01(entry.get("novelty_score", 0.5)), 3),
+            "tempo_bpm": int(round(tempo_bpm)),
+            "duration_ms": duration_ms,
+            "source": "discovery" if float(entry.get("novelty_score", 0.5)) >= 0.50 else "library",
+            "provenance": entry.get("provenance") or "internet_archive_verified_cc",
+            "is_regional_seed": False,
             "dimensions_16d": dims_16d,
             "audio_features": audio_features,
         }
@@ -1009,11 +1114,27 @@ class RecommendationService:
             dims_16d["novelty_tolerance"] = round(_clamp01(novelty_score), 3)
             dims_16d["cultural_openness"] = round(0.45 if track_region == "global_english" else 0.80, 3)
 
-        preview_url = self._fallback_preview_for_track(
-            {"name": track, "artist": artist, "genre": resolved_genre, "preview_url": candidate.get("preview_url")},
-            resolved_genre,
-            track_region,
-        )
+        is_real = candidate.get("asset_class") == "verified_real_recording"
+        if is_real:
+            avail_state = str(candidate.get("availability_state") or "metadata_only")
+            playback_url = candidate.get("playback_url") if avail_state in {"verified_playable", "verified_preview_only"} else None
+            playable_real = bool(candidate.get("playable_real_audio")) and bool(playback_url)
+            asset_class = "verified_real_recording"
+            preview_url = None
+            audio_url = playback_url
+            availability_legacy = "playable" if playable_real else "metadata_only"
+            region_prov = candidate.get("region_provenance") or "not_specified_by_source"
+            feature_prov = candidate.get("feature_provenance") or "dsp_measured_from_real_audio"
+        else:
+            avail_state = "metadata_only"
+            playback_url = None
+            playable_real = False
+            asset_class = "illustrative_metadata"
+            preview_url = None
+            audio_url = None
+            availability_legacy = "metadata_only"
+            region_prov = candidate.get("region_provenance") or "curated_catalog_metadata"
+            feature_prov = candidate.get("feature_provenance") or "curated_metadata_estimate"
 
         return {
             "id": track_id,
@@ -1024,13 +1145,29 @@ class RecommendationService:
             "popularity": int(popularity),
             "novelty_score": round(float(novelty_score), 3),
             "duration_ms": int(duration_ms),
+            "duration_sec": candidate.get("duration_sec") or round(int(duration_ms) / 1000.0, 2),
             "preview_url": preview_url,
+            "playback_url": playback_url,
+            "audio_url": audio_url,
+            "playable": playable_real,
+            "playable_real_audio": playable_real,
+            "asset_class": asset_class,
+            "availability_state": avail_state,
+            "is_preview": bool(candidate.get("is_preview", False)) if is_real else False,
+            "license_id": candidate.get("license_id") if is_real else None,
+            "license_url": candidate.get("license_url") if is_real else None,
+            "attribution": candidate.get("attribution") if is_real else None,
+            "source_id": candidate.get("source_id") if is_real else None,
+            "source_url": candidate.get("source_url") if is_real else None,
+            "region_provenance": region_prov,
+            "feature_provenance": feature_prov,
+            "mime_type": candidate.get("mime_type") if is_real else None,
             "album_image": candidate.get("album_image"),
             "spotify_url": None,
             "genre": resolved_genre,
             "subgenre": str(candidate.get("subgenre") or raw_genre or resolved_genre),
             "raw_genre": str(raw_genre or resolved_genre),
-            "availability": str(candidate.get("availability") or ("playable" if preview_url else "metadata_only")),
+            "availability": availability_legacy,
             "catalog_version": str(candidate.get("catalog_version") or "1.0.0"),
             "region": track_region,
             "mood_tags": list(candidate.get("mood_tags") or []),
@@ -1099,6 +1236,14 @@ class RecommendationService:
             ind_mode = mood
 
         raw_pool: List[Dict[str, Any]] = []
+
+        # 0. M9 Verified Real Music Catalog (real_music_catalog.json) across ALL 5 discovery modes
+        try:
+            real_loaded = load_real_catalog(include_invalid=False)
+            for real_entry in (real_loaded.get("tracks") or []):
+                raw_pool.append(self._real_catalog_entry_to_candidate(real_entry))
+        except Exception as exc:
+            print(f"[recommendations.real_catalog_load_warn] {exc}")
 
         # 1. Independent Catalog retrieval (all 260 v1+v2 tracks across 13 regions)
         if mode == "cultural_exploration":
@@ -1517,7 +1662,13 @@ class RecommendationService:
             t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
             if t_id and t_id in excluded:
                 continue
-            if require_playable and str(track.get("availability") or "playable").lower() != "playable":
+            avail_state = str(track.get("availability_state") or "").strip().lower()
+            if avail_state in {"quarantined", "rights_unverified"}:
+                continue
+            if require_playable and not (
+                bool(track.get("playable_real_audio"))
+                and avail_state in {"verified_playable", "verified_preview_only"}
+            ):
                 continue
             if regions:
                 t_reg = str(track.get("region") or "").strip().lower()
@@ -1745,6 +1896,26 @@ class RecommendationService:
                 _try_add(item, max_per_artist=16)
             return selected
 
+        def _is_verified_real(item_tuple) -> bool:
+            tr = item_tuple[5]
+            return (
+                not bool(item_tuple[1])
+                and tr.get("asset_class") == "verified_real_recording"
+                and str(tr.get("availability_state") or "").lower() in {"verified_playable", "verified_preview_only"}
+                and bool(tr.get("playable_real_audio"))
+            )
+
+        real_pool = [item for item in pool if _is_verified_real(item)]
+        real_seed_cap = (
+            min(4, limit)
+            if (mode == "cultural_exploration" or (target_ind_region and target_ind_region != "global_english"))
+            else limit
+        )
+        for item in real_pool:
+            if len(selected) >= real_seed_cap:
+                break
+            _try_add(item, max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
+
         # Cultural exploration without a single target region: encourage multi-region diversity
         if mode == "cultural_exploration" and (not target_ind_region or target_ind_region == "global_english"):
             for item in pool:
@@ -1918,7 +2089,26 @@ class RecommendationService:
             disliked = t_id in disliked_ids or self._is_disliked(track, disliked_t_set, disliked_a_set)
             dislike_penalty = -0.80 if (disliked and strategy != "baseline_popularity") else 0.0
 
-            total_score = pref_score + mood_adj + ctx_adj + nov_unc_adj + fb_adj + dislike_penalty
+            avail_state = str(track.get("availability_state") or "metadata_only").lower()
+            is_real_playable = (
+                track.get("asset_class") == "verified_real_recording"
+                and avail_state in {"verified_playable", "verified_preview_only"}
+                and bool(track.get("playable_real_audio"))
+                and not disliked
+            )
+            real_audio_bonus = 0.0
+            if strategy != "baseline_popularity" and is_real_playable:
+                real_audio_bonus = 0.24 if avail_state == "verified_playable" else 0.18
+
+            total_score = (
+                pref_score
+                + mood_adj
+                + ctx_adj
+                + nov_unc_adj
+                + fb_adj
+                + dislike_penalty
+                + real_audio_bonus
+            )
             bpm = int(round(float(track.get("tempo_bpm") or feat.get("tempo") or 115.0)))
             match_score = self._compute_match_score(sim_16d, mood_adj)
             scored.append((total_score, disliked, bpm, match_score, dim_matches, track))
@@ -2055,7 +2245,10 @@ class RecommendationService:
             bpm = t.get("bpm") or int(round(float(feat.get("tempo") or 115.0)))
             track_genre = self._resolve_track_genre(t.get("genre"), default_genre=default_genre, region=pool_region)
             track_region = str(t.get("region") or region)
-            preview_url = self._fallback_preview_for_track(t, track_genre, track_region)
+            is_real = t.get("asset_class") == "verified_real_recording"
+            avail_state = str(t.get("availability_state") or "metadata_only")
+            playback_url = t.get("playback_url") if (is_real and avail_state in {"verified_playable", "verified_preview_only"}) else None
+            playable_real = bool(t.get("playable_real_audio")) and bool(playback_url)
             track_id = str(t.get("track_id") or t.get("id") or "")
             t_16d = t.get("dimensions_16d") or {}
             compact_features = {
@@ -2088,6 +2281,7 @@ class RecommendationService:
                 "genre": track_genre,
                 "region": track_region,
                 "duration_ms": int(t.get("duration_ms", 180000)),
+                "duration_sec": t.get("duration_sec") or round(int(t.get("duration_ms", 180000)) / 1000.0, 2),
                 "bpm": int(bpm),
                 "match_score": t.get("match_score"),
                 "novelty_score": t.get("novelty_score"),
@@ -2096,7 +2290,22 @@ class RecommendationService:
                 "provenance": t.get("provenance", INDEPENDENT_PROVENANCE_TAG),
                 "explanation_features": list(t.get("explanation_features") or []),
                 "track_features": compact_features,
-                "preview_url": preview_url,
+                "preview_url": None,
+                "playback_url": playback_url,
+                "audio_url": playback_url,
+                "playable": playable_real,
+                "playable_real_audio": playable_real,
+                "asset_class": "verified_real_recording" if is_real else "illustrative_metadata",
+                "availability_state": avail_state if is_real else "metadata_only",
+                "is_preview": bool(t.get("is_preview", False)) if is_real else False,
+                "license_id": t.get("license_id") if is_real else None,
+                "license_url": t.get("license_url") if is_real else None,
+                "attribution": t.get("attribution") if is_real else None,
+                "source_id": t.get("source_id") if is_real else None,
+                "source_url": t.get("source_url") if is_real else None,
+                "region_provenance": t.get("region_provenance") if is_real else "curated_catalog_metadata",
+                "feature_provenance": t.get("feature_provenance") if is_real else "curated_metadata_estimate",
+                "mime_type": t.get("mime_type") if is_real else None,
                 "album_image": t.get("album_image") or t.get("album_art"),
                 "spotify_url": None,
             })
@@ -2138,6 +2347,17 @@ class RecommendationService:
 
 
 # ── API Endpoint Declarations ─────────────────────────────────────────────────
+
+
+@router.get("/modes", status_code=status.HTTP_200_OK)
+def list_recommendation_modes():
+    """Return supported M6-M9 discovery modes and display badges."""
+    return {
+        "modes": [
+            {"id": mode_id, "label": MODE_BADGES.get(mode_id, mode_id)}
+            for mode_id in DISCOVERY_MODES
+        ]
+    }
 
 
 @router.post("/generate", response_model=RecResponse, status_code=status.HTTP_200_OK)
