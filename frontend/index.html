@@ -129,6 +129,30 @@
     }
   }
 
+  @media (max-width: 640px) {
+    #nl-discovery-panel,
+    #similar-tracks-drawer,
+    #pl-workspace,
+    #pl-editor-panel,
+    #real-catalog-bar,
+    #sonic-mini-player {
+      max-width: 100%;
+    }
+    #real-catalog-filters > div,
+    #real-catalog-filters > input,
+    #real-catalog-filters > button {
+      width: 100%;
+    }
+    #sonic-mini-player .mini-player-card {
+      padding: 10px 12px;
+      border-radius: 16px;
+    }
+    #sonic-mini-player #mini-transport-controls {
+      width: 100%;
+      justify-content: space-between;
+    }
+  }
+
   /* Keyboard accessibility focus rings */
   button:focus-visible,
   a:focus-visible,
@@ -629,24 +653,48 @@
 <aside id="chapterRail" class="hidden lg:flex fixed left-5 top-1/2 -translate-y-1/2 z-40 flex-col gap-3 pointer-events-auto">
 </aside>
 
-<!-- NOW PLAYING (bottom right, persistent) -->
-<div id="nowPlaying" role="button" tabindex="0" aria-label="Ambient audio player" class="fixed bottom-5 right-5 z-40 hidden md:flex items-center gap-3 rounded-full border border-white/12 bg-black/40 backdrop-blur-md pl-2 pr-4 py-2 group cursor-pointer hover:bg-black/55 transition">
-  <span class="relative w-9 h-9 rounded-full overflow-hidden flex items-center justify-center" style="background:conic-gradient(from 0deg,#6366F1,#8B5CF6,#EC4899,#6366F1); animation: orbit 12s linear infinite;">
-    <span class="absolute inset-1 rounded-full bg-ink flex items-center justify-center">
-      <span id="np-pulse" class="w-2 h-2 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
-    </span>
-  </span>
-  <div class="flex items-center gap-2">
-    <div class="flex items-end gap-[2px] h-4">
-      <span class="np-bar w-[2px] bg-white/85 rounded-sm"></span>
-      <span class="np-bar w-[2px] bg-white/85 rounded-sm" style="animation-delay:.15s"></span>
-      <span class="np-bar w-[2px] bg-white/85 rounded-sm" style="animation-delay:.3s"></span>
-      <span class="np-bar w-[2px] bg-white/85 rounded-sm" style="animation-delay:.45s"></span>
-      <span class="np-bar w-[2px] bg-white/85 rounded-sm" style="animation-delay:.6s"></span>
+<!-- PERSISTENT MINI-PLAYER (bottom fixed, responsive 390px+) -->
+<div id="sonic-mini-player" role="region" aria-label="SonicDNA Audio Mini-Player" class="hidden fixed bottom-0 inset-x-0 z-40 px-2 pb-2 sm:px-4 sm:pb-3 pointer-events-none">
+  <div class="mini-player-card pointer-events-auto mx-auto max-w-[1120px] rounded-2xl border border-white/15 bg-[#0A0A10]/95 backdrop-blur-xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.9)] px-3 py-2.5 sm:px-4 sm:py-3">
+    <div id="mini-error-banner" class="hidden mb-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+      <span id="mini-error-msg" class="text-[11px] text-rose-200 leading-tight">Stream unavailable.</span>
+      <button id="mini-recover-btn" type="button" class="rounded-full border border-rose-300/40 bg-rose-500/25 px-2.5 py-0.5 mono text-[9px] tracking-[0.15em] text-rose-100 hover:bg-rose-500/40 transition shrink-0">Retry Recovery</button>
     </div>
-    <div class="leading-tight">
-      <div class="mono text-[9px] tracking-[0.3em] text-white/55">NOW AMBIENT</div>
-      <div id="np-title" class="text-xs text-white">Polaroid · Aeon Reverie</div>
+    <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
+      <div class="flex items-center gap-2.5 min-w-0 flex-1">
+        <span class="relative w-8 h-8 rounded-full overflow-hidden flex items-center justify-center shrink-0" style="background:conic-gradient(from 0deg,#6366F1,#8B5CF6,#EC4899,#6366F1);">
+          <span class="absolute inset-1 rounded-full bg-ink flex items-center justify-center">
+            <span id="np-pulse" class="w-2 h-2 rounded-full bg-pink shadow-[0_0_12px_#EC4899]"></span>
+          </span>
+        </span>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span id="mini-queue-label" class="mono text-[8px] tracking-[0.2em] text-white/45 uppercase truncate">QUEUE</span>
+            <span id="mini-avail-badge" class="mono text-[8px] tracking-[0.12em] px-1.5 py-0.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 shrink-0">VERIFIED PLAYABLE</span>
+          </div>
+          <div class="flex items-baseline gap-1.5 min-w-0 mt-0.5">
+            <span id="np-title" class="text-xs font-medium text-white truncate"></span>
+            <span id="mini-track-artist" class="text-[11px] text-white/60 truncate"></span>
+          </div>
+          <div id="mini-attribution-links" class="flex flex-wrap items-center gap-2 mt-0.5 text-[9px] mono"></div>
+        </div>
+      </div>
+
+      <div id="mini-transport-controls" class="flex items-center gap-2 sm:gap-2.5 flex-wrap sm:flex-nowrap min-w-0">
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="mini-prev-btn" type="button" class="w-7 h-7 rounded-full border border-white/15 bg-white/[0.05] text-white/80 hover:text-white hover:bg-white/[0.12] flex items-center justify-center text-xs transition disabled:opacity-35" title="Previous track" aria-label="Previous track">⏮</button>
+          <button id="mini-play-btn" type="button" class="w-8 h-8 rounded-full bg-white text-ink hover:scale-105 flex items-center justify-center shadow transition shrink-0" title="Play / Pause / Resume" aria-label="Play or pause">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button id="mini-replay-btn" type="button" class="w-7 h-7 rounded-full border border-white/15 bg-white/[0.05] text-white/80 hover:text-white hover:bg-white/[0.12] flex items-center justify-center text-xs transition" title="Replay from 0:00" aria-label="Replay">↺</button>
+          <button id="mini-next-btn" type="button" class="w-7 h-7 rounded-full border border-white/15 bg-white/[0.05] text-white/80 hover:text-white hover:bg-white/[0.12] flex items-center justify-center text-xs transition disabled:opacity-35" title="Next track" aria-label="Next track">⏭</button>
+        </div>
+        <div class="flex items-center gap-2 flex-1 min-w-[135px] sm:w-44 md:w-56">
+          <input id="mini-seek-slider" type="range" min="0" max="100" value="0" step="0.5" class="flex-1 accent-pink-400 cursor-pointer h-1 min-w-0" aria-label="Mini-player seek position" />
+          <span id="mini-time-label" class="mono text-[9px] tabular-nums text-white/60 shrink-0">0:00 / --:--</span>
+        </div>
+        <button id="mini-close-btn" type="button" class="w-7 h-7 rounded-full border border-white/10 bg-white/[0.03] text-white/55 hover:text-white flex items-center justify-center text-xs transition shrink-0" title="Dismiss player" aria-label="Dismiss mini-player">✕</button>
+      </div>
     </div>
   </div>
 </div>
@@ -4108,8 +4156,9 @@ screenshot."></h2>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end mb-12">
         <div class="lg:col-span-7">
-          <div class="reveal flex items-center gap-3 mb-8">
+          <div class="reveal flex flex-wrap items-center gap-3 mb-8">
             <span class="mono text-[10px] tracking-[0.35em] text-pink/90">SCENE · PRESCRIPTION</span>
+            <span id="ai-gemini-status-badge" class="mono text-[9px] tracking-[0.18em] px-2.5 py-1 rounded-full border border-white/15 bg-white/[0.04] text-white/65">CHECKING AI STATUS…</span>
           </div>
           <h2 class="display text-[12vw] md:text-[5.4vw] leading-[0.95] font-light"
               data-split="Songs written
@@ -4122,6 +4171,45 @@ as you."></h2>
             way you already feel — twelve tracks scored to your reading, then folded into a playlist
             you can carry anywhere.
           </p>
+        </div>
+      </div>
+
+      <!-- Natural-Language Discovery Studio (M10) -->
+      <div id="nl-discovery-panel" class="reveal mb-8 rounded-[24px] border border-violet-400/25 bg-gradient-to-br from-indigo-500/[0.07] via-violet-500/[0.05] to-pink-500/[0.05] p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="mono text-[10px] tracking-[0.28em] text-violet-300 uppercase">Natural-Language Discovery Studio</div>
+            <p class="text-xs text-white/60 mt-1">Ask in plain English for a mood, energy progression, texture, or familiarity level — matched strictly against verified real recordings.</p>
+          </div>
+          <span id="nl-mode-pill" class="hidden mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border border-violet-400/35 bg-violet-500/15 text-violet-200"></span>
+        </div>
+
+        <form id="nl-discovery-form" class="flex flex-col sm:flex-row gap-2.5">
+          <input id="nl-query-input" type="text" maxlength="400" placeholder="e.g. Atmospheric electronic music with warm textures, a gradual build, moderate energy and minimal vocals" class="flex-1 min-w-0 rounded-full border border-white/15 bg-[#0A0A10]/90 px-4 py-2.5 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
+          <button id="nl-discover-btn" type="submit" class="inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink px-5 py-2.5 text-xs font-medium hover:bg-white/90 transition shrink-0">
+            <span>Ask SonicDNA</span>
+          </button>
+        </form>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="mono text-[9px] tracking-[0.2em] text-white/40 uppercase mr-1">Prompts:</span>
+          <button type="button" class="nl-prompt-chip px-3 py-1 rounded-full border border-white/15 bg-white/[0.04] text-[11px] text-white/80 hover:bg-white/[0.1] hover:text-white transition text-left" data-prompt="Atmospheric electronic music with warm textures, a gradual build, moderate energy and minimal vocals">Atmospheric electronic · gradual build</button>
+          <button type="button" class="nl-prompt-chip px-3 py-1 rounded-full border border-white/15 bg-white/[0.04] text-[11px] text-white/80 hover:bg-white/[0.1] hover:text-white transition text-left" data-prompt="High-energy workout rhythm">High-energy workout rhythm</button>
+          <button type="button" class="nl-prompt-chip px-3 py-1 rounded-full border border-white/15 bg-white/[0.04] text-[11px] text-white/80 hover:bg-white/[0.1] hover:text-white transition text-left" data-prompt="Relaxing instrumental focus">Relaxing instrumental focus</button>
+          <button type="button" class="nl-prompt-chip px-3 py-1 rounded-full border border-white/15 bg-white/[0.04] text-[11px] text-white/80 hover:bg-white/[0.1] hover:text-white transition text-left" data-prompt="Unfamiliar acoustic gems">Unfamiliar acoustic gems</button>
+        </div>
+
+        <div id="nl-result-meta" class="hidden pt-3 border-t border-white/10 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-2 min-w-0 flex-1">
+              <div id="nl-intent-pills" class="flex flex-wrap items-center gap-1.5"></div>
+              <p id="nl-narrative" class="text-xs text-white/80 leading-relaxed"></p>
+            </div>
+            <button id="nl-save-playlist-btn" type="button" class="inline-flex items-center gap-1.5 rounded-full border border-violet-400/40 bg-violet-500/20 px-4 py-2 text-xs text-violet-100 hover:bg-violet-500/30 transition shrink-0">
+              <span>+ Save Prompt as Playlist</span>
+            </button>
+          </div>
+          <div id="nl-shortfall-notice" class="hidden rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"></div>
         </div>
       </div>
 
@@ -4199,10 +4287,27 @@ as you."></h2>
               <option value="r&b">R&amp;B</option>
             </select>
           </div>
-          <button id="btn-real-catalog-load" type="button" class="ml-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/25 transition">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
+            <label for="catalog-search-input" class="mono text-[10px] tracking-[0.2em] text-white/45 uppercase shrink-0">Search</label>
+            <input id="catalog-search-input" type="search" maxlength="120" placeholder="Title, artist, genre, mood…" class="w-full min-w-0 rounded-full border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/90 placeholder:text-white/35 focus:outline-none focus:border-emerald-400" />
+          </div>
+          <button id="btn-real-catalog-load" type="button" class="ml-auto inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/25 transition shrink-0">
             Load Catalog
           </button>
         </div>
+      </div>
+
+      <!-- Similar Songs Inline Drawer (M10) -->
+      <div id="similar-tracks-drawer" class="hidden mb-8 rounded-[24px] border border-indigo-400/30 bg-[#0A0A12]/95 p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="mono text-[10px] tracking-[0.25em] text-indigo-300 uppercase">Similar Real Recordings</div>
+            <h3 id="similar-seed-title" class="serif text-xl text-white truncate mt-0.5">—</h3>
+          </div>
+          <button id="btn-close-similar" type="button" class="rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 mono text-[10px] tracking-[0.15em] text-white/70 hover:text-white hover:bg-white/[0.1] transition">CLOSE ✕</button>
+        </div>
+        <div id="similar-tracks-status" class="mono text-[10px] tracking-[0.2em] text-white/50"></div>
+        <div id="similar-tracks-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
       </div>
 
       <!-- Recommendation grid -->
@@ -4222,73 +4327,171 @@ as you."></h2>
         <div id="metadata-only-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
       </div>
 
-      <!-- Playlist generator -->
-      <div class="mt-14 relative rounded-[28px] border border-white/10 overflow-hidden">
+      <!-- Playlist generator & Management Workspace (M10) -->
+      <div id="pl-workspace" class="mt-14 relative rounded-[28px] border border-white/10 overflow-hidden">
         <div class="absolute inset-0 pointer-events-none" style="background:linear-gradient(120deg,rgba(99,102,241,0.18),rgba(139,92,246,0.18),rgba(236,72,153,0.18));"></div>
         <div class="absolute inset-0 scanlines opacity-20 mix-blend-overlay pointer-events-none"></div>
-        <div class="relative p-8 md:p-10 grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
-          <div class="md:col-span-6">
-            <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">PLAYLIST · GENERATOR</div>
-            <h3 class="display text-3xl md:text-4xl font-light leading-[1.05]">
-              Bottle this reading into a playlist.
-            </h3>
-            <p class="text-white/65 mt-3 max-w-md">
-              We'll stitch the twelve into a 47-minute arc and hand it to your music service. The
-              cover is generated from your genome — no two are the same.
-            </p>
-            <div class="mt-6 flex flex-wrap items-center gap-3">
-              <button id="gen-playlist" class="magnetic inline-flex items-center gap-3 rounded-full pl-2 pr-5 py-1.5 bg-white text-ink text-sm">
-                <span class="w-8 h-8 rounded-full bg-ink text-white flex items-center justify-center">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-                </span>
-                <span class="label">Generate Playlist</span>
-              </button>
-              <button id="btn-pl-spotify" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-                Spotify
-              </button>
-              <button id="btn-pl-save" type="button" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                Save to Profile
-              </button>
-              <button id="btn-pl-m3u" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17H5a2 2 0 0 0-2 2v2h18v-2a2 2 0 0 0-2-2h-4"/><path d="M12 2v15M8 6l4-4 4 4"/></svg>
-                Export .M3U
-              </button>
+        <div class="relative p-5 sm:p-8 md:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div class="lg:col-span-5 space-y-6 min-w-0">
+            <div>
+              <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">PLAYLIST · STUDIO &amp; GENERATOR</div>
+              <h3 class="display text-3xl md:text-4xl font-light leading-[1.05]">
+                Bottle this reading into a playlist.
+              </h3>
+              <p class="text-white/65 mt-3 text-sm leading-relaxed">
+                Generate from your Sonic DNA or craft a custom arc by prompt, mood, activity, energy progression, duration, and familiarity.
+              </p>
+              <div class="mt-5 flex flex-wrap items-center gap-2.5">
+                <button id="gen-playlist" class="magnetic inline-flex items-center gap-3 rounded-full pl-2 pr-5 py-1.5 bg-white text-ink text-sm">
+                  <span class="w-8 h-8 rounded-full bg-ink text-white flex items-center justify-center">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                  </span>
+                  <span class="label">Generate Playlist</span>
+                </button>
+                <button id="btn-pl-save" type="button" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                  Save to Profile
+                </button>
+                <button id="btn-pl-m3u" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17H5a2 2 0 0 0-2 2v2h18v-2a2 2 0 0 0-2-2h-4"/><path d="M12 2v15M8 6l4-4 4 4"/></svg>
+                  Export .M3U
+                </button>
+                <button id="btn-pl-spotify" type="button" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-xs text-white/75 hover:bg-white/[0.1] disabled:opacity-50 disabled:cursor-not-allowed transition">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
+                  <span id="btn-pl-spotify-label">Spotify Export (Pending OAuth)</span>
+                </button>
+              </div>
+              <div id="pl-spotify-cap-note" class="mt-2 mono text-[9px] tracking-[0.18em] text-amber-200/75">Checking Spotify OAuth capability…</div>
             </div>
-            <div class="mt-4 mono text-[10px] tracking-[0.3em] text-white/45">PRIVATE · YOURS ALONE · DELETE ANY TIME</div>
+
+            <!-- Custom Prompt & Energy-Arc Playlist Builder -->
+            <form id="pl-builder-form" class="rounded-2xl border border-white/12 bg-[#0A0A10]/75 p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="mono text-[10px] tracking-[0.22em] text-violet-300 uppercase">Custom Playlist Builder</span>
+                <label class="inline-flex items-center gap-1.5 text-[11px] text-white/70 cursor-pointer">
+                  <input id="pl-builder-use-dna" type="checkbox" checked class="accent-violet-400" />
+                  <span>Use Sonic DNA</span>
+                </label>
+              </div>
+              <input id="pl-builder-prompt" type="text" maxlength="300" placeholder="Prompt (optional, e.g. Late night ambient focus with gentle build)" class="w-full min-w-0 rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="pl-builder-mood" class="block mono text-[9px] tracking-[0.18em] text-white/45 uppercase mb-1">Mood</label>
+                  <select id="pl-builder-mood" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet-400">
+                    <option value="">Any Mood</option>
+                    <option value="calm">Calm</option>
+                    <option value="focused">Focused</option>
+                    <option value="energetic">Energetic</option>
+                    <option value="melancholic">Melancholic</option>
+                    <option value="happy">Happy</option>
+                    <option value="romantic">Romantic</option>
+                    <option value="dark">Dark</option>
+                    <option value="upbeat">Upbeat</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pl-builder-activity" class="block mono text-[9px] tracking-[0.18em] text-white/45 uppercase mb-1">Activity</label>
+                  <select id="pl-builder-activity" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet-400">
+                    <option value="">Any Activity</option>
+                    <option value="deep_focus">Deep Focus</option>
+                    <option value="studying">Studying</option>
+                    <option value="workout">Workout</option>
+                    <option value="relaxation">Relaxation</option>
+                    <option value="commute">Commute</option>
+                    <option value="sleep">Sleep</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pl-builder-progression" class="block mono text-[9px] tracking-[0.18em] text-white/45 uppercase mb-1">Energy Arc</label>
+                  <select id="pl-builder-progression" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet-400">
+                    <option value="steady">Steady</option>
+                    <option value="gradual_build">Gradual Build</option>
+                    <option value="cooldown">Cooldown</option>
+                    <option value="peak_wave">Peak Wave</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pl-builder-familiarity" class="block mono text-[9px] tracking-[0.18em] text-white/45 uppercase mb-1">Familiarity</label>
+                  <select id="pl-builder-familiarity" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet-400">
+                    <option value="balanced">Balanced</option>
+                    <option value="unfamiliar">Unfamiliar Discovery</option>
+                    <option value="familiar">Familiar Comfort</option>
+                  </select>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-3 pt-1">
+                <div class="flex items-center gap-2">
+                  <label for="pl-builder-duration" class="mono text-[9px] tracking-[0.18em] text-white/45 uppercase">Target Min</label>
+                  <input id="pl-builder-duration" type="number" min="5" max="120" value="25" class="w-20 rounded-xl border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-violet-400" />
+                </div>
+                <button id="btn-pl-builder-generate" type="submit" class="ml-auto inline-flex items-center justify-center gap-2 rounded-full border border-violet-400/40 bg-violet-500/25 px-4 py-2 text-xs font-medium text-white hover:bg-violet-500/35 transition">
+                  Build &amp; Save Playlist
+                </button>
+              </div>
+            </form>
+            <div class="mono text-[10px] tracking-[0.3em] text-white/45">PRIVATE · PERSISTED TO PROFILE · EDIT OR DELETE ANY TIME</div>
           </div>
 
-          <!-- Playlist preview -->
-          <div class="md:col-span-6">
-            <div class="relative rounded-2xl border border-white/12 bg-[#0A0A10]/70 backdrop-blur p-5 overflow-hidden">
+          <!-- Playlist Preview, Saved Playlists & Interactive Editor -->
+          <div class="lg:col-span-7 space-y-5 min-w-0">
+            <div class="relative rounded-2xl border border-white/12 bg-[#0A0A10]/80 backdrop-blur p-5 overflow-hidden space-y-5">
               <div class="flex items-center gap-4">
-                <div class="w-20 h-20 rounded-xl flex-shrink-0 relative overflow-hidden"
+                <div class="w-16 h-16 sm:w-20 sm:h-20 rounded-xl flex-shrink-0 relative overflow-hidden"
                      style="background:radial-gradient(120% 80% at 20% 20%,#EC4899,#8B5CF6 60%,#1E1B4B);">
                   <div class="absolute inset-0 scanlines opacity-40 mix-blend-overlay"></div>
-                  <div class="absolute inset-0 flex items-center justify-center serif text-2xl text-white/95">DNA</div>
+                  <div class="absolute inset-0 flex items-center justify-center serif text-xl sm:text-2xl text-white/95">DNA</div>
                 </div>
-                <div class="min-w-0">
-                  <div class="mono text-[10px] tracking-[0.3em] text-white/55">PLAYLIST · CALIBRATION ONE</div>
+                <div class="min-w-0 flex-1">
+                  <div class="mono text-[10px] tracking-[0.3em] text-white/55">PLAYLIST · ACTIVE READING</div>
                   <div id="pl-title" class="serif text-xl truncate">Untitled — press generate</div>
                   <div class="mono text-[10px] tracking-[0.3em] text-white/45 mt-1" id="pl-meta">12 TRACKS · 47 MIN</div>
                 </div>
               </div>
-              <div id="pl-progress" class="mt-4 h-[2px] rounded-full bg-white/10 overflow-hidden">
-                <div id="pl-prog-bar" class="h-full bg-gradient-to-r from-indigo via-violet to-pink transition-all duration-300" style="width:0%"></div>
-              </div>
-              <div id="pl-status" class="mono text-[10px] tracking-[0.3em] text-white/45 mt-3">READY · PRESS GENERATE</div>
-
-              <!-- mini track list -->
-              <ol id="pl-tracks" class="mt-5 space-y-2"></ol>
-
-              <!-- saved playlists -->
-              <div id="saved-playlists-wrap" class="mt-6 pt-4 border-t border-white/10 hidden">
-                <div class="flex items-center justify-between mb-2.5">
-                  <span class="mono text-[9px] tracking-[0.3em] text-white/45">SAVED PLAYLISTS</span>
-                  <span id="saved-playlists-count" class="mono text-[9px] tracking-[0.2em] text-white/35"></span>
+              <div>
+                <div id="pl-progress" class="h-[2px] rounded-full bg-white/10 overflow-hidden">
+                  <div id="pl-prog-bar" class="h-full bg-gradient-to-r from-indigo via-violet to-pink transition-all duration-300" style="width:0%"></div>
                 </div>
-                <div id="saved-playlists-list" class="space-y-2 max-h-48 overflow-y-auto pr-1"></div>
+                <div id="pl-status" class="mono text-[10px] tracking-[0.3em] text-white/45 mt-2.5">READY · PRESS GENERATE OR PICK A SAVED PLAYLIST</div>
+              </div>
+
+              <!-- Active Preview Track List -->
+              <ol id="pl-tracks" class="space-y-2"></ol>
+
+              <!-- Saved Playlists Library -->
+              <div id="saved-playlists-wrap" class="pt-4 border-t border-white/10">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div class="flex items-center gap-2">
+                    <span class="mono text-[9px] tracking-[0.3em] text-white/55">SAVED PLAYLISTS</span>
+                    <span id="saved-playlists-count" class="mono text-[9px] tracking-[0.2em] text-white/40">0 SAVED</span>
+                  </div>
+                  <button id="btn-pl-create-empty" type="button" class="rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 mono text-[9px] tracking-[0.15em] text-white/80 hover:bg-white/[0.12] transition">+ NEW PLAYLIST</button>
+                </div>
+                <div id="saved-playlists-list" class="space-y-2 max-h-52 overflow-y-auto pr-1"></div>
+              </div>
+
+              <!-- Interactive Playlist Editor Panel (M10) -->
+              <div id="pl-editor-panel" class="hidden pt-5 border-t border-white/15 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="mono text-[10px] tracking-[0.25em] text-emerald-300 uppercase">Interactive Playlist Editor</span>
+                  <div id="pl-editor-meta-pills" class="flex flex-wrap items-center gap-1.5"></div>
+                </div>
+
+                <div class="space-y-2.5 rounded-xl border border-white/10 bg-black/35 p-3.5">
+                  <div class="flex flex-col sm:flex-row gap-2">
+                    <input id="pl-edit-name" type="text" maxlength="120" placeholder="Playlist title" class="flex-1 min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                    <button id="btn-pl-save-meta" type="button" class="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/30 transition shrink-0">Save Details</button>
+                  </div>
+                  <input id="pl-edit-desc" type="text" maxlength="300" placeholder="Description or curator note…" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/85 placeholder:text-white/35 focus:outline-none focus:border-emerald-400" />
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="btn-pl-editor-play" type="button" class="rounded-full bg-white text-ink px-3.5 py-1.5 text-xs font-medium hover:bg-white/90 transition">▶ Play Playlist</button>
+                  <button id="btn-pl-duplicate" type="button" class="rounded-full border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs text-white/80 hover:bg-white/[0.12] transition">Duplicate</button>
+                  <button id="btn-pl-regenerate" type="button" class="rounded-full border border-violet-400/35 bg-violet-500/15 px-3 py-1.5 text-xs text-violet-200 hover:bg-violet-500/25 transition">Regenerate</button>
+                  <button id="btn-pl-delete" type="button" class="ml-auto rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-200 hover:bg-rose-500/30 transition">Delete</button>
+                </div>
+
+                <ol id="pl-editor-tracks" class="space-y-2"></ol>
               </div>
             </div>
           </div>
@@ -6747,7 +6950,7 @@ in the songs."></h2>
 
 
 <!-- FOOTER -->
-<footer class="relative z-10 border-t border-white/5 mt-10">
+<footer class="relative z-10 border-t border-white/5 mt-10 pb-24">
   <div class="mx-auto max-w-[1400px] px-6 md:px-10 py-10 flex flex-col md:flex-row items-start md:items-end justify-between gap-6">
     <div>
       <div class="flex items-center gap-3">
@@ -7163,44 +7366,15 @@ in the songs."></h2>
     chapters.forEach(c => { const el = document.getElementById(c.id); if (el) obs.observe(el); });
   })();
 
-  /* ============ NOW PLAYING ============ */
+  /* ============ NOW PLAYING PULSE ============ */
   (function(){
-    const wrap = document.getElementById('nowPlaying');
-    if (!wrap) return;
-    const titleEl = document.getElementById('np-title');
-    const tracks = [
-      'Polaroid · Aeon Reverie',
-      'Glacial Letter · Imogen Heap',
-      'Neon Catechism · M83 × Sevdaliza',
-      'Velvet Hours · Sade Sun',
-      'Cathedral of Streetlight · Nils Frahm',
-      'Cartography I · Hiatus Kaiyote',
-      'Bassline Embassy · Khruangbin',
-      'Architecture of Joy · Caribou',
-      'Northern Window · Sigur Rós',
-    ];
-    let i = 0;
-    window.__nowPlayingInterval = setInterval(()=>{
-      if (window.__nowPlayingSuspended) return;
-      i = (i+1) % tracks.length;
-      titleEl.style.opacity = '0';
-      setTimeout(()=>{ titleEl.textContent = tracks[i]; titleEl.style.opacity = '1'; }, 220);
-    }, 7000);
-    titleEl.style.transition = 'opacity .35s ease';
-
-    // click to scroll to genome
-    wrap.addEventListener('click', ()=>{
-      document.getElementById('scene-3')?.scrollIntoView({ behavior:'smooth' });
-    });
-
-    // beat-sync the dot brightness using audio frame from background canvas
     const pulse = document.getElementById('np-pulse');
     function loop(){
       const au = window.__sonicAudio;
-      if (au && pulse) {
-        const k = 0.4 + au.beat*0.9;
+      if (au && pulse && window.__miniPlayerActive) {
+        const k = 0.75 + au.beat*0.45;
         pulse.style.transform = `scale(${k})`;
-        pulse.style.opacity = (0.6 + au.beat*0.4).toString();
+        pulse.style.opacity = (0.7 + au.beat*0.3).toString();
       }
       requestAnimationFrame(loop);
     }
@@ -7373,6 +7547,16 @@ in the songs."></h2>
     realCatalogTracks: [],
     realCatalogStats: null,
     recViewMode: 'personalized',
+    nlResult: null,
+    nlQuery: '',
+    similarTracks: [],
+    similarSeedTrack: null,
+    activePlaylistId: null,
+    activePlaylist: null,
+    activeQueue: [],
+    activeQueueIndex: -1,
+    activeQueueSource: 'RECOMMENDATIONS',
+    geminiStatus: null,
     dislikedTracks: [],
     dislikedTrackKeys: [],
     playlistTracks: [],
@@ -7442,6 +7626,14 @@ in the songs."></h2>
       trackFeedback: {},
       snapshot_saved: false,
       recommendations: [],
+      nlResult: null,
+      nlQuery: '',
+      similarTracks: [],
+      similarSeedTrack: null,
+      activePlaylistId: null,
+      activePlaylist: null,
+      activeQueue: [],
+      activeQueueIndex: -1,
       dislikedTracks: [],
       dislikedTrackKeys: [],
       playlistTracks: [],
@@ -7451,9 +7643,14 @@ in the songs."></h2>
       share_code: null,
     });
     window.__sonicReading = null;
+    if (window.recAudio && !window.recAudio.paused) window.recAudio.pause();
+    if (typeof hideMiniPlayer === 'function') hideMiniPlayer();
     document.getElementById('sonic-16d-panel')?.classList.add('hidden');
     document.getElementById('archetype-blend-panel')?.classList.add('hidden');
     document.getElementById('scene-5-blend')?.classList.add('hidden');
+    document.getElementById('nl-result-meta')?.classList.add('hidden');
+    document.getElementById('similar-tracks-drawer')?.classList.add('hidden');
+    document.getElementById('pl-editor-panel')?.classList.add('hidden');
     if (window.journeyState) {
       Object.assign(window.journeyState, {
         step: 'spotify',
@@ -7482,10 +7679,10 @@ in the songs."></h2>
     if (plMeta) plMeta.textContent = '12 TRACKS · 47 MIN';
     const plStatus = document.getElementById('pl-status');
     if (plStatus) plStatus.textContent = 'READY · PRESS GENERATE';
-    const savedWrap = document.getElementById('saved-playlists-wrap');
-    if (savedWrap) savedWrap.classList.add('hidden');
     const savedList = document.getElementById('saved-playlists-list');
-    if (savedList) savedList.innerHTML = '';
+    if (savedList) savedList.innerHTML = '<div class="text-xs text-white/45 py-2">No saved playlists yet. Generate one or click + New Playlist.</div>';
+    const savedCount = document.getElementById('saved-playlists-count');
+    if (savedCount) savedCount.textContent = '0 SAVED';
     renderRecommendationsEmpty('notReady');
     updateHeaderAccountUI();
     showToast('Signed out. Session cleared.');
@@ -7615,9 +7812,11 @@ in the songs."></h2>
           // Token expired — create fresh session
           localStorage.removeItem('sonic_session');
           await createFreshSession();
+          loadSavedPlaylists();
         }
       } else {
         await createFreshSession();
+        loadSavedPlaylists();
       }
 
       if (wantDemoMode && sonicState.session_token) {
@@ -8368,7 +8567,66 @@ in the songs."></h2>
     setTimeout(() => highlightArchetypeCard(e.detail.primary), 800);
   });
 
-  /* Preview Audio State for Recommendations & Real Catalog */
+  async function ensureSessionTokenSafe() {
+    if (typeof window.ensureSessionToken === 'function') {
+      const tok = await window.ensureSessionToken().catch(() => null);
+      if (tok) return tok;
+    }
+    if (sonicState.session_token) return sonicState.session_token;
+    const stored = localStorage.getItem('sonic_session');
+    if (stored) {
+      sonicState.session_token = stored;
+      return stored;
+    }
+    try {
+      await createFreshSession();
+      return sonicState.session_token;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function updateGeminiStatusBadge(statusObj) {
+    const badge = document.getElementById('ai-gemini-status-badge');
+    if (!badge) return;
+    sonicState.geminiStatus = statusObj || null;
+    if (!statusObj || typeof statusObj !== 'object') {
+      badge.className = 'mono text-[9px] tracking-[0.18em] px-2.5 py-1 rounded-full border border-white/15 bg-white/[0.04] text-white/60';
+      badge.textContent = 'Deterministic Fallback · AI Status Unavailable';
+      return;
+    }
+    const configured = Boolean(statusObj.configured);
+    const sdkOk = statusObj.sdk_available !== false;
+    const hasErr = statusObj.auth_status === 'error' || Boolean(statusObj.last_error_code);
+    const modelLabel = statusObj.model ? ` (${statusObj.model})` : '';
+
+    if (configured && sdkOk && !hasErr) {
+      badge.className = 'mono text-[9px] tracking-[0.18em] px-2.5 py-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-200';
+      badge.textContent = 'Gemini Live Ready';
+      badge.title = `Provider: ${statusObj.provider || 'gemini'}${modelLabel}`;
+    } else if (configured && hasErr) {
+      badge.className = 'mono text-[9px] tracking-[0.18em] px-2.5 py-1 rounded-full border border-amber-400/40 bg-amber-500/15 text-amber-200';
+      badge.textContent = `Deterministic Fallback · ${statusObj.last_error_code || 'Gemini Error'}`;
+      badge.title = `Provider: ${statusObj.provider || 'gemini'}${modelLabel}`;
+    } else {
+      badge.className = 'mono text-[9px] tracking-[0.18em] px-2.5 py-1 rounded-full border border-white/15 bg-white/[0.04] text-white/65';
+      badge.textContent = 'Deterministic Fallback · No Gemini Key Configured';
+      badge.title = 'Offline deterministic intent & explanation engine active.';
+    }
+  }
+
+  async function fetchGeminiStatus() {
+    try {
+      const status = await api('GET', '/ai/gemini/status');
+      updateGeminiStatusBadge(status);
+      return status;
+    } catch (_) {
+      updateGeminiStatusBadge(null);
+      return null;
+    }
+  }
+
+  /* Preview Audio State & Persistent Mini-Player (M10) */
   let recAudio = new Audio();
   window.recAudio = recAudio;
   let currentPlayingCard = null;
@@ -8432,6 +8690,254 @@ in the songs."></h2>
     }
   }
 
+  function hideMiniPlayer() {
+    const mp = document.getElementById('sonic-mini-player');
+    if (mp) mp.classList.add('hidden');
+    window.__miniPlayerActive = false;
+  }
+
+  function setMiniPlayerError(show, msg) {
+    const banner = document.getElementById('mini-error-banner');
+    const msgEl = document.getElementById('mini-error-msg');
+    if (!banner) return;
+    banner.classList.toggle('hidden', !show);
+    if (msgEl && msg) msgEl.textContent = msg;
+  }
+
+  function updateMiniPlayerTransportUI(isPlaying) {
+    const playBtn = document.getElementById('mini-play-btn');
+    const prevBtn = document.getElementById('mini-prev-btn');
+    const nextBtn = document.getElementById('mini-next-btn');
+    const pulse = document.getElementById('np-pulse');
+    if (playBtn) {
+      playBtn.innerHTML = isPlaying
+        ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'
+        : '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+      playBtn.classList.toggle('bg-pink', isPlaying);
+      playBtn.classList.toggle('text-white', isPlaying);
+      playBtn.classList.toggle('bg-white', !isPlaying);
+      playBtn.classList.toggle('text-ink', !isPlaying);
+    }
+    if (pulse) {
+      pulse.classList.toggle('bg-pink', isPlaying);
+      pulse.classList.toggle('bg-white', !isPlaying);
+    }
+    const qLen = Array.isArray(sonicState.activeQueue) ? sonicState.activeQueue.length : 0;
+    if (prevBtn) prevBtn.disabled = qLen <= 1 || sonicState.activeQueueIndex <= 0;
+    if (nextBtn) nextBtn.disabled = qLen <= 1 || sonicState.activeQueueIndex < 0 || sonicState.activeQueueIndex >= qLen - 1;
+  }
+
+  function syncMiniPlayerTrackUI(track, isPlaying) {
+    const mp = document.getElementById('sonic-mini-player');
+    if (!mp || !track) return;
+
+    const availState = getAvailabilityState(track);
+    const canPlay = (window.isPlayableTrack ? window.isPlayableTrack(track) : false) &&
+      availState !== 'metadata_only' && track.asset_class !== 'illustrative_metadata' &&
+      availState !== 'rights_unverified' && availState !== 'quarantined';
+    if (!canPlay && availState !== 'temporarily_unavailable') {
+      hideMiniPlayer();
+      return;
+    }
+
+    mp.classList.remove('hidden');
+    window.__miniPlayerActive = true;
+
+    const titleEl = document.getElementById('np-title');
+    const artistEl = document.getElementById('mini-track-artist');
+    const queueEl = document.getElementById('mini-queue-label');
+    const badgeEl = document.getElementById('mini-avail-badge');
+    const attrEl = document.getElementById('mini-attribution-links');
+    const transportEl = document.getElementById('mini-transport-controls');
+    const timeEl = document.getElementById('mini-time-label');
+    const slider = document.getElementById('mini-seek-slider');
+
+    if (titleEl) titleEl.textContent = track.track_name || track.name || track.title || track.t || 'Unknown Track';
+    if (artistEl) artistEl.textContent = `· ${track.artist_name || track.artist || track.a || 'Unknown Artist'}`;
+
+    if (queueEl) {
+      const qLen = sonicState.activeQueue?.length || 0;
+      const idxLabel = qLen > 0 && sonicState.activeQueueIndex >= 0 ? ` · ${sonicState.activeQueueIndex + 1}/${qLen}` : '';
+      queueEl.textContent = `${sonicState.activeQueueSource || 'QUEUE'}${idxLabel}`;
+    }
+
+    if (badgeEl) {
+      const meta = (window.SONIC_AVAILABILITY_META && window.SONIC_AVAILABILITY_META[availState]) ||
+        { label: availState.toUpperCase(), cls: 'border-white/20 bg-white/10 text-white/75' };
+      badgeEl.className = `mono text-[8px] tracking-[0.12em] px-1.5 py-0.5 rounded-full border shrink-0 ${meta.cls}`;
+      badgeEl.textContent = meta.label;
+    }
+
+    if (attrEl) {
+      const parts = [];
+      const safeLicUrl = window.safeExternalUrl ? window.safeExternalUrl(track.license_url) : '';
+      const safeSrcUrl = window.safeExternalUrl ? window.safeExternalUrl(track.source_url) : '';
+      if (track.license_id) {
+        parts.push(safeLicUrl
+          ? `<a href="${esc(safeLicUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">${esc(track.license_id)} ↗</a>`
+          : `<span class="text-emerald-300/80">${esc(track.license_id)}</span>`);
+      }
+      if (track.source_id) {
+        parts.push(safeSrcUrl
+          ? `<a href="${esc(safeSrcUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline">${esc(track.source_id)} ↗</a>`
+          : `<span class="text-white/55">${esc(track.source_id)}</span>`);
+      }
+      attrEl.innerHTML = parts.join('<span class="text-white/25">·</span>');
+    }
+
+    if (transportEl) {
+      transportEl.classList.toggle('hidden', !canPlay);
+    }
+
+    if (timeEl && (!recAudio.src || getTrackKey(currentPlayingTrack) !== getTrackKey(track))) {
+      const total = getTrackDurationSec(track);
+      timeEl.textContent = `0:00 / ${total > 0 ? formatMmSs(total) : '--:--'}`;
+      if (slider) slider.value = '0';
+    }
+
+    updateMiniPlayerTransportUI(isPlaying);
+  }
+
+  function setActivePlaybackQueue(tracks, sourceLabel) {
+    const playable = (Array.isArray(tracks) ? tracks : []).filter(t => window.isPlayableTrack && window.isPlayableTrack(t));
+    sonicState.activeQueue = playable;
+    sonicState.activeQueueSource = sourceLabel || 'QUEUE';
+    if (currentPlayingTrack) {
+      const key = getTrackKey(currentPlayingTrack);
+      sonicState.activeQueueIndex = playable.findIndex(t => getTrackKey(t) === key);
+    } else {
+      sonicState.activeQueueIndex = playable.length > 0 ? 0 : -1;
+    }
+    updateMiniPlayerTransportUI(Boolean(currentPlayingTrack && !recAudio.paused));
+  }
+
+  function findCardForTrack(track) {
+    if (!track) return null;
+    const key = getTrackKey(track);
+    const cards = document.querySelectorAll('#rec-grid .rec-card');
+    for (const c of cards) {
+      if (c.dataset.trackKey === key) return c;
+    }
+    return null;
+  }
+
+  async function playQueueIndex(nextIdx) {
+    const q = sonicState.activeQueue || [];
+    if (nextIdx < 0 || nextIdx >= q.length) return;
+    const target = q[nextIdx];
+    if (!target || !(window.isPlayableTrack && window.isPlayableTrack(target))) {
+      showToast('Selected queue item does not have a verified playable stream.');
+      return;
+    }
+    sonicState.activeQueueIndex = nextIdx;
+    const matchingCard = findCardForTrack(target);
+    await startTrackPlayback(target, matchingCard, false, q, sonicState.activeQueueSource);
+  }
+
+  function wireMiniPlayer() {
+    const playBtn = document.getElementById('mini-play-btn');
+    const replayBtn = document.getElementById('mini-replay-btn');
+    const prevBtn = document.getElementById('mini-prev-btn');
+    const nextBtn = document.getElementById('mini-next-btn');
+    const seekSlider = document.getElementById('mini-seek-slider');
+    const recoverBtn = document.getElementById('mini-recover-btn');
+    const closeBtn = document.getElementById('mini-close-btn');
+
+    if (playBtn && !playBtn.dataset.wired) {
+      playBtn.dataset.wired = '1';
+      playBtn.addEventListener('click', () => {
+        if (!currentPlayingTrack) {
+          if (sonicState.activeQueue?.length > 0) {
+            playQueueIndex(Math.max(0, sonicState.activeQueueIndex));
+          }
+          return;
+        }
+        if (recAudio.paused) {
+          recAudio.play().then(() => {
+            updateRecPlayUI(currentPlayingCard, true);
+            syncMiniPlayerTrackUI(currentPlayingTrack, true);
+          }).catch(() => reportPlaybackError(currentPlayingTrack, currentPlayingCard, 'Stream blocked or failed.'));
+        } else {
+          recAudio.pause();
+          updateRecPlayUI(currentPlayingCard, false);
+          syncMiniPlayerTrackUI(currentPlayingTrack, false);
+        }
+      });
+    }
+
+    if (replayBtn && !replayBtn.dataset.wired) {
+      replayBtn.dataset.wired = '1';
+      replayBtn.addEventListener('click', () => {
+        if (!currentPlayingTrack) return;
+        if (recAudio.src) {
+          recAudio.currentTime = 0;
+          recAudio.play().then(() => {
+            updateRecPlayUI(currentPlayingCard, true);
+            syncMiniPlayerTrackUI(currentPlayingTrack, true);
+          }).catch(() => {});
+        } else {
+          startTrackPlayback(currentPlayingTrack, currentPlayingCard, false, sonicState.activeQueue, sonicState.activeQueueSource);
+        }
+        sendTrackFeedback(currentPlayingTrack, 'replay').catch(() => {});
+      });
+    }
+
+    if (prevBtn && !prevBtn.dataset.wired) {
+      prevBtn.dataset.wired = '1';
+      prevBtn.addEventListener('click', () => {
+        if (sonicState.activeQueueIndex > 0) {
+          playQueueIndex(sonicState.activeQueueIndex - 1);
+        }
+      });
+    }
+
+    if (nextBtn && !nextBtn.dataset.wired) {
+      nextBtn.dataset.wired = '1';
+      nextBtn.addEventListener('click', () => {
+        if (sonicState.activeQueueIndex >= 0 && sonicState.activeQueueIndex < (sonicState.activeQueue?.length || 0) - 1) {
+          playQueueIndex(sonicState.activeQueueIndex + 1);
+        }
+      });
+    }
+
+    if (seekSlider && !seekSlider.dataset.wired) {
+      seekSlider.dataset.wired = '1';
+      seekSlider.addEventListener('mousedown', () => { seekSlider.dataset.dragging = '1'; });
+      seekSlider.addEventListener('touchstart', () => { seekSlider.dataset.dragging = '1'; }, { passive: true });
+      seekSlider.addEventListener('change', () => {
+        delete seekSlider.dataset.dragging;
+        if (recAudio.duration) {
+          recAudio.currentTime = (Number(seekSlider.value) / 100) * recAudio.duration;
+        }
+      });
+      seekSlider.addEventListener('input', () => {
+        if (recAudio.duration) {
+          const targetSec = (Number(seekSlider.value) / 100) * recAudio.duration;
+          const miniTimeEl = document.getElementById('mini-time-label');
+          if (miniTimeEl) miniTimeEl.textContent = `${formatMmSs(targetSec)} / ${formatMmSs(recAudio.duration)}`;
+        }
+      });
+    }
+
+    if (recoverBtn && !recoverBtn.dataset.wired) {
+      recoverBtn.dataset.wired = '1';
+      recoverBtn.addEventListener('click', () => {
+        const target = currentPlayingTrack || sonicState.lastErroredTrack;
+        if (!target) return;
+        recoverTrackPlayback(target, currentPlayingCard || findCardForTrack(target));
+      });
+    }
+
+    if (closeBtn && !closeBtn.dataset.wired) {
+      closeBtn.dataset.wired = '1';
+      closeBtn.addEventListener('click', () => {
+        if (!recAudio.paused) recAudio.pause();
+        updateRecPlayUI(currentPlayingCard, false);
+        hideMiniPlayer();
+      });
+    }
+  }
+
   async function resolveTrackPlayback(track) {
     const state = getAvailabilityState(track);
     if (state === 'metadata_only' || state === 'rights_unverified' || state === 'quarantined') {
@@ -8457,19 +8963,22 @@ in the songs."></h2>
   }
 
   async function reportPlaybackError(track, card, reason) {
+    sonicState.lastErroredTrack = track;
     setCardLoading(card, false);
     updateRecPlayUI(card, false);
-    syncNowPlayingWidget(track, false);
     track.availability_state = 'temporarily_unavailable';
     setCardAvailabilityBadge(card, 'temporarily_unavailable');
     setCardError(card, true, reason || 'Stream unavailable. Click Retry recovery to re-verify.');
+    syncMiniPlayerTrackUI(track, false);
+    setMiniPlayerError(true, reason || 'Stream unavailable. Click Retry Recovery to re-verify.');
 
     try {
       const trackId = track.track_id || getTrackKey(track);
+      const token = await ensureSessionTokenSafe();
       const res = await api('POST', '/playback/report-error', {
         track_id: trackId,
         reason: reason || 'audio_playback_failed',
-        session_token: sonicState.session_token || undefined,
+        session_token: token || undefined,
       });
       if (res?.availability_state) {
         track.availability_state = res.availability_state;
@@ -8477,6 +8986,7 @@ in the songs."></h2>
       }
       if (res?.error_reason) {
         setCardError(card, true, res.error_reason);
+        setMiniPlayerError(true, res.error_reason);
       }
     } catch (err) {
       console.warn('[SonicDNA] report-error failed:', err.message);
@@ -8485,12 +8995,15 @@ in the songs."></h2>
 
   async function recoverTrackPlayback(track, card) {
     const btn = card?.querySelector('.rec-recover-btn');
+    const miniBtn = document.getElementById('mini-recover-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    if (miniBtn) { miniBtn.disabled = true; miniBtn.textContent = 'Checking…'; }
     try {
       const trackId = track.track_id || getTrackKey(track);
+      const token = await ensureSessionTokenSafe();
       const res = await api('POST', '/playback/recover', {
         track_id: trackId,
-        session_token: sonicState.session_token || undefined,
+        session_token: token || undefined,
       });
       const safeUrl = window.normalizeLocalAudioUrl ? window.normalizeLocalAudioUrl(res?.playback_url || track.playback_url || track.preview_url || track.audio_url) : '';
       if (res && res.playable !== false && res.availability_state !== 'temporarily_unavailable' && safeUrl) {
@@ -8498,6 +9011,7 @@ in the songs."></h2>
         track.playback_url = res.playback_url || track.playback_url;
         track.playable_real_audio = true;
         track.error_reason = null;
+        setMiniPlayerError(false);
         let activeCard = card;
         if (card && !card.querySelector('.rec-player-box')) {
           const idx = parseInt(card.dataset.index || '0', 10);
@@ -8516,37 +9030,57 @@ in the songs."></h2>
           setCardError(card, false);
         }
         showToast('Stream recovered — starting playback.');
-        await toggleRecPreview(track, activeCard, true);
+        await startTrackPlayback(track, activeCard, true, sonicState.activeQueue, sonicState.activeQueueSource);
       } else {
-        setCardError(card, true, res?.error_reason || 'Stream still unavailable.');
-        showToast(res?.error_reason || 'Stream recovery unavailable right now.');
+        const msg = res?.error_reason || 'Stream still unavailable.';
+        setCardError(card, true, msg);
+        setMiniPlayerError(true, msg);
+        showToast(msg);
       }
     } catch (err) {
-      setCardError(card, true, err.message || 'Could not reach playback recovery service.');
-      showToast(err.message || 'Recovery failed.');
+      const msg = err.message || 'Could not reach playback recovery service.';
+      setCardError(card, true, msg);
+      setMiniPlayerError(true, msg);
+      showToast(msg);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Retry recovery'; }
+      if (miniBtn) { miniBtn.disabled = false; miniBtn.textContent = 'Retry Recovery'; }
     }
   }
 
-  async function toggleRecPreview(track, card, skipResolve = false) {
-    if (!track || !card) return;
+  async function startTrackPlayback(track, card = null, skipResolve = false, queue = null, queueSourceLabel = null) {
+    if (!track) return;
     const avail = getAvailabilityState(track);
-    if (avail === 'metadata_only' || track.asset_class === 'illustrative_metadata' || avail === 'rights_unverified' || avail === 'quarantined') {
-      showToast('Metadata-only reference — no audio stream available.');
+    if (avail === 'metadata_only' || track.asset_class === 'illustrative_metadata' || avail === 'rights_unverified' || avail === 'quarantined' || !(window.isPlayableTrack && window.isPlayableTrack(track))) {
+      showToast('Metadata-only or unplayable reference — no audio stream available.');
       return;
+    }
+
+    if (Array.isArray(queue) && queue.length > 0) {
+      const playableQueue = queue.filter(t => window.isPlayableTrack && window.isPlayableTrack(t));
+      sonicState.activeQueue = playableQueue;
+      sonicState.activeQueueSource = queueSourceLabel || sonicState.activeQueueSource || 'QUEUE';
+      const idx = playableQueue.findIndex(t => getTrackKey(t) === getTrackKey(track));
+      sonicState.activeQueueIndex = idx >= 0 ? idx : 0;
+    } else if (Array.isArray(sonicState.activeQueue) && sonicState.activeQueue.length > 0) {
+      const idx = sonicState.activeQueue.findIndex(t => getTrackKey(t) === getTrackKey(track));
+      if (idx >= 0) sonicState.activeQueueIndex = idx;
+    } else {
+      sonicState.activeQueue = [track];
+      sonicState.activeQueueIndex = 0;
+      sonicState.activeQueueSource = queueSourceLabel || 'TRACK';
     }
 
     if (currentPlayingTrack && getTrackKey(currentPlayingTrack) === getTrackKey(track) && recAudio.src) {
       if (recAudio.paused) {
         recAudio.play().then(() => {
           updateRecPlayUI(card, true);
-          syncNowPlayingWidget(track, true);
+          syncMiniPlayerTrackUI(track, true);
         }).catch(() => reportPlaybackError(track, card, 'Playback blocked or stream failed.'));
       } else {
         recAudio.pause();
         updateRecPlayUI(card, false);
-        syncNowPlayingWidget(track, false);
+        syncMiniPlayerTrackUI(track, false);
       }
       return;
     }
@@ -8556,7 +9090,6 @@ in the songs."></h2>
       resetCardProgressUI(currentPlayingCard, currentPlayingTrack);
     }
 
-    // Stop calibration & playlist audio if playing
     if (typeof stopClipAudio === 'function') {
       stopClipAudio();
       const clipPlayIcon = document.getElementById('clip-play-icon');
@@ -8568,6 +9101,7 @@ in the songs."></h2>
     }
 
     setCardError(card, false);
+    setMiniPlayerError(false);
     setCardLoading(card, true);
 
     let resolvedUrl = '';
@@ -8578,6 +9112,8 @@ in the songs."></h2>
           setCardLoading(card, false);
           setCardAvailabilityBadge(card, res.availability_state || 'temporarily_unavailable');
           setCardError(card, true, res.error_reason || 'Stream unavailable.');
+          syncMiniPlayerTrackUI(track, false);
+          setMiniPlayerError(true, res.error_reason || 'Stream unavailable.');
           showToast(res.error_reason || 'Stream unavailable for this track.');
           return;
         }
@@ -8590,13 +9126,14 @@ in the songs."></h2>
           : '';
       }
     } catch (resolveErr) {
-      // If /playback/resolve failed due to offline/network, only use an already-verified safe URL if present
       resolvedUrl = window.normalizeLocalAudioUrl
         ? window.normalizeLocalAudioUrl(track.playback_url || track.preview_url || track.audio_url)
         : '';
       if (!resolvedUrl) {
         setCardLoading(card, false);
         setCardError(card, true, resolveErr.message || 'Could not resolve playback URL.');
+        syncMiniPlayerTrackUI(track, false);
+        setMiniPlayerError(true, resolveErr.message || 'Could not resolve playback URL.');
         showToast(resolveErr.message || 'Could not resolve playback URL.');
         return;
       }
@@ -8610,52 +9147,71 @@ in the songs."></h2>
     }
 
     currentPlayingTrack = track;
-    currentPlayingCard = card;
+    currentPlayingCard = card || findCardForTrack(track);
+    syncMiniPlayerTrackUI(track, false);
 
     recAudio.ontimeupdate = () => {
-      if (currentPlayingCard !== card) return;
       const total = recAudio.duration || getTrackDurationSec(track);
-      const slider = card.querySelector('.rec-seek-slider');
-      const timeEl = card.querySelector('.rec-time-label');
-      if (slider && total > 0 && !slider.dataset.dragging) {
-        slider.value = String(Math.min(100, (recAudio.currentTime / total) * 100));
+      const pct = total > 0 ? Math.min(100, (recAudio.currentTime / total) * 100) : 0;
+      const formatted = `${formatMmSs(recAudio.currentTime)} / ${total > 0 ? formatMmSs(total) : '--:--'}`;
+      if (currentPlayingCard) {
+        const slider = currentPlayingCard.querySelector('.rec-seek-slider');
+        const timeEl = currentPlayingCard.querySelector('.rec-time-label');
+        if (slider && total > 0 && !slider.dataset.dragging) slider.value = String(pct);
+        if (timeEl) timeEl.textContent = formatted;
       }
-      if (timeEl) {
-        timeEl.textContent = `${formatMmSs(recAudio.currentTime)} / ${total > 0 ? formatMmSs(total) : '--:--'}`;
-      }
+      const miniSlider = document.getElementById('mini-seek-slider');
+      const miniTime = document.getElementById('mini-time-label');
+      if (miniSlider && total > 0 && !miniSlider.dataset.dragging) miniSlider.value = String(pct);
+      if (miniTime) miniTime.textContent = formatted;
     };
-    recAudio.onwaiting = () => { if (currentPlayingCard === card) setCardLoading(card, true); };
-    recAudio.oncanplay = () => { if (currentPlayingCard === card) setCardLoading(card, false); };
+    recAudio.onwaiting = () => { if (currentPlayingCard) setCardLoading(currentPlayingCard, true); };
+    recAudio.oncanplay = () => { if (currentPlayingCard) setCardLoading(currentPlayingCard, false); };
     recAudio.onerror = () => {
-      if (currentPlayingCard !== card) return;
+      const activeC = currentPlayingCard;
       currentPlayingTrack = null;
       currentPlayingCard = null;
-      reportPlaybackError(track, card, 'Audio stream failed to load or expired.');
+      reportPlaybackError(track, activeC, 'Audio stream failed to load or expired.');
     };
     recAudio.onended = () => {
-      updateRecPlayUI(card, false);
-      resetCardProgressUI(card, track);
-      syncNowPlayingWidget(track, false);
-      if (currentPlayingCard === card) {
-        currentPlayingTrack = null;
-        currentPlayingCard = null;
+      updateRecPlayUI(currentPlayingCard, false);
+      resetCardProgressUI(currentPlayingCard, track);
+      syncMiniPlayerTrackUI(track, false);
+      const canAutoAdvance = sonicState.activeQueueIndex >= 0 &&
+        sonicState.activeQueueIndex < (sonicState.activeQueue?.length || 0) - 1;
+      currentPlayingTrack = null;
+      currentPlayingCard = null;
+      if (canAutoAdvance) {
+        playQueueIndex(sonicState.activeQueueIndex + 1);
       }
     };
 
     recAudio.src = resolvedUrl;
     recAudio.load();
     recAudio.play().then(() => {
-      setCardLoading(card, false);
-      setCardAvailabilityBadge(card, getAvailabilityState(track));
-      updateRecPlayUI(card, true);
-      syncNowPlayingWidget(track, true);
+      setCardLoading(currentPlayingCard, false);
+      setCardAvailabilityBadge(currentPlayingCard, getAvailabilityState(track));
+      updateRecPlayUI(currentPlayingCard, true);
+      syncMiniPlayerTrackUI(track, true);
     }).catch((err) => {
-      setCardLoading(card, false);
+      setCardLoading(currentPlayingCard, false);
       if (err && err.name === 'AbortError') return;
+      const activeC = currentPlayingCard;
       currentPlayingTrack = null;
       currentPlayingCard = null;
-      reportPlaybackError(track, card, 'Stream failed to play. Try recovery.');
+      reportPlaybackError(track, activeC, 'Stream failed to play. Try recovery.');
     });
+  }
+
+  async function toggleRecPreview(track, card, skipResolve = false) {
+    if (!track || !card) return;
+    const activeList = sonicState.recViewMode === 'real_catalog'
+      ? (sonicState.realCatalogTracks || [])
+      : (sonicState.recommendations || []);
+    const qLabel = sonicState.recViewMode === 'real_catalog'
+      ? 'REAL CATALOG'
+      : (sonicState.nlResult ? 'NL DISCOVERY' : 'RECOMMENDATIONS');
+    return startTrackPlayback(track, card, skipResolve, activeList, qLabel);
   }
 
   function updateRecPlayUI(card, isPlaying) {
@@ -8675,38 +9231,7 @@ in the songs."></h2>
   }
 
   function syncNowPlayingWidget(track, isPlaying) {
-    const titleEl = document.getElementById('np-title');
-    const pulse = document.getElementById('np-pulse');
-    const bars = document.querySelectorAll('#nowPlaying .np-bar');
-    
-    if (isPlaying) {
-      window.__nowPlayingSuspended = true;
-      if (titleEl) {
-        titleEl.textContent = `${track.track_name || track.name || 'Unknown'} · ${track.artist_name || track.artist || 'Unknown Artist'}`;
-      }
-      bars.forEach(bar => {
-        bar.style.animationPlayState = 'running';
-        bar.style.height = '14px';
-      });
-      if (pulse) {
-        pulse.classList.add('bg-pink');
-        pulse.classList.remove('bg-white');
-      }
-    } else {
-      setTimeout(() => {
-        if (!currentPlayingTrack) {
-          window.__nowPlayingSuspended = false;
-          bars.forEach(bar => {
-            bar.style.animationPlayState = 'paused';
-            bar.style.height = '4px';
-          });
-          if (pulse) {
-            pulse.classList.remove('bg-pink');
-            pulse.classList.add('bg-white');
-          }
-        }
-      }, 800);
-    }
+    syncMiniPlayerTrackUI(track, isPlaying);
   }
 
   /* ── 10. RECOMMENDATIONS & REAL CATALOG (Scene recommended) ───────────── */
@@ -8930,9 +9455,10 @@ in the songs."></h2>
 
     const tKey = t.track_id || t.id || t.spotify_uri || getTrackKey(t);
     const activeSig = sonicState.trackFeedback?.[tKey] || '';
+    const hasRealTrackId = Boolean(t.track_id || t.id);
 
     return `
-    <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}">
+    <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}" data-track-key="${esc(getTrackKey(t))}">
       <div>
         <div class="aspect-[16/10] relative overflow-hidden">
           <div class="absolute inset-0 transition-transform duration-700 group-hover:scale-105">
@@ -9033,6 +9559,10 @@ in the songs."></h2>
           </div>
         </div>
 
+        <div class="pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+          ${!isMetaOnly && hasRealTrackId ? `<button type="button" class="rec-similar-btn px-2.5 py-1 rounded-full border border-indigo-400/35 bg-indigo-500/15 text-[10px] text-indigo-100 hover:bg-indigo-500/30 transition">Similar</button>` : ''}
+          ${!isMetaOnly ? `<button type="button" class="rec-add-pl-btn px-2.5 py-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 text-[10px] text-emerald-100 hover:bg-emerald-500/30 transition">+ Add to Playlist</button>` : ''}
+        </div>
         <div class="pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
           ${signalControls.map(sc => {
             const isAct = activeSig === sc.kind;
@@ -9050,12 +9580,38 @@ in the songs."></h2>
     const seekSlider = card.querySelector('.rec-seek-slider');
     const recoverBtn = card.querySelector('.rec-recover-btn');
     const dislikeBtn = card.querySelector('.rec-dislike-btn');
+    const similarBtn = card.querySelector('.rec-similar-btn');
+    const addPlBtn = card.querySelector('.rec-add-pl-btn');
     const detailsBtn = card.querySelector('.rec-details-toggle');
     const detailsDrawer = card.querySelector('.rec-details-drawer');
 
     card.querySelectorAll('.rec-ext-link').forEach(lnk => {
       lnk.addEventListener('click', e => e.stopPropagation());
     });
+
+    if (similarBtn) {
+      similarBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openSimilarTracks(track);
+      });
+    }
+
+    if (addPlBtn) {
+      addPlBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        addPlBtn.disabled = true;
+        const prev = addPlBtn.textContent;
+        addPlBtn.textContent = 'Adding…';
+        try {
+          await addTrackToActiveOrNewPlaylist(track);
+        } catch (err) {
+          showToast(err.message || 'Could not add track to playlist.');
+        } finally {
+          addPlBtn.disabled = false;
+          addPlBtn.textContent = prev;
+        }
+      });
+    }
 
     if (detailsBtn && detailsDrawer) {
       detailsBtn.addEventListener('click', (e) => {
@@ -9211,6 +9767,9 @@ in the songs."></h2>
 
     if (typeof observeReveals === 'function') observeReveals();
 
+    const queueLabel = opts.queueSource || (opts.catalogMode ? 'REAL CATALOG' : (sonicState.nlResult ? 'NL DISCOVERY' : 'RECOMMENDATIONS'));
+    setActivePlaybackQueue(primaryTracks, queueLabel);
+
     const metaEl = document.getElementById('pl-meta');
     if (metaEl && !opts.catalogMode) metaEl.textContent = `${primaryTracks.length} TRACKS · TUNED TO YOUR GENOME`;
 
@@ -9218,15 +9777,229 @@ in the songs."></h2>
     if (chipCount) chipCount.textContent = `${tracks.length} TRACKS`;
   }
 
+  function renderNlIntentPills(intent) {
+    const pillsEl = document.getElementById('nl-intent-pills');
+    if (!pillsEl) return;
+    if (!intent || typeof intent !== 'object') {
+      pillsEl.innerHTML = '';
+      return;
+    }
+    const items = [];
+    const curve = intent.energy_curve || intent.energy_progression;
+    if (curve) items.push(`Energy Arc: ${String(curve).replace(/_/g, ' ')}`);
+    if (intent.mood) items.push(`Mood: ${String(intent.mood).replace(/_/g, ' ')}`);
+    if (intent.activity) items.push(`Activity: ${String(intent.activity).replace(/_/g, ' ')}`);
+    if (intent.vocal_preference && intent.vocal_preference !== 'any') items.push(`Vocals: ${String(intent.vocal_preference).replace(/_/g, ' ')}`);
+    if (intent.familiarity_mode) items.push(`Familiarity: ${String(intent.familiarity_mode).replace(/_/g, ' ')}`);
+    if (Array.isArray(intent.genres) && intent.genres.length > 0) items.push(`Genres: ${intent.genres.join(', ')}`);
+    if (intent.duration_minutes) items.push(`Duration: ${intent.duration_minutes} min`);
+    pillsEl.innerHTML = items.map(label =>
+      `<span class="mono text-[9px] tracking-[0.12em] px-2.5 py-0.5 rounded-full border border-violet-400/30 bg-violet-500/15 text-violet-100">${esc(label)}</span>`
+    ).join('');
+  }
+
+  async function runNlDiscovery(queryOverride) {
+    const input = document.getElementById('nl-query-input');
+    const btn = document.getElementById('nl-discover-btn');
+    const metaBox = document.getElementById('nl-result-meta');
+    const modePill = document.getElementById('nl-mode-pill');
+    const narrativeEl = document.getElementById('nl-narrative');
+    const shortfallEl = document.getElementById('nl-shortfall-notice');
+
+    const query = String(queryOverride !== undefined ? queryOverride : (input?.value || '')).trim();
+    if (!query) {
+      showToast('Describe what you want to hear first.');
+      input?.focus();
+      return;
+    }
+    if (input && queryOverride !== undefined) input.value = query;
+    sonicState.nlQuery = query;
+
+    if (btn) { btn.disabled = true; btn.textContent = 'Searching…'; }
+    try {
+      const token = await ensureSessionTokenSafe();
+      const data = await api('POST', '/recommendations/nl', {
+        query,
+        session_token: token || undefined,
+        user_id: sonicState.user_id || undefined,
+        limit: 12,
+      });
+
+      sonicState.nlResult = data;
+      if (data.gemini_status) updateGeminiStatusBadge(data.gemini_status);
+
+      if (metaBox) metaBox.classList.remove('hidden');
+      if (modePill) {
+        const dMode = data.discovery_mode || data.intent?.discovery_mode || 'nl_discovery';
+        modePill.textContent = String(dMode).replace(/_/g, ' ').toUpperCase();
+        modePill.classList.remove('hidden');
+      }
+      renderNlIntentPills(data.intent);
+
+      const narrativeText = data.narrative || `Matched ${data.track_count ?? (data.tracks?.length || 0)} verified real recordings for "${query}".`;
+      if (narrativeEl) narrativeEl.textContent = narrativeText;
+      const recNarr = document.getElementById('rec-narrative');
+      if (recNarr && data.narrative) recNarr.textContent = data.narrative;
+
+      if (shortfallEl) {
+        if (data.shortfall === true) {
+          shortfallEl.classList.remove('hidden');
+          shortfallEl.textContent = `Catalog shortfall: found ${data.track_count ?? (data.tracks?.length || 0)} verified matching tracks without padding or fabricating unverified entries.`;
+        } else {
+          shortfallEl.classList.add('hidden');
+          shortfallEl.textContent = '';
+        }
+      }
+
+      const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+      sonicState.recViewMode = 'personalized';
+      sonicState.recommendations = tracks;
+      if (tracks.length > 0) {
+        renderRecommendations(tracks, { queueSource: 'NL DISCOVERY', separateMetadataOnly: true });
+        updateNowPlaying(tracks[0]);
+      } else {
+        renderRecommendationsEmpty('noResults', `No verified real tracks matched "${query}". Try broader genres or energy descriptors.`);
+      }
+    } catch (err) {
+      showToast(err.message || 'Natural-language discovery failed.');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Ask SonicDNA'; }
+    }
+  }
+
+  async function openSimilarTracks(seedTrack) {
+    if (!seedTrack) return;
+    const trackId = seedTrack.track_id || seedTrack.id;
+    if (!trackId) {
+      showToast('Similarity search requires a verified catalog track ID.');
+      return;
+    }
+
+    const drawer = document.getElementById('similar-tracks-drawer');
+    const seedTitleEl = document.getElementById('similar-seed-title');
+    const statusEl = document.getElementById('similar-tracks-status');
+    const listEl = document.getElementById('similar-tracks-list');
+    if (!drawer || !listEl) return;
+
+    sonicState.similarSeedTrack = seedTrack;
+    drawer.classList.remove('hidden');
+    if (seedTitleEl) {
+      seedTitleEl.textContent = `${seedTrack.track_name || seedTrack.name || 'Track'} — ${seedTrack.artist_name || seedTrack.artist || 'Unknown Artist'}`;
+    }
+    if (statusEl) statusEl.textContent = 'FINDING SONICALLY SIMILAR REAL RECORDINGS…';
+    listEl.innerHTML = '';
+    drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    try {
+      const token = await ensureSessionTokenSafe();
+      const qs = new URLSearchParams({ limit: '8' });
+      if (token) qs.set('session_token', token);
+      const res = await api('GET', `/recommendations/similar/${encodeURIComponent(trackId)}?${qs.toString()}`);
+      const tracks = Array.isArray(res?.tracks) ? res.tracks : (Array.isArray(res?.similar_tracks) ? res.similar_tracks : []);
+      sonicState.similarTracks = tracks;
+
+      if (tracks.length === 0) {
+        if (statusEl) statusEl.textContent = 'NO SIMILAR VERIFIED TRACKS FOUND FOR THIS RECORDING.';
+        return;
+      }
+
+      if (statusEl) statusEl.textContent = `${tracks.length} SIMILAR REAL RECORDINGS`;
+      listEl.innerHTML = tracks.map((t, idx) => {
+        const title = esc(t.track_name || t.name || 'Unknown');
+        const artist = esc(t.artist_name || t.artist || 'Unknown Artist');
+        const genre = esc(t.subgenre || t.genre || '');
+        const bpm = t.bpm ? `${Math.round(t.bpm)} BPM` : '';
+        const durSec = getTrackDurationSec(t);
+        const dur = durSec > 0 ? formatMmSs(durSec) : '—';
+        const availState = getAvailabilityState(t);
+        const availMeta = (window.SONIC_AVAILABILITY_META && window.SONIC_AVAILABILITY_META[availState]) ||
+          { label: availState.toUpperCase(), cls: 'border-white/20 bg-white/10 text-white/75' };
+        const playable = window.isPlayableTrack ? window.isPlayableTrack(t) : false;
+        const safeLicUrl = window.safeExternalUrl ? window.safeExternalUrl(t.license_url) : '';
+        const safeSrcUrl = window.safeExternalUrl ? window.safeExternalUrl(t.source_url) : '';
+        const matchPct = t.similarity_score != null ? Math.round(Number(t.similarity_score) <= 1 ? Number(t.similarity_score) * 100 : Number(t.similarity_score)) : (t.match_score != null ? Math.round(t.match_score) : null);
+
+        return `
+          <div class="sim-track-card rounded-2xl border border-white/10 bg-white/[0.03] p-3.5 flex flex-col justify-between gap-2.5 min-w-0" data-sim-idx="${idx}">
+            <div class="space-y-1 min-w-0">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="serif text-base text-white truncate">${title}</div>
+                  <div class="text-xs text-white/65 truncate">${artist}</div>
+                </div>
+                <span class="mono text-[9px] text-white/45 shrink-0">${esc(dur)}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="mono text-[8px] tracking-[0.12em] px-1.5 py-0.5 rounded-full border ${availMeta.cls}">${esc(availMeta.label)}</span>
+                ${matchPct !== null ? `<span class="mono text-[8px] px-1.5 py-0.5 rounded-full border border-indigo-400/30 bg-indigo-500/15 text-indigo-200">${matchPct}% SIMILAR</span>` : ''}
+                ${genre ? `<span class="mono text-[9px] text-white/45">${genre.toUpperCase()}</span>` : ''}
+                ${bpm ? `<span class="mono text-[9px] text-white/45">· ${esc(bpm)}</span>` : ''}
+              </div>
+              ${(t.license_id || t.source_id) ? `
+                <div class="flex flex-wrap items-center gap-2 text-[9px] mono pt-0.5">
+                  ${t.license_id ? (safeLicUrl ? `<a href="${esc(safeLicUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">${esc(t.license_id)} ↗</a>` : `<span class="text-emerald-300/80">${esc(t.license_id)}</span>`) : ''}
+                  ${t.source_id ? (safeSrcUrl ? `<a href="${esc(safeSrcUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline">${esc(t.source_id)} ↗</a>` : `<span class="text-white/50">${esc(t.source_id)}</span>`) : ''}
+                </div>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+              ${playable ? `<button type="button" class="sim-play-btn rounded-full bg-white text-ink px-3 py-1 text-[10px] font-medium hover:bg-white/90 transition">▶ Play</button>` : `<span class="mono text-[9px] text-amber-200/80">Metadata only</span>`}
+              <button type="button" class="sim-add-pl-btn rounded-full border border-emerald-400/35 bg-emerald-500/15 px-3 py-1 text-[10px] text-emerald-100 hover:bg-emerald-500/30 transition">+ Add to Playlist</button>
+              <button type="button" class="sim-chain-btn rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[10px] text-white/75 hover:text-white transition">Similar</button>
+            </div>
+          </div>`;
+      }).join('');
+
+      listEl.querySelectorAll('.sim-track-card').forEach(cardEl => {
+        const t = tracks[parseInt(cardEl.dataset.simIdx, 10)];
+        if (!t) return;
+        cardEl.querySelector('.sim-play-btn')?.addEventListener('click', () => {
+          startTrackPlayback(t, findCardForTrack(t), false, tracks, 'SIMILAR TRACKS');
+        });
+        cardEl.querySelector('.sim-add-pl-btn')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            await addTrackToActiveOrNewPlaylist(t);
+          } catch (err) {
+            showToast(err.message || 'Could not add track to playlist.');
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        cardEl.querySelector('.sim-chain-btn')?.addEventListener('click', () => openSimilarTracks(t));
+      });
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message || 'Could not fetch similar tracks.';
+      showToast(err.message || 'Similar tracks lookup failed.');
+    }
+  }
+
+  async function fetchCatalogStatsPreview() {
+    const statsEl = document.getElementById('real-catalog-stats');
+    if (!statsEl) return;
+    try {
+      const data = await api('GET', '/catalog/real?limit=1');
+      const st = data?.stats || {};
+      sonicState.realCatalogStats = st;
+      const playableCnt = st.playable_count ?? st.by_availability_state?.verified_playable ?? st.verified_playable ?? st.playable;
+      if (playableCnt !== undefined && playableCnt !== null) {
+        statsEl.textContent = `${playableCnt} VERIFIED PLAYABLE TRACKS READY`;
+      }
+    } catch (_) {}
+  }
+
   async function loadRealCatalog() {
     const availEl = document.getElementById('catalog-availability-filter');
     const genreEl = document.getElementById('catalog-genre-filter');
+    const searchEl = document.getElementById('catalog-search-input');
     const statsEl = document.getElementById('real-catalog-stats');
     const avail = availEl?.value || '';
     const genre = genreEl?.value || '';
+    const search = (searchEl?.value || '').trim();
     const params = new URLSearchParams({ limit: '50' });
     if (avail) params.set('availability_state', avail);
     if (genre) params.set('genre', genre);
+    if (search) params.set('search', search);
 
     if (statsEl) statsEl.textContent = 'LOADING VERIFIED CATALOG…';
     try {
@@ -9237,16 +10010,16 @@ in the songs."></h2>
 
       if (statsEl) {
         const st = data.stats || {};
-        const playableCnt = st.verified_playable ?? st.playable ?? '';
-        const metaCnt = st.metadata_only ?? '';
+        const playableCnt = st.playable_count ?? st.by_availability_state?.verified_playable ?? st.verified_playable ?? st.playable ?? '';
+        const metaCnt = st.by_availability_state?.metadata_only ?? st.metadata_only ?? '';
         const total = data.total_tracks ?? tracks.length;
-        statsEl.textContent = `${total} CATALOG TRACKS${playableCnt !== '' ? ` · ${playableCnt} PLAYABLE` : ''}${metaCnt !== '' ? ` · ${metaCnt} METADATA ONLY` : ''}`;
+        statsEl.textContent = `${playableCnt !== '' ? `${playableCnt} VERIFIED PLAYABLE · ` : ''}${total} SHOWN${metaCnt ? ` · ${metaCnt} METADATA ONLY` : ''}`;
       }
 
       if (tracks.length === 0) {
         renderRecommendations([], { catalogMode: true, availabilityFilter: avail, separateMetadataOnly: true, emptyReason: data.empty_reason || 'No verified real catalog tracks match your current filter.' });
       } else {
-        renderRecommendations(tracks, { catalogMode: true, availabilityFilter: avail, separateMetadataOnly: true });
+        renderRecommendations(tracks, { catalogMode: true, queueSource: 'REAL CATALOG', availabilityFilter: avail, separateMetadataOnly: true });
       }
     } catch (err) {
       console.warn('[SonicDNA] /catalog/real failed:', err.message);
@@ -9265,90 +10038,619 @@ in the songs."></h2>
     if (!list) return;
     list.innerHTML = tracks.slice(0, 12).map((t, i) => {
       const playable = window.isPlayableTrack ? window.isPlayableTrack(t) : false;
-      const rawUrl = t.playback_url || t.preview_url || t.audio_url || '';
-      const resolvedPreview = playable && window.normalizeLocalAudioUrl ? window.normalizeLocalAudioUrl(rawUrl) : '';
-      const safePreview = resolvedPreview ? esc(resolvedPreview) : '';
       const licBadge = t.license_id ? `<span class="mono text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 shrink-0">${esc(t.license_id)}</span>` : '';
       const metaTag = !playable ? `<span class="mono text-[8px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 shrink-0">NO AUDIO</span>` : '';
       const dur = t.duration_sec ? formatMmSs(t.duration_sec) : (t.duration_ms ? formatDuration(t.duration_ms) : (t.len || ''));
       return `
-        <li class="flex items-center gap-3 text-sm">
-          <span class="mono text-[10px] text-white/40 w-5 tabular-nums">${(i+1).toString().padStart(2,'0')}</span>
-          ${safePreview ? `<button type="button" data-preview="${safePreview}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition" aria-label="Play track preview">▶</button>` : ''}
-          <span class="truncate flex-1">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
+        <li class="flex items-center gap-2.5 text-sm min-w-0">
+          <span class="mono text-[10px] text-white/40 w-5 tabular-nums shrink-0">${(i+1).toString().padStart(2,'0')}</span>
+          ${playable ? `<button type="button" data-pl-row="${i}" class="pl-play-btn w-6 h-6 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition shrink-0" aria-label="Play track preview">▶</button>` : ''}
+          <span class="truncate flex-1 min-w-0">${esc(t.name || t.track_name || t.title || t.t)} <span class="text-white/45">— ${esc(t.artist || t.artist_name || t.a)}</span></span>
           ${licBadge}${metaTag}
-          <span class="mono text-[10px] text-white/40 tabular-nums">${esc(dur)}</span>
+          <span class="mono text-[10px] text-white/40 tabular-nums shrink-0">${esc(dur)}</span>
         </li>`;
     }).join('');
     list.querySelectorAll('.pl-play-btn').forEach(playEl => {
       playEl.addEventListener('click', () => {
-        if (typeof window.playPlaylistPreview === 'function') {
-          window.playPlaylistPreview(playEl.dataset.preview, playEl);
-        }
+        const idx = parseInt(playEl.dataset.plRow, 10);
+        const tr = tracks[idx];
+        if (tr) startTrackPlayback(tr, null, false, tracks, 'PLAYLIST');
       });
     });
   }
 
+  function getPlaylistTrackId(t) {
+    if (!t) return '';
+    return String(t.track_id || t.id || t.spotify_uri || getTrackKey(t));
+  }
+
+  function syncActivePlaylistPreview(pl) {
+    if (!pl) return;
+    const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+    const name = pl.playlist_name || pl.name || 'SonicDNA Playlist';
+    const mins = pl.actual_minutes || pl.duration_minutes || pl.target_minutes || Math.max(1, Math.round(tracks.reduce((acc, tr) => acc + (getTrackDurationSec(tr) || 180), 0) / 60));
+    sonicState.playlistTracks = tracks;
+    sonicState.playlistName = name;
+    const title = document.getElementById('pl-title');
+    const meta = document.getElementById('pl-meta');
+    const status = document.getElementById('pl-status');
+    const bar = document.getElementById('pl-prog-bar');
+    if (title) title.textContent = name;
+    if (meta) meta.textContent = `${tracks.length} TRACKS · ${mins} MIN`;
+    if (status) status.textContent = `ACTIVE PLAYLIST · ${tracks.length} TRACKS`;
+    if (bar) bar.style.width = '100%';
+    renderPlaylistTracksList(tracks);
+  }
+
+  function renderPlaylistEditor(pl) {
+    const editorPanel = document.getElementById('pl-editor-panel');
+    const nameInput = document.getElementById('pl-edit-name');
+    const descInput = document.getElementById('pl-edit-desc');
+    const pillsEl = document.getElementById('pl-editor-meta-pills');
+    const tracksEl = document.getElementById('pl-editor-tracks');
+    if (!editorPanel || !tracksEl) return;
+
+    if (!pl || !pl.id) {
+      editorPanel.classList.add('hidden');
+      tracksEl.innerHTML = '';
+      return;
+    }
+
+    sonicState.activePlaylistId = pl.id;
+    sonicState.activePlaylist = pl;
+    editorPanel.classList.remove('hidden');
+
+    if (nameInput) nameInput.value = pl.playlist_name || pl.name || '';
+    if (descInput) descInput.value = pl.description || pl.curator_note || '';
+
+    const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+    if (pillsEl) {
+      const pills = [];
+      if (pl.energy_curve || pl.energy_progression) pills.push(String(pl.energy_curve || pl.energy_progression).replace(/_/g, ' '));
+      if (pl.mood) pills.push(String(pl.mood));
+      if (pl.activity) pills.push(String(pl.activity).replace(/_/g, ' '));
+      if (pl.actual_minutes || pl.duration_minutes) pills.push(`${pl.actual_minutes || pl.duration_minutes} MIN`);
+      if (pl.is_custom_edited) pills.push('EDITED');
+      pillsEl.innerHTML = pills.map(p =>
+        `<span class="mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border border-white/15 bg-white/[0.04] text-white/70 uppercase">${esc(p)}</span>`
+      ).join('');
+    }
+
+    if (tracks.length === 0) {
+      tracksEl.innerHTML = '<li class="rounded-xl border border-dashed border-white/15 px-3 py-4 text-xs text-white/50 text-center">This playlist has no tracks yet. Click "+ Add to Playlist" on any verified track card above.</li>';
+      return;
+    }
+
+    tracksEl.innerHTML = tracks.map((t, idx) => {
+      const title = esc(t.track_name || t.name || t.title || t.t || 'Unknown');
+      const artist = esc(t.artist_name || t.artist || t.a || 'Unknown Artist');
+      const durSec = getTrackDurationSec(t);
+      const dur = durSec > 0 ? formatMmSs(durSec) : (t.duration_ms ? formatDuration(t.duration_ms) : '—');
+      const availState = getAvailabilityState(t);
+      const availMeta = (window.SONIC_AVAILABILITY_META && window.SONIC_AVAILABILITY_META[availState]) ||
+        { label: availState.toUpperCase(), cls: 'border-white/20 bg-white/10 text-white/75' };
+      const playable = window.isPlayableTrack ? window.isPlayableTrack(t) : false;
+      const safeLicUrl = window.safeExternalUrl ? window.safeExternalUrl(t.license_url) : '';
+      const safeSrcUrl = window.safeExternalUrl ? window.safeExternalUrl(t.source_url) : '';
+      const hasId = Boolean(t.track_id || t.id);
+
+      return `
+        <li class="pl-editor-row rounded-xl border border-white/10 bg-black/35 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0" data-idx="${idx}">
+          <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            <span class="mono text-[10px] text-white/40 w-5 tabular-nums shrink-0">${String(idx + 1).padStart(2, '0')}</span>
+            ${playable ? `<button type="button" class="pl-ed-play-btn w-7 h-7 rounded-full bg-white text-ink flex items-center justify-center text-[10px] shrink-0 hover:scale-105 transition" title="Play in mini-player" aria-label="Play track">▶</button>` : ''}
+            <div class="min-w-0 flex-1">
+              <div class="text-xs text-white/95 font-medium truncate">${title} <span class="text-white/50 font-normal">— ${artist}</span></div>
+              <div class="flex flex-wrap items-center gap-1.5 mt-0.5 text-[9px] mono">
+                <span class="px-1.5 py-0.2 rounded-full border ${availMeta.cls}">${esc(availMeta.label)}</span>
+                <span class="text-white/45">${esc(dur)}</span>
+                ${t.license_id ? (safeLicUrl ? `<a href="${esc(safeLicUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">${esc(t.license_id)} ↗</a>` : `<span class="text-emerald-300/80">${esc(t.license_id)}</span>`) : ''}
+                ${t.source_id ? (safeSrcUrl ? `<a href="${esc(safeSrcUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline">${esc(t.source_id)} ↗</a>` : `<span class="text-white/45">${esc(t.source_id)}</span>`) : ''}
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1 shrink-0">
+            ${hasId ? `<button type="button" class="pl-ed-sim-btn rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] text-indigo-100 hover:bg-indigo-500/30 transition">Similar</button>` : ''}
+            <button type="button" class="pl-ed-up-btn w-6 h-6 rounded-full border border-white/15 bg-white/[0.04] text-white/75 hover:text-white text-[10px] disabled:opacity-30" ${idx === 0 ? 'disabled' : ''} title="Move Up" aria-label="Move track up">↑</button>
+            <button type="button" class="pl-ed-dn-btn w-6 h-6 rounded-full border border-white/15 bg-white/[0.04] text-white/75 hover:text-white text-[10px] disabled:opacity-30" ${idx === tracks.length - 1 ? 'disabled' : ''} title="Move Down" aria-label="Move track down">↓</button>
+            <button type="button" class="pl-ed-rm-btn rounded-full border border-rose-400/30 bg-rose-500/10 px-2 py-0.5 text-[10px] text-rose-200 hover:bg-rose-500/25 transition">Remove</button>
+          </div>
+        </li>`;
+    }).join('');
+
+    tracksEl.querySelectorAll('.pl-editor-row').forEach(rowEl => {
+      const idx = parseInt(rowEl.dataset.idx, 10);
+      const track = tracks[idx];
+      if (!track) return;
+
+      rowEl.querySelector('.pl-ed-play-btn')?.addEventListener('click', () => {
+        startTrackPlayback(track, findCardForTrack(track), false, tracks, 'PLAYLIST');
+      });
+      rowEl.querySelector('.pl-ed-sim-btn')?.addEventListener('click', () => {
+        openSimilarTracks(track);
+      });
+      rowEl.querySelector('.pl-ed-up-btn')?.addEventListener('click', () => reorderActivePlaylistTrack(idx, idx - 1));
+      rowEl.querySelector('.pl-ed-dn-btn')?.addEventListener('click', () => reorderActivePlaylistTrack(idx, idx + 1));
+
+      const rmBtn = rowEl.querySelector('.pl-ed-rm-btn');
+      if (rmBtn) {
+        rmBtn.addEventListener('click', async () => {
+          if (rmBtn.dataset.confirming !== '1') {
+            rmBtn.dataset.confirming = '1';
+            rmBtn.textContent = 'Confirm?';
+            rmBtn.classList.add('bg-rose-500/35', 'text-white');
+            setTimeout(() => {
+              if (rmBtn.isConnected && rmBtn.dataset.confirming === '1') {
+                rmBtn.dataset.confirming = '0';
+                rmBtn.textContent = 'Remove';
+                rmBtn.classList.remove('bg-rose-500/35', 'text-white');
+              }
+            }, 4000);
+            return;
+          }
+          rmBtn.disabled = true;
+          await removeTrackFromActivePlaylist(track);
+        });
+      }
+    });
+  }
+
+  async function selectPlaylistById(playlistId) {
+    if (!playlistId) return null;
+    const token = await ensureSessionTokenSafe();
+    if (!token) return null;
+    try {
+      const res = await api('GET', `/playlists/${encodeURIComponent(playlistId)}?session_token=${encodeURIComponent(token)}`);
+      const pl = res?.playlist || res;
+      if (pl && pl.id) {
+        sonicState.activePlaylistId = pl.id;
+        sonicState.activePlaylist = pl;
+        syncActivePlaylistPreview(pl);
+        renderPlaylistEditor(pl);
+        highlightSelectedSavedPlaylist();
+        return pl;
+      }
+    } catch (err) {
+      const cached = (sonicState.savedPlaylists || []).find(p => String(p.id) === String(playlistId));
+      if (cached) {
+        sonicState.activePlaylistId = cached.id;
+        sonicState.activePlaylist = cached;
+        syncActivePlaylistPreview(cached);
+        renderPlaylistEditor(cached);
+        highlightSelectedSavedPlaylist();
+        return cached;
+      }
+      showToast(err.message || 'Could not load playlist.');
+    }
+    return null;
+  }
+
+  function highlightSelectedSavedPlaylist() {
+    document.querySelectorAll('#saved-playlists-list .saved-pl-item').forEach(btn => {
+      const isActive = btn.dataset.plId && String(btn.dataset.plId) === String(sonicState.activePlaylistId);
+      btn.classList.toggle('border-emerald-400/50', isActive);
+      btn.classList.toggle('bg-emerald-500/10', isActive);
+    });
+  }
+
+  async function reorderActivePlaylistTrack(fromIdx, toIdx) {
+    const pl = sonicState.activePlaylist;
+    if (!pl || !pl.id) return;
+    const tracks = Array.isArray(pl.tracks) ? [...pl.tracks] : [];
+    if (toIdx < 0 || toIdx >= tracks.length) return;
+
+    const [moved] = tracks.splice(fromIdx, 1);
+    tracks.splice(toIdx, 0, moved);
+    const orderedTrackIds = tracks.map(getPlaylistTrackId);
+
+    try {
+      const token = await ensureSessionTokenSafe();
+      const res = await api('PUT', `/playlists/${encodeURIComponent(pl.id)}/reorder`, {
+        session_token: token,
+        ordered_track_ids: orderedTrackIds,
+      });
+      const updated = res?.playlist || res;
+      if (updated && updated.id) {
+        syncActivePlaylistPreview(updated);
+        renderPlaylistEditor(updated);
+        await loadSavedPlaylists();
+        showToast('Playlist track order saved.');
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not reorder playlist tracks.');
+    }
+  }
+
+  async function removeTrackFromActivePlaylist(track) {
+    const pl = sonicState.activePlaylist;
+    if (!pl || !pl.id || !track) return;
+    const trackId = getPlaylistTrackId(track);
+    try {
+      const token = await ensureSessionTokenSafe();
+      const res = await api('DELETE', `/playlists/${encodeURIComponent(pl.id)}/tracks/${encodeURIComponent(trackId)}?session_token=${encodeURIComponent(token)}`);
+      const updated = res?.playlist || res;
+      if (updated && updated.id) {
+        syncActivePlaylistPreview(updated);
+        renderPlaylistEditor(updated);
+        await loadSavedPlaylists();
+        showToast(`Removed "${track.track_name || track.name || 'track'}" from playlist.`);
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not remove track.');
+    }
+  }
+
+  async function addTrackToActiveOrNewPlaylist(track) {
+    if (!track) return;
+    const token = await ensureSessionTokenSafe();
+    if (!token) {
+      showToast('Could not initialize session to manage playlists.');
+      return;
+    }
+
+    let targetId = sonicState.activePlaylistId;
+    if (!targetId) {
+      const created = await api('POST', '/playlists', {
+        session_token: token,
+        playlist_name: 'My SonicDNA Mix',
+        name: 'My SonicDNA Mix',
+        description: 'Curated from SonicDNA real-music discovery.',
+        tracks: [],
+      });
+      targetId = created?.id || created?.playlist_id || created?.playlist?.id;
+      if (!targetId) throw new Error('Could not create playlist.');
+      sonicState.activePlaylistId = targetId;
+    }
+
+    const updatedRes = await api('POST', `/playlists/${encodeURIComponent(targetId)}/tracks`, {
+      session_token: token,
+      track,
+    });
+    const pl = updatedRes?.playlist || updatedRes;
+    if (pl && pl.id) {
+      syncActivePlaylistPreview(pl);
+      renderPlaylistEditor(pl);
+    }
+    await loadSavedPlaylists();
+    showToast(`Added "${track.track_name || track.name || 'Track'}" to "${pl?.playlist_name || pl?.name || 'Playlist'}"`);
+  }
+
   async function loadSavedPlaylists() {
-    if (!sonicState.session_token) return;
+    const token = await ensureSessionTokenSafe();
+    if (!token) return;
     const wrap = document.getElementById('saved-playlists-wrap');
     const listEl = document.getElementById('saved-playlists-list');
     const countEl = document.getElementById('saved-playlists-count');
     if (!wrap || !listEl) return;
 
     try {
-      const data = await api('GET', `/playlist/my?session_token=${encodeURIComponent(sonicState.session_token)}`);
+      let data;
+      try {
+        data = await api('GET', `/playlists?session_token=${encodeURIComponent(token)}`);
+      } catch (_) {
+        data = await api('GET', `/playlist/my?session_token=${encodeURIComponent(token)}`);
+      }
       const playlists = Array.isArray(data) ? data : (data.playlists || []);
       sonicState.savedPlaylists = playlists;
-
-      if (playlists.length === 0) {
-        wrap.classList.add('hidden');
-        listEl.innerHTML = '';
-        return;
-      }
 
       wrap.classList.remove('hidden');
       if (countEl) countEl.textContent = `${playlists.length} SAVED`;
 
+      if (playlists.length === 0) {
+        listEl.innerHTML = '<div class="text-xs text-white/45 py-2">No saved playlists yet. Build one below or click + New Playlist.</div>';
+        return;
+      }
+
       listEl.innerHTML = playlists.map((pl, idx) => {
         const plName = esc(pl.playlist_name || pl.name || `SonicDNA Playlist #${idx + 1}`);
         const plTracks = Array.isArray(pl.tracks) ? pl.tracks : [];
-        const mins = pl.actual_minutes || pl.target_minutes || 30;
+        const trackCount = pl.track_count ?? plTracks.length;
+        const mins = pl.actual_minutes || pl.duration_minutes || pl.target_minutes || 30;
         const dateStr = pl.created_at ? new Date(pl.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+        const isActive = sonicState.activePlaylistId && String(sonicState.activePlaylistId) === String(pl.id);
         return `
-          <button type="button" data-pl-idx="${idx}" class="saved-pl-item w-full text-left flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.06] px-3 py-2 text-xs transition">
+          <button type="button" data-pl-idx="${idx}" data-pl-id="${esc(pl.id || '')}" class="saved-pl-item w-full text-left flex items-center justify-between gap-3 rounded-xl border ${isActive ? 'border-emerald-400/50 bg-emerald-500/10' : 'border-white/10 bg-white/[0.02] hover:bg-white/[0.06]'} px-3 py-2 text-xs transition">
             <div class="min-w-0">
               <div class="text-white/90 truncate font-medium">${plName}</div>
-              <div class="mono text-[9px] text-white/40 mt-0.5">${plTracks.length} TRACKS · ${esc(mins)} MIN${dateStr ? ' · ' + esc(dateStr) : ''}</div>
+              <div class="mono text-[9px] text-white/40 mt-0.5">${esc(trackCount)} TRACKS · ${esc(mins)} MIN${dateStr ? ' · ' + esc(dateStr) : ''}</div>
             </div>
-            <span class="mono text-[9px] tracking-[0.2em] text-violet-300 shrink-0">LOAD →</span>
+            <span class="mono text-[9px] tracking-[0.2em] text-violet-300 shrink-0">OPEN →</span>
           </button>
         `;
       }).join('');
 
       listEl.querySelectorAll('.saved-pl-item').forEach(btn => {
         btn.addEventListener('click', () => {
-          const pl = playlists[parseInt(btn.dataset.plIdx, 10)];
-          if (!pl) return;
-          const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
-          sonicState.playlistTracks = tracks;
-          sonicState.playlistName = pl.playlist_name || pl.name || 'SonicDNA Playlist';
-          const title = document.getElementById('pl-title');
-          const meta = document.getElementById('pl-meta');
-          const status = document.getElementById('pl-status');
-          const bar = document.getElementById('pl-prog-bar');
-          if (title) title.textContent = sonicState.playlistName;
-          if (meta) meta.textContent = `${tracks.length} TRACKS · ${pl.actual_minutes || pl.target_minutes || 30} MIN`;
-          if (status) status.textContent = `LOADED FROM PROFILE · ${tracks.length} TRACKS`;
-          if (bar) bar.style.width = '100%';
-          renderPlaylistTracksList(tracks);
-          showToast(`Loaded "${sonicState.playlistName}"`);
+          const plId = btn.dataset.plId;
+          if (plId) {
+            selectPlaylistById(plId);
+          } else {
+            const pl = playlists[parseInt(btn.dataset.plIdx, 10)];
+            if (pl) {
+              syncActivePlaylistPreview(pl);
+              renderPlaylistEditor(pl);
+            }
+          }
         });
       });
     } catch (e) {
-      // Gracefully ignore if user has no saved playlists or endpoint unavailable
       console.warn('[SonicDNA] Saved playlists fetch skipped:', e.message);
     }
+  }
+
+  async function generatePlaylistFromPrompt(payloadOpts = {}) {
+    const token = await ensureSessionTokenSafe();
+    if (!token) {
+      showToast('Could not initialize session.');
+      return null;
+    }
+    const body = {
+      session_token: token,
+      user_id: sonicState.user_id || undefined,
+      save: true,
+      ...payloadOpts,
+    };
+    const res = await api('POST', '/playlists/generate-from-prompt', body);
+    const pl = res?.playlist || res;
+    if (pl && pl.id) {
+      sonicState.activePlaylistId = pl.id;
+      sonicState.activePlaylist = pl;
+      syncActivePlaylistPreview(pl);
+      renderPlaylistEditor(pl);
+    } else if (res && Array.isArray(res.tracks)) {
+      syncActivePlaylistPreview(res);
+    }
+    await loadSavedPlaylists();
+    return pl;
+  }
+
+  async function syncSpotifyExportButton() {
+    const btn = document.getElementById('btn-pl-spotify');
+    const lbl = document.getElementById('btn-pl-spotify-label');
+    const note = document.getElementById('pl-spotify-cap-note');
+    try {
+      const caps = await api('GET', '/spotify/capabilities');
+      const oauthReady = Boolean(caps && caps.oauth_configured);
+      if (btn) btn.disabled = !oauthReady;
+      if (lbl) lbl.textContent = oauthReady ? 'Export to Spotify' : 'Spotify Export (OAuth Pending)';
+      if (note) {
+        note.textContent = oauthReady
+          ? 'Spotify OAuth configured on server — connect live Spotify to export.'
+          : 'Spotify OAuth not configured on server (pending) — Save to Profile and .M3U Export are active.';
+        note.className = oauthReady
+          ? 'mt-2 mono text-[9px] tracking-[0.18em] text-emerald-300/80'
+          : 'mt-2 mono text-[9px] tracking-[0.18em] text-amber-200/75';
+      }
+    } catch (_) {
+      if (btn) btn.disabled = true;
+      if (lbl) lbl.textContent = 'Spotify Export (OAuth Pending)';
+      if (note) note.textContent = 'Spotify OAuth unavailable — Save to Profile and .M3U Export work offline.';
+    }
+  }
+
+  function wirePlaylistWorkspace() {
+    const builderForm = document.getElementById('pl-builder-form');
+    const createEmptyBtn = document.getElementById('btn-pl-create-empty');
+    const saveMetaBtn = document.getElementById('btn-pl-save-meta');
+    const editorPlayBtn = document.getElementById('btn-pl-editor-play');
+    const dupBtn = document.getElementById('btn-pl-duplicate');
+    const regenBtn = document.getElementById('btn-pl-regenerate');
+    const delBtn = document.getElementById('btn-pl-delete');
+
+    if (builderForm && !builderForm.dataset.wired) {
+      builderForm.dataset.wired = '1';
+      builderForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const promptRaw = document.getElementById('pl-builder-prompt')?.value?.trim() || '';
+        const mood = document.getElementById('pl-builder-mood')?.value || '';
+        const activity = document.getElementById('pl-builder-activity')?.value || '';
+        const progression = document.getElementById('pl-builder-progression')?.value || 'steady';
+        const familiarity = document.getElementById('pl-builder-familiarity')?.value || 'balanced';
+        const duration = Math.max(5, Math.min(120, Number(document.getElementById('pl-builder-duration')?.value || 25)));
+        const useDna = Boolean(document.getElementById('pl-builder-use-dna')?.checked);
+        const submitBtn = document.getElementById('btn-pl-builder-generate');
+
+        const synthesizedPrompt = promptRaw ||
+          [mood, activity.replace(/_/g, ' '), familiarity, progression.replace(/_/g, ' '), 'playlist']
+            .filter(Boolean).join(' ') ||
+          'Sonic DNA personalized playlist';
+
+        if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Building…'; }
+        try {
+          const pl = await generatePlaylistFromPrompt({
+            prompt: synthesizedPrompt,
+            query: synthesizedPrompt,
+            mood: mood || undefined,
+            activity: activity || undefined,
+            energy_progression: progression,
+            familiarity_mode: familiarity,
+            target_minutes: duration,
+            duration_minutes: duration,
+            use_sonic_dna: useDna,
+          });
+          showToast(`Created "${pl?.playlist_name || pl?.name || 'Smart Playlist'}"!`);
+        } catch (err) {
+          showToast(err.message || 'Could not build playlist from prompt.');
+        } finally {
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Build & Save Playlist'; }
+        }
+      });
+    }
+
+    if (createEmptyBtn && !createEmptyBtn.dataset.wired) {
+      createEmptyBtn.dataset.wired = '1';
+      createEmptyBtn.addEventListener('click', async () => {
+        createEmptyBtn.disabled = true;
+        try {
+          const token = await ensureSessionTokenSafe();
+          const num = (sonicState.savedPlaylists?.length || 0) + 1;
+          const name = `Custom Playlist #${num}`;
+          const created = await api('POST', '/playlists', {
+            session_token: token,
+            playlist_name: name,
+            name,
+            description: 'Custom curated SonicDNA playlist.',
+            tracks: [],
+          });
+          const pl = created?.playlist || created;
+          if (pl && pl.id) {
+            sonicState.activePlaylistId = pl.id;
+            sonicState.activePlaylist = pl;
+            syncActivePlaylistPreview(pl);
+            renderPlaylistEditor(pl);
+          }
+          await loadSavedPlaylists();
+          showToast(`Created "${name}".`);
+        } catch (err) {
+          showToast(err.message || 'Could not create playlist.');
+        } finally {
+          createEmptyBtn.disabled = false;
+        }
+      });
+    }
+
+    if (saveMetaBtn && !saveMetaBtn.dataset.wired) {
+      saveMetaBtn.dataset.wired = '1';
+      saveMetaBtn.addEventListener('click', async () => {
+        const pl = sonicState.activePlaylist;
+        if (!pl || !pl.id) return;
+        const newName = document.getElementById('pl-edit-name')?.value?.trim();
+        const newDesc = document.getElementById('pl-edit-desc')?.value?.trim() ?? '';
+        if (!newName) {
+          showToast('Playlist title cannot be empty.');
+          return;
+        }
+        saveMetaBtn.disabled = true;
+        try {
+          const token = await ensureSessionTokenSafe();
+          const res = await api('PATCH', `/playlists/${encodeURIComponent(pl.id)}`, {
+            session_token: token,
+            playlist_name: newName,
+            name: newName,
+            description: newDesc,
+          });
+          const updated = res?.playlist || res;
+          if (updated && updated.id) {
+            syncActivePlaylistPreview(updated);
+            renderPlaylistEditor(updated);
+          }
+          await loadSavedPlaylists();
+          showToast('Playlist details updated.');
+        } catch (err) {
+          showToast(err.message || 'Could not update playlist.');
+        } finally {
+          saveMetaBtn.disabled = false;
+        }
+      });
+    }
+
+    if (editorPlayBtn && !editorPlayBtn.dataset.wired) {
+      editorPlayBtn.dataset.wired = '1';
+      editorPlayBtn.addEventListener('click', () => {
+        const tracks = sonicState.activePlaylist?.tracks || [];
+        const firstPlayable = tracks.find(t => window.isPlayableTrack && window.isPlayableTrack(t));
+        if (!firstPlayable) {
+          showToast('No verified playable tracks in this playlist yet.');
+          return;
+        }
+        startTrackPlayback(firstPlayable, findCardForTrack(firstPlayable), false, tracks, 'PLAYLIST');
+      });
+    }
+
+    if (dupBtn && !dupBtn.dataset.wired) {
+      dupBtn.dataset.wired = '1';
+      dupBtn.addEventListener('click', async () => {
+        const pl = sonicState.activePlaylist;
+        if (!pl || !pl.id) return;
+        dupBtn.disabled = true;
+        try {
+          const token = await ensureSessionTokenSafe();
+          const res = await api('POST', `/playlists/${encodeURIComponent(pl.id)}/duplicate`, {
+            session_token: token,
+          });
+          const clone = res?.playlist || res;
+          await loadSavedPlaylists();
+          if (clone && clone.id) {
+            syncActivePlaylistPreview(clone);
+            renderPlaylistEditor(clone);
+            highlightSelectedSavedPlaylist();
+          }
+          showToast(`Duplicated "${pl.playlist_name || pl.name || 'playlist'}".`);
+        } catch (err) {
+          showToast(err.message || 'Could not duplicate playlist.');
+        } finally {
+          dupBtn.disabled = false;
+        }
+      });
+    }
+
+    if (regenBtn && !regenBtn.dataset.wired) {
+      regenBtn.dataset.wired = '1';
+      regenBtn.addEventListener('click', async () => {
+        const pl = sonicState.activePlaylist;
+        if (!pl || !pl.id) return;
+        regenBtn.disabled = true;
+        regenBtn.textContent = 'Regenerating…';
+        try {
+          const token = await ensureSessionTokenSafe();
+          const res = await api('POST', `/playlists/${encodeURIComponent(pl.id)}/regenerate`, {
+            session_token: token,
+          });
+          const updated = res?.playlist || res;
+          if (updated && updated.id) {
+            syncActivePlaylistPreview(updated);
+            renderPlaylistEditor(updated);
+          }
+          await loadSavedPlaylists();
+          showToast('Playlist tracks regenerated.');
+        } catch (err) {
+          showToast(err.message || 'Could not regenerate playlist.');
+        } finally {
+          regenBtn.disabled = false;
+          regenBtn.textContent = 'Regenerate';
+        }
+      });
+    }
+
+    if (delBtn && !delBtn.dataset.wired) {
+      delBtn.dataset.wired = '1';
+      delBtn.addEventListener('click', async () => {
+        const pl = sonicState.activePlaylist;
+        if (!pl || !pl.id) return;
+        if (delBtn.dataset.confirming !== '1') {
+          delBtn.dataset.confirming = '1';
+          delBtn.textContent = 'Confirm Delete?';
+          delBtn.classList.add('bg-rose-500/40', 'text-white');
+          setTimeout(() => {
+            if (delBtn.isConnected && delBtn.dataset.confirming === '1') {
+              delBtn.dataset.confirming = '0';
+              delBtn.textContent = 'Delete';
+              delBtn.classList.remove('bg-rose-500/40', 'text-white');
+            }
+          }, 4000);
+          return;
+        }
+        delBtn.disabled = true;
+        try {
+          const token = await ensureSessionTokenSafe();
+          await api('DELETE', `/playlists/${encodeURIComponent(pl.id)}?session_token=${encodeURIComponent(token)}`);
+          sonicState.activePlaylistId = null;
+          sonicState.activePlaylist = null;
+          renderPlaylistEditor(null);
+          await loadSavedPlaylists();
+          showToast('Playlist deleted.');
+        } catch (err) {
+          showToast(err.message || 'Could not delete playlist.');
+        } finally {
+          delBtn.disabled = false;
+          delBtn.dataset.confirming = '0';
+          delBtn.textContent = 'Delete';
+          delBtn.classList.remove('bg-rose-500/40', 'text-white');
+        }
+      });
+    }
+
+    syncSpotifyExportButton();
   }
 
   /* ── 11. PLAYLIST GENERATION → BACKEND ──────────────────────────────── */
@@ -10141,23 +11443,19 @@ in the songs."></h2>
   /* ── 18. NOW PLAYING UPDATE ───────────────────────────────────────────── */
   function updateNowPlaying(track) {
     if (!track) return;
+    if (!(window.isPlayableTrack && window.isPlayableTrack(track))) return;
     const titleEl = document.getElementById('np-title');
-    if (!titleEl) return;
+    const artistEl = document.getElementById('mini-track-artist');
     const name = track.track_name || track.name || track.t || '';
     const artist = track.artist_name || track.artist || track.a || '';
-    if (name && artist) {
-      titleEl.style.opacity = '0';
-      setTimeout(() => {
-        titleEl.textContent = `${name} · ${artist}`;
-        titleEl.style.opacity = '1';
-      }, 220);
-    }
+    if (titleEl && name) titleEl.textContent = name;
+    if (artistEl && artist) artistEl.textContent = `· ${artist}`;
   }
 
   /* ── 19. TOAST NOTIFICATION ───────────────────────────────────────────── */
   function showToast(msg, duration = 2800) {
     const t = document.createElement('div');
-    t.className = 'fixed bottom-8 left-1/2 -translate-x-1/2 z-[90] rounded-full bg-white text-ink px-5 py-3 text-sm shadow-[0_30px_80px_-20px_rgba(255,255,255,0.6)] transition-all';
+    t.className = 'fixed bottom-24 left-1/2 -translate-x-1/2 z-[90] rounded-full bg-white text-ink px-5 py-3 text-sm shadow-[0_30px_80px_-20px_rgba(255,255,255,0.6)] transition-all max-w-[92vw] text-center';
     t.style.transform = 'translateX(-50%) translateY(20px)';
     t.style.opacity = '0';
     t.textContent = msg;
@@ -10417,7 +11715,62 @@ in the songs."></h2>
     const catalogFilters = document.getElementById('real-catalog-filters');
     const availFilterEl = document.getElementById('catalog-availability-filter');
     const genreFilterEl = document.getElementById('catalog-genre-filter');
+    const searchInputEl = document.getElementById('catalog-search-input');
     const loadCatalogBtn = document.getElementById('btn-real-catalog-load');
+    const nlForm = document.getElementById('nl-discovery-form');
+    const nlSaveBtn = document.getElementById('nl-save-playlist-btn');
+    const closeSimilarBtn = document.getElementById('btn-close-similar');
+
+    if (nlForm && !nlForm.dataset.wired) {
+      nlForm.dataset.wired = '1';
+      nlForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        runNlDiscovery();
+      });
+    }
+
+    document.querySelectorAll('.nl-prompt-chip').forEach(chip => {
+      if (chip.dataset.wired) return;
+      chip.dataset.wired = '1';
+      chip.addEventListener('click', () => {
+        const q = chip.dataset.prompt || chip.textContent || '';
+        runNlDiscovery(q);
+      });
+    });
+
+    if (nlSaveBtn && !nlSaveBtn.dataset.wired) {
+      nlSaveBtn.dataset.wired = '1';
+      nlSaveBtn.addEventListener('click', async () => {
+        const q = sonicState.nlQuery || document.getElementById('nl-query-input')?.value?.trim();
+        if (!q) {
+          showToast('Run a natural-language discovery query first.');
+          return;
+        }
+        nlSaveBtn.disabled = true;
+        nlSaveBtn.textContent = 'Saving…';
+        try {
+          const pl = await generatePlaylistFromPrompt({
+            prompt: q,
+            query: q,
+            intent: sonicState.nlResult?.intent || undefined,
+          });
+          showToast(`Saved "${pl?.playlist_name || pl?.name || 'NL Playlist'}"!`);
+          document.getElementById('pl-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (err) {
+          showToast(err.message || 'Could not save prompt as playlist.');
+        } finally {
+          nlSaveBtn.disabled = false;
+          nlSaveBtn.innerHTML = '<span>+ Save Prompt as Playlist</span>';
+        }
+      });
+    }
+
+    if (closeSimilarBtn && !closeSimilarBtn.dataset.wired) {
+      closeSimilarBtn.dataset.wired = '1';
+      closeSimilarBtn.addEventListener('click', () => {
+        document.getElementById('similar-tracks-drawer')?.classList.add('hidden');
+      });
+    }
 
     const triggerRefresh = () => {
       if (sonicState.recViewMode === 'real_catalog') {
@@ -10483,6 +11836,15 @@ in the songs."></h2>
     if (loadCatalogBtn && !loadCatalogBtn.dataset.wired) {
       loadCatalogBtn.dataset.wired = '1';
       loadCatalogBtn.addEventListener('click', () => setDiscoverySourceMode('real_catalog'));
+    }
+    if (searchInputEl && !searchInputEl.dataset.wired) {
+      searchInputEl.dataset.wired = '1';
+      searchInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          setDiscoverySourceMode('real_catalog');
+        }
+      });
     }
 
     if (intentEl && !intentEl.dataset.wired) {
@@ -10779,10 +12141,14 @@ in the songs."></h2>
 
   function initIntegration() {
     wireHeaderControls();
+    wireMiniPlayer();
     boot();
+    fetchGeminiStatus();
+    fetchCatalogStatsPreview();
     patchQuiz();
     wireRecommendationControls();
     wirePlaylistGenerator();
+    wirePlaylistWorkspace();
     wireGenreChips();
     wireIdentityCardActions();
     wireShareButtons();
@@ -10799,8 +12165,10 @@ in the songs."></h2>
     window.__sonicInit = function() {
       if (origIO) origIO();
       // Re-wire after scene init (genre chips etc.)
+      wireMiniPlayer();
       wireRecommendationControls();
       wirePlaylistGenerator();
+      wirePlaylistWorkspace();
       wireGenreChips();
       wireIdentityCardActions();
     };
@@ -10815,7 +12183,7 @@ in the songs."></h2>
   }
 
   // Expose for debugging
-  window.__sonicAPI = { api, sonicState, applyAnalysisResult, sendTrackFeedback, fetchRecommendations, loadRealCatalog, resolveTrackPlayback, recoverTrackPlayback, refreshValidationPanel, fetchGlobalStats, loadTimeline, loadSavedPlaylists, loadProfileVersions, signOutUser };
+  window.__sonicAPI = { api, sonicState, applyAnalysisResult, sendTrackFeedback, fetchRecommendations, runNlDiscovery, openSimilarTracks, loadRealCatalog, resolveTrackPlayback, recoverTrackPlayback, startTrackPlayback, refreshValidationPanel, fetchGlobalStats, fetchGeminiStatus, loadTimeline, loadSavedPlaylists, selectPlaylistById, generatePlaylistFromPrompt, addTrackToActiveOrNewPlaylist, loadProfileVersions, signOutUser };
 
 })();
 </script>
