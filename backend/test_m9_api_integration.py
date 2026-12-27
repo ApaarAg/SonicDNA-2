@@ -102,12 +102,24 @@ def test_catalog_real_endpoint_filters_and_mounts():
         assert resp.status_code == 200, resp.text
         assert resp.headers.get("cache-control") == "no-store"
         data = resp.json()
-        assert data["total_tracks"] == 24
-        assert len(data["tracks"]) == 24
+        assert data["total_tracks"] == 50
+        assert len(data["tracks"]) == 50
         assert data["empty_reason"] is None
-        assert data["stats"]["playable_count"] == 24
+        assert data["stats"]["playable_count"] >= 500
 
         for track in data["tracks"]:
+            assert track["provenance"] == "internet_archive_verified_cc"
+            assert track["availability_state"] == "verified_playable"
+            assert track["license_id"] in {"CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "PDM-1.0"}
+
+        # Core-only filter (`include_extended=false`) preserves all 24 local WAV tracks
+        core_resp = client.get("/catalog/real", params={"include_extended": "false"})
+        assert core_resp.status_code == 200, core_resp.text
+        core_data = core_resp.json()
+        assert core_data["total_tracks"] == 24
+        assert len(core_data["tracks"]) == 24
+        assert core_data["stats"]["playable_count"] == 24
+        for track in core_data["tracks"]:
             assert str(track["track_id"]).startswith("real_cat_")
             assert track["provenance"] == "internet_archive_verified_cc"
             assert track["availability_state"] == "verified_playable"
@@ -546,19 +558,28 @@ def test_recommendations_all_five_modes_prioritize_real_tracks_and_honest_metada
             assert first["availability_state"] in {"verified_playable", "verified_preview_only"}
             assert first["playable_real_audio"] is True
             assert first["playable"] is True
-            assert str(first["playback_url"]).startswith("/real-audio/")
+            assert str(first["playback_url"]).startswith(("/real-audio/", "https://archive.org/download/"))
             assert first["license_id"] in {"CC0-1.0", "CC-BY-3.0", "CC-BY-4.0", "PDM-1.0"}
             assert first["license_url"]
             assert first["attribution"]
             assert first["source_id"] == "internet_archive"
             assert first["source_url"]
             assert first["region_provenance"]
-            assert first["feature_provenance"] == "dsp_measured_from_real_audio"
+            assert first["feature_provenance"] in {
+                "dsp_measured_from_real_audio",
+                "dsp_measured_range_sample",
+                "metadata_heuristic_plus_duration_v1",
+            }
 
-            # Audio URL on first track must stream real non-silent WAV audio
-            wav_res = client.get(first["playback_url"])
-            assert wav_res.status_code == 200
-            assert wav_res.content[:4] == b"RIFF"
+            # Verify local /real-audio/*.wav streaming explicitly when local WAV, or check /real-audio/real_cat_01.wav
+            if str(first["playback_url"]).startswith("/real-audio/"):
+                wav_res = client.get(first["playback_url"])
+                assert wav_res.status_code == 200
+                assert wav_res.content[:4] == b"RIFF"
+            else:
+                local_wav_res = client.get("/real-audio/real_cat_01.wav")
+                assert local_wav_res.status_code == 200
+                assert local_wav_res.content[:4] == b"RIFF"
 
             # Every track in the slate must carry honest provenance & NEVER expose dummy /audio/*.mp3
             for t in tracks:
@@ -570,7 +591,7 @@ def test_recommendations_all_five_modes_prioritize_real_tracks_and_honest_metada
                 if t["asset_class"] == "verified_real_recording":
                     assert t["playable_real_audio"] is True
                     assert t["availability_state"] in {"verified_playable", "verified_preview_only"}
-                    assert str(t["playback_url"]).startswith("/real-audio/")
+                    assert str(t["playback_url"]).startswith(("/real-audio/", "https://archive.org/download/"))
                 else:
                     assert t["asset_class"] == "illustrative_metadata"
                     assert t["availability_state"] == "metadata_only"

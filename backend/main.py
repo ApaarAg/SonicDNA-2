@@ -25,7 +25,7 @@ import urllib.parse
 from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
@@ -55,6 +55,10 @@ from app_database import (
     get_or_create_session_user, latest_snapshot_id_for_user,
     find_user_by_display_name, attach_email_to_session_user,
     save_generated_playlist, get_user_playlists,
+    get_user_playlist_by_id, get_playlist_for_owner,
+    rename_or_update_playlist, add_track_to_playlist,
+    remove_track_from_playlist, reorder_playlist_tracks,
+    duplicate_generated_playlist, delete_generated_playlist,
     get_or_create_user_from_spotify, update_user_genome_profile,
     get_taste_drift_history, get_database_status,
     create_assessment_session, get_assessment_session, save_assessment_session,
@@ -93,9 +97,11 @@ from preference_schema import (
     SonicDNAProfileV2,
     apply_explicit_feedback_signal,
     apply_user_correction,
+    normalize_track_features_to_16d,
     profile_to_legacy_7d_genome,
     reset_profile_version,
 )
+from nl_discovery import generate_prompt_playlist, run_nl_discovery
 
 from engine import (
     ARCHETYPES, CLUSTER_CENTROIDS, GenomeEngine,
@@ -560,7 +566,7 @@ async def production_safety_headers(request: Request, call_next):
     path = request.url.path
     if path.startswith(("/audio", "/assessment-audio", "/real-audio", "/real-assessment-audio", "/static")):
         response.headers.setdefault("Cache-Control", "public, max-age=86400")
-    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile", "/playback", "/catalog", "/validation")):
+    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile", "/playback", "/catalog", "/validation", "/playlists", "/playlist", "/ai", "/recommendations")):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
@@ -588,10 +594,12 @@ REAL_ASSESSMENT_AUDIO_DIR = DATA_DIR / "real_assessment_audio"
 REAL_ASSESSMENT_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/real-assessment-audio", StaticFiles(directory=str(REAL_ASSESSMENT_AUDIO_DIR)), name="real-assessment-audio")
 
-# Module-level M9 verified playback service
+# Module-level M9/M10 verified playback service
 playback_service = PlaybackService(data_dir=DATA_DIR, verify_disk_assets=True)
 if (DATA_DIR / "real_music_catalog.json").exists():
     playback_service.load_catalog_file(DATA_DIR / "real_music_catalog.json")
+if (DATA_DIR / "real_music_catalog_extended.json").exists():
+    playback_service.load_catalog_file(DATA_DIR / "real_music_catalog_extended.json")
 if (DATA_DIR / "real_assessment_catalog.json").exists():
     playback_service.load_catalog_file(DATA_DIR / "real_assessment_catalog.json")
 
@@ -3420,6 +3428,80 @@ def _fallback_playlist_response(payload: PlaylistTrialPayload, requested_size: i
     }
 
 
+class NLDiscoveryPayload(BaseModel):
+    session_token: Optional[str] = None
+    query: str
+    include_extended: bool = True
+    limit: int = Field(default=12, ge=1, le=50)
+    disliked_tracks: List[str] = Field(default_factory=list)
+    disliked_artists: List[str] = Field(default_factory=list)
+
+
+@app.get("/ai/gemini/status")
+def get_gemini_status():
+    """Return sanitized Gemini adapter readiness/auth status without exposing any API key."""
+    return gemini_service.get_status()
+
+
+@app.post("/recommendations/nl")
+def nl_discovery_recommendations(payload: NLDiscoveryPayload, request: Request):
+    """
+    Natural-Language Discovery endpoint:
+      Gemini extracts structured intent -> deterministic RecommendationService over
+      verified real catalog -> Gemini explains only returned eligible tracks.
+    """
+    user_id = _require_authenticated_user(payload.session_token, request)
+    clean_query = str(payload.query or "").strip()
+    if not clean_query:
+        raise HTTPException(status_code=400, detail="query must be non-empty.")
+
+    with SessionLocal() as db_session:
+        try:
+            return run_nl_discovery(
+                db_session,
+                user_id=user_id,
+                session_token=_extract_session_token(payload.session_token, request),
+                query=clean_query,
+                include_extended=payload.include_extended,
+                limit=payload.limit,
+                disliked_tracks=payload.disliked_tracks,
+                disliked_artists=payload.disliked_artists,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/recommendations/similar/{track_id}")
+def get_similar_catalog_tracks(
+    track_id: str,
+    request: Request,
+    session_token: Optional[str] = None,
+    limit: int = Query(default=8, ge=1, le=50),
+    include_extended: bool = True,
+):
+    """Return sonically similar verified real-catalog tracks for a seed `track_id`."""
+    _require_authenticated_user(session_token, request)
+    loaded = load_real_catalog(include_invalid=False, include_extended=include_extended)
+    catalog_tracks = list(loaded.get("tracks") or [])
+    seed_track = next(
+        (t for t in catalog_tracks if str(t.get("track_id") or "").strip() == str(track_id).strip()),
+        None,
+    )
+    if seed_track is None:
+        raise HTTPException(status_code=404, detail=f"Track '{track_id}' not found in verified real catalog.")
+
+    similar = playlist_generator.find_similar_tracks(
+        seed_track,
+        candidate_tracks=catalog_tracks,
+        limit=limit,
+    )
+    return {
+        "seed_track": seed_track,
+        "tracks": similar,
+        "count": len(similar),
+    }
+
+
 @app.get("/recommendations/{cluster_id}/{region_key}")
 def get_recommendations(cluster_id: int, region_key: str, limit: int = 20) -> dict:
     """Helper used as playlist fallback and for legacy test compatibility."""
@@ -3674,6 +3756,23 @@ async def global_exception_handler(request, exc):
     return JSONResponse(payload, status_code=500)
 
 
+def _format_real_playlist_track(t: dict, idx: int) -> dict:
+    item = dict(t)
+    tid = str(item.get("track_id") or item.get("id") or "").strip()
+    title = str(item.get("track_name") or item.get("name") or "").strip()
+    artist = str(item.get("artist_name") or item.get("artist") or "").strip()
+    pb = item.get("playback_url") or item.get("audio_url")
+    item.setdefault("id", tid)
+    item.setdefault("name", title)
+    item.setdefault("artist", artist)
+    item.setdefault("track_id", tid)
+    item.setdefault("track_name", title)
+    item.setdefault("artist_name", artist)
+    item.setdefault("audio_url", pb)
+    item.setdefault("position", idx)
+    return item
+
+
 def _generate_user_playlist_internal(
     cluster_id: int,
     user_id: str,
@@ -3684,6 +3783,7 @@ def _generate_user_playlist_internal(
     mood: Optional[str] = None,
     discovery_ratio: float = 0.5,
     exploration_ratio: float = 0.0,
+    strict_duration: bool = True,
 ):
     timeline = get_user_timeline(user_id)
     if not timeline:
@@ -3693,6 +3793,90 @@ def _generate_user_playlist_internal(
     genome = latest["genome"]
     taste_profile = _load_spotify_taste_profile(user_id) if get_spotify_connection(user_id) else None
     tracks = (taste_profile or {}).get("top_tracks") or (get_user_spotify_tracks(user_id) if get_spotify_connection(user_id) else [])
+
+    # When Spotify tracks are not connected, generate directly over the verified 534-track real catalog
+    if not tracks:
+        active_pv = get_active_profile_version(user_id)
+        if active_pv and isinstance(active_pv.get("profile"), dict):
+            profile_16d = active_pv["profile"]
+        else:
+            profile_16d = {"dimensions": normalize_track_features_to_16d(genome or {})}
+
+        fam_mode = (
+            "unfamiliar"
+            if (discovery_ratio >= 0.7 or exploration_ratio >= 0.15)
+            else ("familiar" if discovery_ratio <= 0.3 else "balanced")
+        )
+        prog_mode = (
+            "cooldown"
+            if mood in {"calm", "sad", "melancholic"}
+            else ("gradual_build" if session_type == "focus" else "steady")
+        )
+        real_pool = load_real_catalog(include_invalid=False, include_extended=True).get("tracks") or []
+        effective_target_minutes = target_minutes if strict_duration else None
+        result = playlist_generator.generate_intelligent_playlist(
+            candidate_tracks=real_pool,
+            profile_16d=profile_16d,
+            mood=mood,
+            activity="studying" if session_type == "focus" else None,
+            energy_progression=prog_mode,
+            familiarity_mode=fam_mode,
+            target_minutes=effective_target_minutes,
+            max_tracks=playlist_size,
+        )
+        formatted_tracks = [
+            _format_real_playlist_track(t, idx)
+            for idx, t in enumerate(result.get("tracks") or [], start=1)
+        ]
+        playlist_name = result.get("name") or "My SonicDNA Real Playlist"
+        description = (
+            f"Curated {session_type or 'genome'} session ({len(formatted_tracks)} verified real recordings)."
+        )
+        saved_id = None
+        try:
+            saved_id = save_generated_playlist(
+                user_id=user_id,
+                playlist_name=playlist_name,
+                playlist_type=session_type or "genome_based",
+                tracks=formatted_tracks,
+                description=description,
+                genome_snapshot_id=latest.get("id"),
+                source_type="adaptive_dna",
+                energy_curve=result.get("energy_progression", prog_mode),
+                mood=result.get("mood") or mood,
+                activity=result.get("activity"),
+                duration_minutes=target_minutes or result.get("actual_minutes"),
+            )
+        except Exception as e:
+            print(f"[warning] Failed to save generated real playlist to DB: {e}")
+
+        resp_payload = {
+            "id": saved_id,
+            "playlist_id": saved_id,
+            "playlist_name": playlist_name,
+            "description": description,
+            "tracks": formatted_tracks,
+            "size": len(formatted_tracks),
+            "cluster_id": cluster_id,
+            "type": session_type or "genome_based",
+            "target_minutes": target_minutes,
+            "actual_minutes": result.get("actual_minutes"),
+            "estimated_total_seconds": result.get("estimated_total_seconds"),
+            "shortfall": result.get("shortfall", False),
+            "flow_summary": result.get("flow_summary"),
+            "transition_scores": result.get("transition_scores"),
+        }
+        if include_explanations:
+            resp_payload["recommendation_explanations"] = [
+                {
+                    "track_id": t.get("track_id"),
+                    "track_name": t.get("track_name"),
+                    "artist": t.get("artist_name"),
+                    "primary_reason": t.get("reason"),
+                }
+                for t in formatted_tracks
+            ]
+        return resp_payload
 
     from user_profile_encoder import get_user_embedding
     user_embedding = get_user_embedding(
@@ -3764,15 +3948,16 @@ def generate_session_playlist(
     include_explanations: bool = False,
 ):
     user_id = _require_authenticated_user(payload.session_token, request)
-    target_minutes = target_minutes or payload.target_minutes or payload.requested_minutes
+    explicit_minutes = target_minutes or payload.target_minutes or payload.requested_minutes
     with _latency_span("recommendation_total", "playlist_session"):
         return _generate_user_playlist_internal(
             cluster_id=cluster_id,
             user_id=user_id,
             playlist_size=playlist_size,
-            target_minutes=target_minutes,
+            target_minutes=explicit_minutes,
             include_explanations=include_explanations,
             session_type=payload.session_type,
+            strict_duration=explicit_minutes is not None,
         )
 
 
@@ -3802,7 +3987,8 @@ def generate_seasonal_playlist(
     else:
         seasonal_mood = "sad"
 
-    target_minutes = payload.target_minutes or payload.requested_minutes or 30
+    explicit_minutes = payload.target_minutes or payload.requested_minutes
+    target_minutes = explicit_minutes or 30
 
     with _latency_span("recommendation_total", "playlist_seasonal"):
         return _generate_user_playlist_internal(
@@ -3813,6 +3999,7 @@ def generate_seasonal_playlist(
             include_explanations=include_explanations,
             session_type="seasonal",
             mood=seasonal_mood,
+            strict_duration=explicit_minutes is not None,
         )
 
 
@@ -3831,7 +4018,8 @@ def generate_discovery_playlist(
     archetype_id = timeline[0].get("archetype_id")
     cluster_id = archetype_id if archetype_id is not None else 3
 
-    target_minutes = payload.target_minutes or payload.requested_minutes or 30
+    explicit_minutes = payload.target_minutes or payload.requested_minutes
+    target_minutes = explicit_minutes or 30
 
     with _latency_span("recommendation_total", "playlist_discovery"):
         return _generate_user_playlist_internal(
@@ -3843,6 +4031,7 @@ def generate_discovery_playlist(
             session_type="discovery",
             discovery_ratio=0.8,
             exploration_ratio=0.20,
+            strict_duration=explicit_minutes is not None,
         )
 
 
@@ -3852,6 +4041,462 @@ def get_my_playlists(request: Request, session_token: Optional[str] = None):
     user_id = _require_authenticated_user(session_token, request)
     playlists = get_user_playlists(user_id)
     return {"playlists": playlists, "count": len(playlists)}
+
+
+# ── M10 Saved Playlist Intelligence & Complete CRUD APIs ──────────────────────
+
+
+class PlaylistPromptGeneratePayload(BaseModel):
+    session_token: Optional[str] = None
+    query: Optional[str] = None
+    playlist_name: Optional[str] = None
+    mood: Optional[str] = None
+    activity: Optional[str] = None
+    energy_target: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    energy_progression: Optional[str] = None
+    genres: List[str] = Field(default_factory=list)
+    language: Optional[str] = None
+    context_tag: Optional[str] = None
+    familiarity_mode: Optional[str] = None
+    target_minutes: Optional[int] = Field(default=None, ge=1, le=600)
+    max_tracks: int = Field(default=12, ge=1, le=50)
+    seed_track_ids: List[str] = Field(default_factory=list)
+    disliked_tracks: List[str] = Field(default_factory=list)
+    disliked_artists: List[str] = Field(default_factory=list)
+    include_extended: bool = True
+    save: bool = True
+
+
+class PlaylistCreatePayload(BaseModel):
+    session_token: Optional[str] = None
+    playlist_name: str
+    description: Optional[str] = None
+    tracks: List[Dict[str, Any]] = Field(default_factory=list)
+    playlist_type: str = "custom"
+    source_type: str = "manual"
+    energy_curve: str = "steady"
+    mood: Optional[str] = None
+    activity: Optional[str] = None
+    duration_minutes: Optional[float] = None
+
+
+class PlaylistUpdatePayload(BaseModel):
+    session_token: Optional[str] = None
+    playlist_name: Optional[str] = None
+    description: Optional[str] = None
+    mood: Optional[str] = None
+    activity: Optional[str] = None
+    energy_curve: Optional[str] = None
+
+
+class PlaylistAddTrackPayload(BaseModel):
+    session_token: Optional[str] = None
+    track_id: Optional[str] = None
+    track: Optional[Dict[str, Any]] = None
+    allow_duplicate: bool = False
+
+
+class PlaylistReorderPayload(BaseModel):
+    session_token: Optional[str] = None
+    ordered_track_ids: List[str]
+
+
+class PlaylistDuplicatePayload(BaseModel):
+    session_token: Optional[str] = None
+    new_name: Optional[str] = None
+
+
+class PlaylistRegeneratePayload(BaseModel):
+    session_token: Optional[str] = None
+    keep_custom_edits: bool = False
+    mood: Optional[str] = None
+    activity: Optional[str] = None
+    energy_target: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    energy_progression: Optional[str] = None
+    genres: Optional[List[str]] = None
+    language: Optional[str] = None
+    familiarity_mode: Optional[str] = None
+    target_minutes: Optional[int] = Field(default=None, ge=1, le=600)
+    max_tracks: Optional[int] = Field(default=None, ge=1, le=50)
+    include_extended: bool = True
+
+
+def _resolve_verified_track_payload(
+    *,
+    track_id: Optional[str] = None,
+    track: Optional[Dict[str, Any]] = None,
+) -> dict:
+    """Resolve and validate a track against verified real catalog & security guards."""
+    loaded = load_real_catalog(include_invalid=False, include_extended=True)
+    by_id = {
+        str(t.get("track_id") or "").strip(): t
+        for t in (loaded.get("tracks") or [])
+        if t.get("track_id")
+    }
+
+    if track is None:
+        tid = str(track_id or "").strip()
+        if not tid:
+            raise ValueError("Either track_id or track payload is required.")
+        if tid in by_id:
+            return dict(by_id[tid])
+        pb_rec = playback_service.get_record(tid)
+        if pb_rec is not None:
+            if not PlaylistGenerator._m10_is_eligible_track(pb_rec, set(), set()):
+                raise ValueError(f"Track '{tid}' is not eligible for playlist inclusion.")
+            return dict(pb_rec)
+        raise LookupError(f"Track '{tid}' not found in verified catalog.")
+
+    candidate = dict(track)
+    tid = str(track_id or candidate.get("track_id") or candidate.get("id") or "").strip()
+    if tid and tid in by_id and not (candidate.get("playback_url") or candidate.get("audio_url")):
+        merged = dict(by_id[tid])
+        merged.update({k: v for k, v in candidate.items() if v is not None})
+        candidate = merged
+    if tid and not candidate.get("track_id"):
+        candidate["track_id"] = tid
+
+    if not PlaylistGenerator._m10_is_eligible_track(candidate, set(), set()):
+        raise ValueError("Track rejected by safety/licensing eligibility guard.")
+
+    tname = str(candidate.get("track_name") or candidate.get("name") or "").strip()
+    tartist = str(candidate.get("artist_name") or candidate.get("artist") or "").strip()
+    if not tname or not tartist:
+        raise ValueError("Track must include track_name and artist_name.")
+    return candidate
+
+
+@app.post("/playlists/generate-from-prompt")
+def generate_playlist_from_prompt_route(payload: PlaylistPromptGeneratePayload, request: Request):
+    """Generate and optionally persist an intelligent playlist from NL prompt or structured controls."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    if (
+        payload.query is not None
+        and not str(payload.query).strip()
+        and not payload.mood
+        and not payload.activity
+        and not payload.genres
+        and not payload.seed_track_ids
+        and payload.energy_target is None
+        and not payload.context_tag
+    ):
+        raise HTTPException(status_code=400, detail="query cannot be blank when no structured criteria are given.")
+
+    try:
+        return generate_prompt_playlist(
+            user_id=user_id,
+            query=payload.query,
+            playlist_name=payload.playlist_name,
+            mood=payload.mood,
+            activity=payload.activity,
+            energy_target=payload.energy_target,
+            energy_progression=payload.energy_progression,
+            genres=payload.genres,
+            language=payload.language,
+            context_tag=payload.context_tag,
+            familiarity_mode=payload.familiarity_mode,
+            target_minutes=payload.target_minutes,
+            max_tracks=payload.max_tracks,
+            seed_track_ids=payload.seed_track_ids,
+            disliked_tracks=payload.disliked_tracks,
+            disliked_artists=payload.disliked_artists,
+            include_extended=payload.include_extended,
+            save=payload.save,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/playlists")
+def create_saved_playlist(payload: PlaylistCreatePayload, request: Request):
+    """Create and persist a custom playlist for the authenticated owner."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    clean_name = str(payload.playlist_name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="playlist_name cannot be empty.")
+
+    validated_tracks: List[dict] = []
+    for raw_t in payload.tracks:
+        if not isinstance(raw_t, dict):
+            raise HTTPException(status_code=400, detail="Each track entry must be an object.")
+        try:
+            if not (raw_t.get("track_name") or raw_t.get("name")) and (raw_t.get("track_id") or raw_t.get("id")):
+                resolved = _resolve_verified_track_payload(
+                    track_id=str(raw_t.get("track_id") or raw_t.get("id")),
+                    track=None,
+                )
+            else:
+                resolved = _resolve_verified_track_payload(track=raw_t)
+            validated_tracks.append(resolved)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    pl_id = save_generated_playlist(
+        user_id=user_id,
+        playlist_name=clean_name,
+        tracks=validated_tracks,
+        playlist_type=payload.playlist_type,
+        description=payload.description,
+        source_type=payload.source_type,
+        energy_curve=payload.energy_curve,
+        mood=payload.mood,
+        activity=payload.activity,
+        duration_minutes=payload.duration_minutes,
+    )
+    playlist = get_playlist_for_owner(pl_id, user_id)
+    return {"playlist": playlist}
+
+
+@app.get("/playlists")
+def list_owner_playlists(request: Request, session_token: Optional[str] = None):
+    """List all saved playlists owned by the authenticated user."""
+    user_id = _require_authenticated_user(session_token, request)
+    playlists = get_user_playlists(user_id)
+    return {"playlists": playlists, "count": len(playlists)}
+
+
+@app.get("/playlists/{playlist_id}")
+def get_owner_playlist(playlist_id: str, request: Request, session_token: Optional[str] = None):
+    """Fetch a single saved playlist enforcing strict ownership."""
+    user_id = _require_authenticated_user(session_token, request)
+    try:
+        playlist = get_playlist_for_owner(playlist_id, user_id)
+        return {"playlist": playlist}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@app.patch("/playlists/{playlist_id}")
+def update_owner_playlist(playlist_id: str, payload: PlaylistUpdatePayload, request: Request):
+    """Update metadata on an owned saved playlist."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    try:
+        updated = rename_or_update_playlist(
+            playlist_id,
+            user_id,
+            playlist_name=payload.playlist_name,
+            description=payload.description,
+            mood=payload.mood,
+            activity=payload.activity,
+            energy_curve=payload.energy_curve,
+        )
+        return {"playlist": updated}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/playlists/{playlist_id}/tracks")
+def add_playlist_track(playlist_id: str, payload: PlaylistAddTrackPayload, request: Request):
+    """Add a verified track to an owned playlist with duplicate protection."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    try:
+        get_playlist_for_owner(playlist_id, user_id)
+        verified_track = _resolve_verified_track_payload(
+            track_id=payload.track_id,
+            track=payload.track,
+        )
+        updated = add_track_to_playlist(
+            playlist_id,
+            user_id,
+            verified_track,
+            allow_duplicate=payload.allow_duplicate,
+        )
+        return {"playlist": updated}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        msg = str(exc)
+        code = status.HTTP_409_CONFLICT if "duplicate" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
+
+
+@app.delete("/playlists/{playlist_id}/tracks/{item_ref}")
+def delete_playlist_track(
+    playlist_id: str,
+    item_ref: str,
+    request: Request,
+    session_token: Optional[str] = None,
+):
+    """Remove a track from an owned playlist by `track_id` or 1-based position index."""
+    user_id = _require_authenticated_user(session_token, request)
+    try:
+        existing = get_playlist_for_owner(playlist_id, user_id)
+        tracks = existing.get("tracks") or []
+        has_matching_id = any(
+            str(t.get("track_id") or t.get("id") or "").strip() == str(item_ref).strip()
+            for t in tracks
+            if isinstance(t, dict)
+        )
+        if has_matching_id:
+            updated = remove_track_from_playlist(playlist_id, user_id, track_id=item_ref)
+        elif str(item_ref).strip().isdigit() and int(str(item_ref).strip()) >= 1:
+            updated = remove_track_from_playlist(playlist_id, user_id, position=int(str(item_ref).strip()))
+        else:
+            raise LookupError(f"Track '{item_ref}' not found in playlist.")
+        return {"playlist": updated}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/playlists/{playlist_id}/reorder")
+def reorder_owner_playlist(playlist_id: str, payload: PlaylistReorderPayload, request: Request):
+    """Reorder tracks in an owned playlist after validating exact permutation."""
+    user_id = _require_authenticated_user(payload.session_token, request)
+    try:
+        updated = reorder_playlist_tracks(playlist_id, user_id, payload.ordered_track_ids)
+        return {"playlist": updated}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/playlists/{playlist_id}/duplicate")
+def duplicate_owner_playlist(
+    playlist_id: str,
+    request: Request,
+    payload: Optional[PlaylistDuplicatePayload] = None,
+    session_token: Optional[str] = None,
+):
+    """Duplicate an owned playlist into a new persisted playlist."""
+    tok = (payload.session_token if payload else None) or session_token
+    user_id = _require_authenticated_user(tok, request)
+    try:
+        cloned = duplicate_generated_playlist(
+            playlist_id,
+            user_id,
+            new_name=(payload.new_name if payload else None),
+        )
+        return {"playlist": cloned}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/playlists/{playlist_id}")
+def delete_owner_playlist(
+    playlist_id: str,
+    request: Request,
+    session_token: Optional[str] = None,
+):
+    """Delete an owned saved playlist."""
+    user_id = _require_authenticated_user(session_token, request)
+    try:
+        deleted = delete_generated_playlist(playlist_id, user_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Playlist {playlist_id} not found")
+        return {"deleted": True, "playlist_id": playlist_id}
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@app.post("/playlists/{playlist_id}/regenerate")
+def regenerate_owner_playlist(
+    playlist_id: str,
+    request: Request,
+    payload: Optional[PlaylistRegeneratePayload] = None,
+    session_token: Optional[str] = None,
+):
+    """Regenerate track selection/sequence over verified real catalog and persist."""
+    tok = (payload.session_token if payload else None) or session_token
+    user_id = _require_authenticated_user(tok, request)
+    try:
+        existing = get_playlist_for_owner(playlist_id, user_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+    p = payload or PlaylistRegeneratePayload()
+    eff_mood = p.mood if p.mood is not None else existing.get("mood")
+    eff_activity = p.activity if p.activity is not None else existing.get("activity")
+    eff_prog = p.energy_progression if p.energy_progression is not None else (existing.get("energy_curve") or "steady")
+    eff_max_tracks = p.max_tracks if p.max_tracks is not None else max(8, len(existing.get("tracks") or []) or 12)
+    eff_target_minutes = (
+        p.target_minutes
+        if p.target_minutes is not None
+        else (int(round(existing["duration_minutes"])) if existing.get("duration_minutes") else None)
+    )
+
+    try:
+        regen = generate_prompt_playlist(
+            user_id=user_id,
+            query=existing.get("prompt_summary") or None,
+            playlist_name=existing.get("name"),
+            mood=eff_mood,
+            activity=eff_activity,
+            energy_target=p.energy_target,
+            energy_progression=eff_prog,
+            genres=p.genres or (),
+            language=p.language,
+            familiarity_mode=p.familiarity_mode,
+            target_minutes=eff_target_minutes,
+            max_tracks=eff_max_tracks,
+            include_extended=p.include_extended,
+            save=False,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    new_tracks = list((regen.get("playlist") or {}).get("tracks") or [])
+    if p.keep_custom_edits and existing.get("tracks"):
+        kept = list(existing.get("tracks") or [])
+        seen_ids = {
+            str(t.get("track_id") or t.get("id") or "").strip().lower()
+            for t in kept
+            if isinstance(t, dict)
+        }
+        for cand in new_tracks:
+            if len(kept) >= eff_max_tracks:
+                break
+            cid = str(cand.get("track_id") or cand.get("id") or "").strip().lower()
+            if cid and cid in seen_ids:
+                continue
+            if cid:
+                seen_ids.add(cid)
+            kept.append(cand)
+        final_tracks = kept
+    else:
+        final_tracks = new_tracks
+
+    updated = rename_or_update_playlist(
+        playlist_id,
+        user_id,
+        tracks=final_tracks,
+        mood=eff_mood,
+        activity=eff_activity,
+        energy_curve=eff_prog,
+        duration_minutes=eff_target_minutes if eff_target_minutes is not None else existing.get("duration_minutes"),
+        is_custom_edited=bool(p.keep_custom_edits and existing.get("is_custom_edited")),
+    )
+    return {
+        "playlist": updated,
+        "flow_summary": regen.get("flow_summary") or {},
+        "transition_scores": regen.get("transition_scores") or [],
+        "estimated_total_seconds": regen.get("estimated_total_seconds", 0.0),
+        "shortfall": regen.get("shortfall", False),
+    }
 
 
 @app.get("/playlist/{cluster_id}/{user_id}")
@@ -4598,10 +5243,12 @@ def get_real_music_catalog(
     availability_state: Optional[str] = None,
     genre: Optional[str] = None,
     source_id: Optional[str] = None,
+    search: Optional[str] = None,
+    include_extended: bool = True,
     limit: int = Query(50, ge=1, le=200),
 ):
     """Return verified real licensed catalog tracks strictly from real_catalog.py."""
-    loaded = load_real_catalog(include_invalid=False)
+    loaded = load_real_catalog(include_invalid=False, include_extended=include_extended)
     tracks = list(loaded.get("tracks") or [])
 
     if availability_state:
@@ -4618,6 +5265,17 @@ def get_real_music_catalog(
     if source_id:
         target_src = source_id.strip().lower()
         tracks = [t for t in tracks if str(t.get("source_id") or "").strip().lower() == target_src]
+    if search and search.strip():
+        q = search.strip().lower()
+        tracks = [
+            t
+            for t in tracks
+            if q in str(t.get("track_name") or "").lower()
+            or q in str(t.get("artist_name") or "").lower()
+            or q in str(t.get("genre") or "").lower()
+            or q in str(t.get("subgenre") or "").lower()
+            or q in str(t.get("album") or "").lower()
+        ]
 
     sliced = tracks[:limit]
     if not loaded.get("exists"):
@@ -4629,8 +5287,10 @@ def get_real_music_catalog(
 
     return {
         "catalog_version": loaded.get("schema_version", "1.0.0"),
+        "include_extended": include_extended,
         "total_tracks": len(sliced),
-        "stats": loaded.get("stats") or get_real_catalog_stats(),
+        "total_matching": len(tracks),
+        "stats": loaded.get("stats") or get_real_catalog_stats(include_extended=include_extended),
         "tracks": sliced,
         "empty_reason": empty_reason,
     }
