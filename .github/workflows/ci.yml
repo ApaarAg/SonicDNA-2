@@ -60,10 +60,34 @@ jobs:
           assert not dups, f'Duplicate routes detected: {dups}'
           "
 
+      - name: Verify zero committed secrets in workspace
+        run: |
+          python -c "
+          import pathlib, re, subprocess
+          tracked = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          forbidden_env = [p for p in tracked if pathlib.Path(p).name.lower() == '.env']
+          assert not forbidden_env, f'Tracked .env file detected: {forbidden_env}'
+          key_pattern = re.compile(r'AIza[0-9A-Za-z_-]{35}')
+          hits = []
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if not p.is_file() or p.suffix.lower() in {'.wav', '.mp3', '.ogg', '.png', '.jpg', '.ico', '.woff2'}:
+                  continue
+              try:
+                  text = p.read_text(encoding='utf-8')
+              except UnicodeDecodeError:
+                  continue
+              if key_pattern.search(text):
+                  hits.append(rel)
+          assert not hits, f'Potential API key literal found in tracked files: {hits}'
+          print(f'Secret hygiene check passed across {len(tracked)} tracked files.')
+          "
+
       - name: Run backend pytest suite
         working-directory: backend
         run: |
-          pytest
+          pytest --ignore=test_live_e2e_suite.py
+          pytest -v test_m10_gemini_and_nl.py
 
       - name: Syntax-check frontend HTML inline scripts
         run: |
@@ -85,6 +109,38 @@ jobs:
                       raise SystemExit(1)
           print('All frontend inline scripts passed node --check.')
           "
+
+  gemini-live-integration:
+    needs: backend-and-frontend
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run live Gemini integration verification
+        working-directory: backend
+        env:
+          SONICDNA_ENV: development
+          DISABLE_EMAIL_SCHEDULER: "1"
+          SONICDNA_ALLOW_SQLITE_PERSISTENCE: "1"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          pytest -v -rs test_m10_gemini_live.py
 
   postgres16-schema-check:
     runs-on: ubuntu-latest

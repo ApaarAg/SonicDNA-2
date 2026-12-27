@@ -21,6 +21,8 @@ from gemini_adapter import (
     CharacteristicsDescriptionResponse,
     DiscoveryNarrativeResponse,
     GeminiProviderAdapter,
+    NaturalLanguageMusicIntent,
+    PlaylistNarrativeResponse,
     RecommendationExplanationResponse,
     RephrasedQuestionResponse,
     SonicDnaExplanationResponse,
@@ -29,6 +31,9 @@ from gemini_adapter import (
 # Load backend environment variables
 ENV_PATH = Path(__file__).parent / ".ENV"
 load_dotenv(dotenv_path=ENV_PATH)
+for _extra_env in (Path(__file__).parent / ".env", Path(__file__).parent.parent / ".env"):
+    if _extra_env.exists():
+        load_dotenv(dotenv_path=_extra_env, override=False)
 
 try:
     from google import genai
@@ -397,7 +402,17 @@ class GeminiService:
     def client(self, value: Any) -> None:
         self.adapter.client = value
 
-    # ── M6 Adapter Delegations ────────────────────────────────────────────────
+    @property
+    def is_configured(self) -> bool:
+        return self.adapter.is_configured
+
+    def get_status(self) -> Dict[str, Any]:
+        return self.adapter.get_status()
+
+    def verify_live_connectivity(self) -> Dict[str, Any]:
+        return self.adapter.verify_live_connectivity()
+
+    # ── M6 & M10 Adapter Delegations ──────────────────────────────────────────
 
     def explain_sonic_dna(self, profile_v2_summary: Dict[str, Any]) -> SonicDnaExplanationResponse:
         return self.adapter.explain_sonic_dna(profile_v2_summary)
@@ -431,6 +446,37 @@ class GeminiService:
         region: str = "global_english",
     ) -> DiscoveryNarrativeResponse:
         return self.adapter.generate_discovery_narrative(profile_summary, mode=mode, region=region)
+
+    def parse_nl_music_request(
+        self,
+        user_query: str,
+        profile_summary: Optional[Dict[str, Any]] = None,
+    ) -> NaturalLanguageMusicIntent:
+        return self.adapter.parse_nl_music_request(user_query, profile_summary=profile_summary)
+
+    def generate_playlist_metadata(
+        self,
+        tracks_meta: List[Dict[str, Any]],
+        request_summary: Dict[str, Any],
+        profile_summary: Optional[Dict[str, Any]] = None,
+    ) -> PlaylistNarrativeResponse:
+        return self.adapter.generate_playlist_metadata(
+            tracks_meta=tracks_meta,
+            request_summary=request_summary,
+            profile_summary=profile_summary,
+        )
+
+    def explain_nl_recommendations(
+        self,
+        user_query: str,
+        intent: Dict[str, Any],
+        selected_tracks: List[Dict[str, Any]],
+    ) -> DiscoveryNarrativeResponse:
+        return self.adapter.explain_nl_recommendations(
+            user_query=user_query,
+            intent=intent,
+            selected_tracks=selected_tracks,
+        )
 
     # ── Existing M0–M5 Compatible Methods ─────────────────────────────────────
 
