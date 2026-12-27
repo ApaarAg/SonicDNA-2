@@ -148,7 +148,7 @@
     <div id="panel-reset" class="hidden w-full space-y-5 text-left">
       <form id="form-reset-request" class="space-y-3" novalidate>
         <div class="font-mono text-[10px] tracking-[0.2em] text-white/45 uppercase">1. Request Reset Link</div>
-        <input id="reset-email" type="email" autocomplete="email" required placeholder="Account email address"
+        <input id="reset-email" type="email" autocomplete="email" required placeholder="Account email address" aria-label="Account email address for password reset"
                class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
         <button type="submit" id="btn-reset-request" class="magnetic w-full rounded-full border border-white/20 bg-white/[0.06] text-white py-2.5 text-xs font-medium hover:bg-white/[0.12] transition">
           Send Reset Token
@@ -166,9 +166,9 @@
 
       <form id="form-reset-confirm" class="space-y-3 pt-3 border-t border-white/10" novalidate>
         <div class="font-mono text-[10px] tracking-[0.2em] text-white/45 uppercase">2. Set New Password</div>
-        <input id="reset-token" type="text" required placeholder="Paste reset token"
+        <input id="reset-token" type="text" required placeholder="Paste reset token" aria-label="Password reset token"
                class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-xs font-mono text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
-        <input id="reset-new-password" type="password" minlength="8" required placeholder="New password (8+ chars)"
+        <input id="reset-new-password" type="password" minlength="8" required placeholder="New password (8+ chars)" aria-label="New password (at least 8 characters)"
                class="w-full rounded-xl border border-white/15 bg-white/[0.03] px-4 py-3 text-sm text-white placeholder-white/30 focus:outline-none focus:border-violet transition" />
         <button type="submit" id="btn-reset-confirm" class="magnetic w-full rounded-full bg-white text-ink py-3 text-sm font-medium hover:bg-white/90 transition">
           Update Password &amp; Sign In
@@ -213,7 +213,10 @@
           return window.location.origin;
         }
         const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
-        return isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+        if (isLocal) {
+          return 'http://127.0.0.1:8000';
+        }
+        return (proto === 'http:' || proto === 'https:') ? window.location.origin : 'https://sonicdna-2.onrender.com';
       })();
 
       const urlParams = new URLSearchParams(window.location.search);
