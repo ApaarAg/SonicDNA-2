@@ -16,10 +16,11 @@ psycopg2-binary>=2.9.9,<3.0.0
 google-genai>=2.0.0,<3.0.0
 groq>=0.11.0,<1.0.0
 
-# Data Science, Embeddings & Mathematics
+# Data Science, Embeddings, Audio Decoding & Mathematics
 numpy>=1.26.0,<3.0.0
 pandas>=2.2.0,<3.0.0
 scikit-learn>=1.5.0,<2.0.0
+miniaudio>=1.60,<2.0.0
 
 # Security, Encryption & Tokens
 cryptography>=43.0.0,<46.0.0
