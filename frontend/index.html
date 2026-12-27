@@ -61,18 +61,18 @@
 
   @media (max-width: 640px) {
     #header-bar {
-      padding: 10px 14px !important;
-      gap: 8px;
+      padding: 10px 12px !important;
+      gap: 6px;
     }
     #header-brand {
-      gap: 8px;
+      gap: 6px;
     }
     #header-brand-orb {
       width: 24px;
       height: 24px;
     }
     #header-brand-text {
-      font-size: 16px;
+      font-size: 15px;
       white-space: nowrap;
     }
     #header-right {
@@ -80,19 +80,21 @@
       min-width: 0;
     }
     #header-account-pill {
-      max-width: 170px;
+      max-width: 175px;
       padding: 4px 8px;
       gap: 5px;
       font-size: 10px;
+      overflow: hidden;
     }
     #header-music-chip {
       display: none !important;
     }
     #header-user-name {
-      max-width: 62px;
+      max-width: 60px;
       font-size: 11px;
     }
     #header-auth-link,
+    #btn-account-settings,
     #btn-signout {
       font-size: 9px;
       letter-spacing: 0.08em;
@@ -100,13 +102,40 @@
       white-space: nowrap;
     }
     #btn-signout {
-      padding-left: 5px;
+      display: none !important;
     }
     #header-begin-cta {
       padding: 6px 10px;
       font-size: 12px;
       gap: 6px;
       white-space: nowrap;
+    }
+    body.mini-player-open footer {
+      padding-bottom: 13.5rem;
+    }
+  }
+
+  @media (max-width: 390px) {
+    #header-account-pill {
+      max-width: 160px;
+      padding: 3px 6px;
+      gap: 4px;
+    }
+    #header-user-name {
+      max-width: 52px;
+    }
+    #header-brand-text {
+      font-size: 14px;
+    }
+    #btn-mobile-nav {
+      width: 32px;
+      height: 32px;
+    }
+  }
+
+  @media (min-width: 641px) {
+    body.mini-player-open footer {
+      padding-bottom: 8.5rem;
     }
   }
 
@@ -622,6 +651,23 @@
     opacity: 1;
     font-weight: 700;
   }
+  .city-node:focus-visible {
+    outline: none;
+  }
+  .city-node:focus-visible .city-dot {
+    stroke: #FFFFFF !important;
+    stroke-width: 2px !important;
+    fill: #FFFFFF !important;
+    filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.9));
+  }
+  .city-node:focus-visible .city-label {
+    fill: #FFFFFF !important;
+    opacity: 1;
+    font-weight: 700;
+  }
+  #shift-scrub:focus-visible + #shift-thumb {
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.95), 0 0 24px rgba(255, 255, 255, 0.8);
+  }
   .map-zoomed #map-content path {
     stroke-width: 0.5px !important;
   }
@@ -644,7 +690,7 @@
       <span class="intro-word">Sonic</span> <span class="intro-word" style="animation-delay:.25s">DNA</span>
     </div>
     <div class="serif italic text-base md:text-xl text-white/70 mt-4 intro-fade">music is not what you listen to.<br/>it is who you are.</div>
-    <button id="intro-skip" class="mt-10 mono text-[10px] tracking-[0.35em] text-white/45 hover:text-white transition intro-fade" style="animation-delay:1s">SKIP INTRO →</button>
+    <button id="intro-skip" type="button" class="mt-10 mono text-[10px] tracking-[0.35em] text-white/45 hover:text-white transition intro-fade" style="animation-delay:1s">SKIP INTRO →</button>
   </div>
   <div id="intro-bar" class="absolute bottom-0 left-0 h-[2px] bg-gradient-to-r from-indigo via-violet to-pink" style="width:0%"></div>
 </div>
@@ -705,12 +751,12 @@
 
 <!-- NAV -->
 <header class="fixed top-0 inset-x-0 z-40">
-  <div id="header-bar" class="mx-auto max-w-[1400px] px-6 md:px-10 pt-6 flex items-center justify-between gap-2">
+  <div id="header-bar" class="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8 xl:px-10 pt-4 sm:pt-5 lg:pt-6 flex items-center justify-between gap-2 min-w-0">
     <a id="header-brand" href="#scene-1" class="flex items-center gap-3 group shrink-0 whitespace-nowrap">
       <span id="header-brand-orb" class="w-8 h-8 rounded-full bg-gradient-to-br from-indigo via-violet to-pink shadow-[0_0_30px_rgba(139,92,246,0.6)] shrink-0"></span>
       <span id="header-brand-text" class="serif text-xl tracking-tight whitespace-nowrap">Sonic DNA</span>
     </a>
-    <nav class="hidden md:flex items-center gap-8 text-sm text-white/60">
+    <nav aria-label="Primary navigation" class="hidden lg:flex items-center gap-4 xl:gap-7 text-xs xl:text-sm text-white/60 whitespace-nowrap">
       <a href="#scene-quiz" class="hover:text-white transition">Calibrate</a>
       <a href="#scene-3" class="hover:text-white transition">Genome</a>
       <a href="#scene-4" class="hover:text-white transition">Archetypes</a>
@@ -719,22 +765,44 @@
       <a href="#scene-share" class="hover:text-white transition">Share</a>
       <a href="#scene-listener-study" class="hover:text-white transition">Study</a>
     </nav>
-    <div id="header-right" class="flex items-center gap-2.5 shrink-0">
+    <div id="header-right" class="flex items-center gap-2 shrink-0 min-w-0">
       <div id="header-account-pill" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] backdrop-blur-md px-3 py-1.5 text-xs min-w-0">
-        <span id="header-music-chip" class="hidden sm:inline-flex items-center gap-1.5 mono text-[10px] tracking-[0.15em] text-white/55 pr-2 border-r border-white/15">
+        <span id="header-music-chip" class="hidden xl:inline-flex items-center gap-1.5 mono text-[10px] tracking-[0.15em] text-white/55 pr-2 border-r border-white/15 shrink-0">
           <span id="header-music-dot" class="w-1.5 h-1.5 rounded-full bg-white/35"></span>
           <span id="header-music-label">No Music Link</span>
         </span>
-        <span id="header-user-name" class="text-white/85 font-medium max-w-[100px] truncate">Guest</span>
-        <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap">Sign In</a>
-        <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15 whitespace-nowrap">Sign Out</button>
+        <span id="header-user-name" class="text-white/85 font-medium max-w-[90px] truncate">Guest</span>
+        <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap shrink-0">Sign In</a>
+        <button id="btn-account-settings" type="button" aria-label="Open account settings and privacy controls" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap shrink-0">Account</button>
+        <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15 whitespace-nowrap shrink-0">Sign Out</button>
       </div>
-      <a id="header-begin-cta" href="#scene-quiz" class="magnetic group relative inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition shrink-0 whitespace-nowrap">
+      <a id="header-begin-cta" href="#scene-quiz" class="magnetic group relative hidden sm:inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-sm hover:bg-white/[0.08] transition shrink-0 whitespace-nowrap">
         <span class="label">Begin</span>
         <span class="w-1.5 h-1.5 rounded-full bg-pink shadow-[0_0_12px_#EC4899] shrink-0"></span>
       </a>
+      <button id="btn-mobile-nav" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-nav-drawer" class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-full border border-white/15 bg-white/[0.05] text-white/80 hover:bg-white/[0.12] hover:text-white transition shrink-0">
+        <svg id="mobile-nav-icon-open" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <svg id="mobile-nav-icon-close" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
   </div>
+  <!-- Collapsible Mobile/Tablet Navigation Drawer (<1024px) -->
+  <nav id="mobile-nav-drawer" aria-label="Mobile navigation" class="hidden lg:hidden mx-3 sm:mx-6 mt-2 rounded-2xl border border-white/15 bg-[#0A0A10]/95 backdrop-blur-xl p-3 shadow-2xl">
+    <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs text-white/80">
+      <a href="#scene-quiz" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Calibrate</a>
+      <a href="#scene-3" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Genome</a>
+      <a href="#scene-4" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Archetypes</a>
+      <a href="#scene-recommended" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Songs</a>
+      <a href="#scene-6" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Compatibility</a>
+      <a href="#scene-share" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Share</a>
+      <a href="#scene-listener-study" class="mobile-nav-link rounded-xl px-3 py-2.5 hover:bg-white/[0.08] transition">Study</a>
+    </div>
+    <div class="mt-2.5 pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-2">
+      <button id="btn-mobile-account" type="button" class="rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-1.5 text-[11px] text-indigo-100 hover:bg-indigo-500/25 transition">Account &amp; Data</button>
+      <a id="mobile-nav-auth-link" href="login.html" class="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-[11px] text-white/85 hover:bg-white/[0.12] transition">Sign In</a>
+      <button id="btn-mobile-signout" type="button" class="hidden rounded-full border border-rose-400/35 bg-rose-500/15 px-3.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-500/25 transition">Sign Out</button>
+    </div>
+  </nav>
 </header>
 
 <!-- SCENES -->
@@ -931,7 +999,7 @@ differently?"></h2>
         </p>
 
         <div class="reveal mt-10 flex items-center gap-6">
-          <button id="play-toggle" class="magnetic inline-flex items-center gap-3 rounded-full border border-white/15 bg-white/[0.04] pl-2 pr-5 py-1.5 text-sm hover:bg-white/[0.08] transition">
+          <button id="play-toggle" type="button" class="magnetic inline-flex items-center gap-3 rounded-full border border-white/15 bg-white/[0.04] pl-2 pr-5 py-1.5 text-sm hover:bg-white/[0.08] transition">
             <span class="w-8 h-8 rounded-full bg-white text-ink flex items-center justify-center">
               <svg id="play-icon" width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </span>
@@ -1119,7 +1187,10 @@ One genome."></h2>
         return window.location.origin;
       }
       const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
-      return isLocal ? 'http://127.0.0.1:8000' : 'https://sonicdna-2.onrender.com';
+      if (isLocal) {
+        return 'http://127.0.0.1:8000';
+      }
+      return (proto === 'http:' || proto === 'https:') ? window.location.origin : 'https://sonicdna-2.onrender.com';
     })();
 
     window.escapeHtml = function escapeHtml(str) {
@@ -2044,7 +2115,12 @@ One genome."></h2>
       document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('a[href^="#scene-"]').forEach(link => {
           link.addEventListener('click', () => {
-            stopAllAudio();
+            // Pause onboarding clip preview audio only; keep persistent #sonic-mini-player playback alive
+            if (typeof clipAudio !== 'undefined' && clipAudio && !clipAudio.paused) {
+              stopClipAudio();
+              const playIcon = document.getElementById('clip-play-icon');
+              if (playIcon) playIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+            }
           });
         });
       });
@@ -2166,7 +2242,7 @@ One genome."></h2>
             else if (key.startsWith('india')) imgName = 'india';
             else if (key === 'brazil') imgName = 'brazil';
             else if (key === 'france') imgName = 'france';
-            const bgImage = `/images/${imgName}.png`;
+            const bgImage = `${API_URL}/images/${imgName}.png`;
 
             return `
               <button type="button" class="region-select-btn group relative overflow-hidden text-left p-3.5 rounded-xl border ${isSelected ? 'border-white bg-white/[0.05] shadow-[0_0_15px_rgba(255,255,255,0.05)]' : 'border-white/10 bg-white/[0.01] hover:border-white/20'} transition-all min-h-[75px]" data-region="${esc(key)}">
@@ -2212,7 +2288,7 @@ One genome."></h2>
           // Set initial preview state if selectedRegion exists
           const selected = window.journeyState.selectedRegion;
           if (selected) {
-            const btn = container.querySelector(`[data-region="${selected}"]`);
+            const btn = container.querySelector(`[data-region="${CSS.escape(selected)}"]`);
             if (btn) {
               const name = btn.querySelector('.region-name-txt').textContent;
               const theme = REGION_THEMES[selected] || {
@@ -2240,8 +2316,9 @@ One genome."></h2>
         if (nameEl) nameEl.textContent = name;
         if (descEl) descEl.textContent = theme.description;
         if (genresEl) {
+          const esc = window.escapeHtml || (s => String(s ?? ''));
           genresEl.innerHTML = theme.genres.map(g => `
-            <span class="px-2 py-0.5 rounded bg-white/5 text-[9px] mono text-white/70 border border-white/5">${g}</span>
+            <span class="px-2 py-0.5 rounded bg-white/5 text-[9px] mono text-white/70 border border-white/5">${esc(g)}</span>
           `).join('');
         }
         if (waveformBars) {
@@ -2589,10 +2666,14 @@ One genome."></h2>
         const out = {};
         keys.forEach((k, i) => {
           const v = features[k];
-          if (v !== undefined && v !== null) {
+          if (v !== undefined && v !== null && v !== '') {
             const num = parseFloat(v);
-            const normalized = (num >= 0 && num <= 1) ? num * 100 : ((num + 2) / 4 * 100);
-            out[displayKeys[i]] = Math.max(2, Math.min(98, Math.round(normalized)));
+            if (Number.isFinite(num)) {
+              const normalized = (num + 2) / 4 * 100;
+              out[displayKeys[i]] = Math.max(2, Math.min(98, Math.round(normalized)));
+            } else {
+              out[displayKeys[i]] = 50;
+            }
           } else {
             out[displayKeys[i]] = 50;
           }
@@ -3938,7 +4019,7 @@ only for you."></h2>
             <div class="mono text-[10px] tracking-[0.3em] text-white/50">
               ENGINE · ÆON-7 · COMPOSED FROM 1,247 OF YOUR SONGS
             </div>
-            <button id="msg-next" class="magnetic inline-flex items-center gap-3 rounded-full border border-white/15 bg-white/[0.04] pl-2 pr-5 py-1.5 text-sm hover:bg-white/[0.08] transition">
+            <button id="msg-next" type="button" class="magnetic inline-flex items-center gap-3 rounded-full border border-white/15 bg-white/[0.04] pl-2 pr-5 py-1.5 text-sm hover:bg-white/[0.08] transition">
               <span class="w-8 h-8 rounded-full bg-white text-ink flex items-center justify-center">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/></svg>
               </span>
@@ -3994,7 +4075,40 @@ only for you."></h2>
         };
         tick();
       }
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
+        const token = window.sonicState?.session_token || localStorage.getItem('sonic_session');
+        const reading = window.__sonicReading;
+        if (token && reading && reading.primary) {
+          const labelSpan = btn.querySelector('.label');
+          const origLabel = labelSpan ? labelSpan.textContent : '';
+          btn.disabled = true;
+          if (labelSpan) labelSpan.textContent = 'COMPOSING…';
+          try {
+            const resp = await fetch(`${window.SONIC_API_BASE}/message/personalized`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                primary: reading.primary,
+                shadow: reading.shadow || reading.primary,
+                scores: reading.scores || {},
+              }),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            if (data && data.message) {
+              type(`"${String(data.message).replace(/^["']|["']$/g, '')}"`);
+              return;
+            }
+          } catch (err) {
+            console.warn('[SonicDNA] Personalized message compose failed, using offline fallback:', err.message);
+          } finally {
+            btn.disabled = false;
+            if (labelSpan) labelSpan.textContent = origLabel || 'COMPOSE ANOTHER';
+          }
+        }
         i = (i+1) % lines.length;
         type(lines[i]);
       });
@@ -4185,7 +4299,7 @@ as you."></h2>
         </div>
 
         <form id="nl-discovery-form" class="flex flex-col sm:flex-row gap-2.5">
-          <input id="nl-query-input" type="text" maxlength="400" placeholder="e.g. Atmospheric electronic music with warm textures, a gradual build, moderate energy and minimal vocals" class="flex-1 min-w-0 rounded-full border border-white/15 bg-[#0A0A10]/90 px-4 py-2.5 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
+          <input id="nl-query-input" type="text" maxlength="400" aria-label="Describe the music you want to discover" placeholder="e.g. Atmospheric electronic music with warm textures, a gradual build, moderate energy and minimal vocals" class="flex-1 min-w-0 rounded-full border border-white/15 bg-[#0A0A10]/90 px-4 py-2.5 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
           <button id="nl-discover-btn" type="submit" class="inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink px-5 py-2.5 text-xs font-medium hover:bg-white/90 transition shrink-0">
             <span>Ask SonicDNA</span>
           </button>
@@ -4215,13 +4329,13 @@ as you."></h2>
 
       <!-- Genre filter chips -->
       <div class="reveal flex flex-wrap items-center gap-2 mb-4">
-        <button data-chip="all" class="rec-chip active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">All</button>
-        <button data-chip="ambient" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Ambient</button>
-        <button data-chip="indie" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Indie</button>
-        <button data-chip="electronic" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Electronic</button>
-        <button data-chip="r&b" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">R&B</button>
-        <button data-chip="world" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">World</button>
-        <button data-chip="cinematic" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Cinematic</button>
+        <button type="button" data-chip="all" class="rec-chip active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">All</button>
+        <button type="button" data-chip="ambient" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Ambient</button>
+        <button type="button" data-chip="indie" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Indie</button>
+        <button type="button" data-chip="electronic" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Electronic</button>
+        <button type="button" data-chip="r&b" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">R&B</button>
+        <button type="button" data-chip="world" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">World</button>
+        <button type="button" data-chip="cinematic" class="rec-chip px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Cinematic</button>
         <span class="ml-auto mono text-[10px] tracking-[0.3em] text-white/45">AWAITING CALIBRATION</span>
       </div>
 
@@ -4342,7 +4456,7 @@ as you."></h2>
                 Generate from your Sonic DNA or craft a custom arc by prompt, mood, activity, energy progression, duration, and familiarity.
               </p>
               <div class="mt-5 flex flex-wrap items-center gap-2.5">
-                <button id="gen-playlist" class="magnetic inline-flex items-center gap-3 rounded-full pl-2 pr-5 py-1.5 bg-white text-ink text-sm">
+                <button id="gen-playlist" type="button" class="magnetic inline-flex items-center gap-3 rounded-full pl-2 pr-5 py-1.5 bg-white text-ink text-sm">
                   <span class="w-8 h-8 rounded-full bg-ink text-white flex items-center justify-center">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
                   </span>
@@ -4352,7 +4466,7 @@ as you."></h2>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
                   Save to Profile
                 </button>
-                <button id="btn-pl-m3u" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
+                <button id="btn-pl-m3u" type="button" class="magnetic inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-4 py-2 text-sm hover:bg-white/[0.12]">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17H5a2 2 0 0 0-2 2v2h18v-2a2 2 0 0 0-2-2h-4"/><path d="M12 2v15M8 6l4-4 4 4"/></svg>
                   Export .M3U
                 </button>
@@ -4373,7 +4487,7 @@ as you."></h2>
                   <span>Use Sonic DNA</span>
                 </label>
               </div>
-              <input id="pl-builder-prompt" type="text" maxlength="300" placeholder="Prompt (optional, e.g. Late night ambient focus with gentle build)" class="w-full min-w-0 rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
+              <input id="pl-builder-prompt" type="text" maxlength="300" aria-label="Custom playlist generation prompt" placeholder="Prompt (optional, e.g. Late night ambient focus with gentle build)" class="w-full min-w-0 rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-violet-400" />
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label for="pl-builder-mood" class="block mono text-[9px] tracking-[0.18em] text-white/45 uppercase mb-1">Mood</label>
@@ -4478,10 +4592,10 @@ as you."></h2>
 
                 <div class="space-y-2.5 rounded-xl border border-white/10 bg-black/35 p-3.5">
                   <div class="flex flex-col sm:flex-row gap-2">
-                    <input id="pl-edit-name" type="text" maxlength="120" placeholder="Playlist title" class="flex-1 min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
+                    <input id="pl-edit-name" type="text" maxlength="120" aria-label="Playlist title" placeholder="Playlist title" class="flex-1 min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-sm text-white focus:outline-none focus:border-emerald-400" />
                     <button id="btn-pl-save-meta" type="button" class="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-4 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/30 transition shrink-0">Save Details</button>
                   </div>
-                  <input id="pl-edit-desc" type="text" maxlength="300" placeholder="Description or curator note…" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/85 placeholder:text-white/35 focus:outline-none focus:border-emerald-400" />
+                  <input id="pl-edit-desc" type="text" maxlength="300" aria-label="Playlist description or curator note" placeholder="Description or curator note…" class="w-full min-w-0 rounded-xl border border-white/15 bg-[#0E0E15] px-3 py-1.5 text-xs text-white/85 placeholder:text-white/35 focus:outline-none focus:border-emerald-400" />
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
@@ -4567,18 +4681,20 @@ were last winter."></h2>
       <div id="shift-real-data-container" class="hidden">
         <!-- Era tabs -->
         <div class="reveal mb-6 flex flex-wrap items-center gap-2">
-        <button data-range="6M" class="shift-range active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">6 months</button>
-        <button data-range="1Y" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">1 year</button>
-        <button data-range="3Y" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">3 years</button>
-        <button data-range="ALL" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">All time</button>
+        <button type="button" data-range="6M" class="shift-range active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">6 months</button>
+        <button type="button" data-range="1Y" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">1 year</button>
+        <button type="button" data-range="3Y" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">3 years</button>
+        <button type="button" data-range="ALL" class="shift-range px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">All time</button>
         <span id="shift-readings-label" class="ml-auto mono text-[10px] tracking-[0.3em] text-white/45">DRAG TO SCRUB · — READINGS</span>
       </div>
 
       <!-- Main shift chart -->
       <div class="relative rounded-[28px] border border-white/10 bg-[#06060A] overflow-hidden">
         <div class="absolute inset-0 pointer-events-none" style="background:radial-gradient(60% 80% at 50% 0%, rgba(139,92,246,0.16), transparent 70%);"></div>
-        <div class="absolute top-4 left-4 z-10 mono text-[10px] tracking-[0.3em] text-white/55" id="shift-label">2025.12 → 2026.06</div>
-        <div class="absolute top-4 right-4 z-10 flex items-center gap-3 mono text-[10px] tracking-[0.3em] text-white/55" id="shift-legend"></div>
+        <div class="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-2 px-4 pt-4 pb-1">
+          <div class="mono text-[10px] tracking-[0.3em] text-white/55" id="shift-label">2025.12 → 2026.06</div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 mono text-[10px] tracking-[0.2em] md:tracking-[0.3em] text-white/55" id="shift-legend"></div>
+        </div>
 
         <svg id="shift-chart" viewBox="0 0 1200 420" class="w-full h-auto block" preserveAspectRatio="none"></svg>
 
@@ -4586,7 +4702,7 @@ were last winter."></h2>
         <div class="relative px-6 pb-6">
           <div class="relative h-10">
             <div class="absolute inset-y-1/2 left-0 right-0 h-px bg-white/10"></div>
-            <input id="shift-scrub" type="range" min="0" max="100" value="65" class="absolute inset-0 w-full appearance-none bg-transparent cursor-grab opacity-0" />
+            <input id="shift-scrub" type="range" min="0" max="100" value="65" aria-label="Scrub evolution timeline" class="absolute inset-0 w-full appearance-none bg-transparent cursor-grab opacity-0" />
             <div id="shift-thumb" class="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white shadow-[0_0_20px_rgba(255,255,255,0.6)]" style="left:65%"></div>
           </div>
           <div class="flex items-center justify-between mono text-[10px] tracking-[0.3em] text-white/45 mt-2">
@@ -4700,7 +4816,7 @@ were last winter."></h2>
       const visible = new Set(traits.map(t=>t.k));
       function renderLegend() {
         legend.innerHTML = traits.map(t => `
-          <button data-trait="${t.k}" class="flex items-center gap-1.5 hover:text-white transition ${visible.has(t.k)?'opacity-100':'opacity-30'}">
+          <button type="button" data-trait="${t.k}" class="flex items-center gap-1.5 hover:text-white transition ${visible.has(t.k)?'opacity-100':'opacity-30'}">
             <span class="w-1.5 h-1.5 rounded-full" style="background:${t.c};box-shadow:0 0 8px ${t.c}"></span>
             ${t.k.slice(0,4).toUpperCase()}
           </button>
@@ -5359,15 +5475,15 @@ the same universe."></h2>
 
         <div class="reveal mt-10 grid grid-cols-3 gap-3">
           <div class="rounded-xl border border-white/10 bg-white/[0.03] p-4">
-            <div class="display text-2xl">2.1M</div>
+            <div id="social-stat-users" class="display text-2xl">2.1M</div>
             <div class="mono text-[10px] tracking-[0.25em] text-white/45 mt-1">RESONANT MATCHES</div>
           </div>
           <div class="rounded-xl border border-white/10 bg-white/[0.03] p-4">
-            <div class="display text-2xl">147</div>
+            <div id="social-stat-clusters" class="display text-2xl">147</div>
             <div class="mono text-[10px] tracking-[0.25em] text-white/45 mt-1">SUB-CULTURES MAPPED</div>
           </div>
           <div class="rounded-xl border border-white/10 bg-white/[0.03] p-4">
-            <div class="display text-2xl">94<span class="text-white/40 text-xl">%</span></div>
+            <div id="social-stat-similarity" class="display text-2xl">94<span class="text-white/40 text-xl">%</span></div>
             <div class="mono text-[10px] tracking-[0.25em] text-white/45 mt-1">REPORT "FELT SEEN"</div>
           </div>
         </div>
@@ -5471,11 +5587,17 @@ the same universe."></h2>
           const statsResp = await fetch(`${API}/social/stats`);
           if (statsResp.ok) {
             const stats = await statsResp.json();
-            const statBoxes = document.querySelectorAll('#scene-7 .display');
-            if (statBoxes.length >= 3) {
-              statBoxes[0].textContent = stats.total_users;
-              statBoxes[1].textContent = stats.total_clusters;
-              statBoxes[2].innerHTML = `${Math.round(stats.average_similarity * 100)}<span class="text-white/40 text-xl">%</span>`;
+            const usersEl = document.getElementById('social-stat-users');
+            const clustersEl = document.getElementById('social-stat-clusters');
+            const simEl = document.getElementById('social-stat-similarity');
+            if (usersEl && stats.total_users != null) {
+              usersEl.textContent = String(stats.total_users);
+            }
+            if (clustersEl && stats.total_clusters != null) {
+              clustersEl.textContent = String(stats.total_clusters);
+            }
+            if (simEl && stats.average_similarity != null) {
+              simEl.innerHTML = `${Math.round(Number(stats.average_similarity) * 100)}<span class="text-white/40 text-xl">%</span>`;
             }
           }
 
@@ -5642,7 +5764,7 @@ without a passport."></h2>
         <svg id="worldmap" viewBox="30.767 241.591 784.077 458.627" class="w-full h-auto block" preserveAspectRatio="xMidYMid meet"></svg>
         
         <!-- Map Legend explaining dots, lines and colors -->
-        <div class="absolute bottom-16 left-4 z-10 max-w-[340px] bg-[#07070C]/90 border border-white/10 rounded-2xl p-4 text-[10px] mono tracking-wider text-white/70 backdrop-blur-md shadow-2xl">
+        <div id="atlas-legend" class="relative lg:absolute lg:bottom-16 lg:left-4 z-10 m-3 lg:m-0 max-w-full lg:max-w-[340px] bg-[#07070C]/90 border border-white/10 rounded-2xl p-4 text-[10px] mono tracking-wider text-white/70 backdrop-blur-md shadow-2xl">
           <div class="text-[9px] uppercase tracking-[0.2em] text-white/45 mb-2.5 pb-1.5 border-b border-white/10 font-semibold">Map Legend</div>
           
           <div class="space-y-3">
@@ -5694,7 +5816,7 @@ without a passport."></h2>
           </div>
         </div>
 
-        <div class="absolute bottom-4 left-4 right-4 flex items-center justify-between mono text-[10px] tracking-[0.3em] text-white/40">
+        <div class="relative lg:absolute lg:bottom-4 lg:left-4 lg:right-4 px-4 pb-3 pt-1 lg:p-0 flex flex-wrap items-center justify-between gap-2 mono text-[10px] tracking-[0.2em] lg:tracking-[0.3em] text-white/40">
           <span id="atlas-countries-count">147 COUNTRIES · LIVE</span>
           <span>EVERY PIXEL IS A SONG CROSSING A BORDER</span>
         </div>
@@ -5840,6 +5962,7 @@ without a passport."></h2>
       let resetBtn = document.getElementById('atlas-reset-btn');
       if (!resetBtn) {
         resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
         resetBtn.id = 'atlas-reset-btn';
         resetBtn.className = 'absolute bottom-16 right-4 z-15 px-4 py-2 rounded-full text-[10px] mono tracking-[0.15em] border border-white/12 bg-black/50 hover:bg-white/10 text-white/80 opacity-0 pointer-events-none transition-all duration-300 backdrop-blur-sm';
         resetBtn.innerHTML = '← RESET VIEW';
@@ -6029,18 +6152,21 @@ without a passport."></h2>
         });
 
         // Collect cities HTML
+        const esc = window.escapeHtml || (s => String(s ?? ''));
         let citiesHTML = '';
         CITIES_DATA.forEach(city => {
           const color = archetypeColors[city.archetype] || '#8B5CF6';
+          const safeId = esc(city.id);
+          const safeLabel = esc(`${city.name} (${city.id}) — ${city.archetype}`);
           citiesHTML += `
-            <g class="city-node cursor-pointer" data-city-id="${city.id}">
+            <g class="city-node cursor-pointer" data-city-id="${safeId}" tabindex="0" role="button" aria-label="${safeLabel}">
               <circle cx="${city.x}" cy="${city.y}" r="3" fill="none" stroke="${color}" stroke-width="0.8" opacity="0.8">
                 <animate attributeName="r" from="3" to="14" dur="3s" repeatCount="indefinite"/>
                 <animate attributeName="opacity" from="0.8" to="0" dur="3s" repeatCount="indefinite"/>
               </circle>
               <circle cx="${city.x}" cy="${city.y}" r="4.5" fill="${color}" class="city-dot" style="color: ${color};"/>
               <circle cx="${city.x}" cy="${city.y}" r="1.5" fill="#FFFFFF"/>
-              <text x="${city.x + 8}" y="${city.y + 2.5}" fill="rgba(255,255,255,0.45)" font-size="6.5px" font-family="Geist Mono, ui-monospace" class="city-label pointer-events-none select-none transition-all duration-300">${city.id}</text>
+              <text x="${city.x + 8}" y="${city.y + 2.5}" fill="rgba(255,255,255,0.45)" font-size="6.5px" font-family="Geist Mono, ui-monospace" class="city-label pointer-events-none select-none transition-all duration-300">${safeId}</text>
             </g>
           `;
         });
@@ -6063,8 +6189,9 @@ without a passport."></h2>
 
         // Color active countries returned from backend
         countries.forEach(country => {
-          if (country.listener_count > 0) {
-            const countryEl = svg.querySelector(`#${country.country_code.toLowerCase()}`);
+          if (country.listener_count > 0 && country.country_code) {
+            const safeCode = CSS.escape(String(country.country_code).toLowerCase());
+            const countryEl = svg.querySelector(`#${safeCode}`);
             if (countryEl) {
               countryEl.style.fill = 'rgba(16, 185, 129, 0.14)'; // translucent emerald green
               countryEl.style.stroke = 'rgba(16, 185, 129, 0.5)'; // glowing green outline
@@ -6121,6 +6248,18 @@ without a passport."></h2>
               resetZoom();
             } else {
               zoomToCity(city, node);
+            }
+          });
+
+          node.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (activeCityId === city.id) {
+                resetZoom();
+              } else {
+                zoomToCity(city, node);
+              }
             }
           });
         });
@@ -6230,11 +6369,11 @@ listen with you."></h2>
 
       <!-- Format tabs -->
       <div class="reveal flex flex-wrap items-center gap-2 mb-8">
-        <button data-fmt="story" class="share-tab active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">IG Story</button>
-        <button data-fmt="post" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">IG Post</button>
-        <button data-fmt="tiktok" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">TikTok</button>
-        <button data-fmt="tweet" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">X / Twitter</button>
-        <button data-fmt="link" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Link Preview</button>
+        <button type="button" data-fmt="story" class="share-tab active px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white text-ink">IG Story</button>
+        <button type="button" data-fmt="post" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">IG Post</button>
+        <button type="button" data-fmt="tiktok" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">TikTok</button>
+        <button type="button" data-fmt="tweet" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">X / Twitter</button>
+        <button type="button" data-fmt="link" class="share-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08]">Link Preview</button>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
@@ -6257,12 +6396,12 @@ listen with you."></h2>
           <!-- Caption editor -->
           <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5">
             <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">CAPTION · AUTO-WRITTEN</div>
-            <textarea id="share-caption" rows="3" class="w-full bg-transparent border border-white/10 rounded-lg px-3 py-3 text-sm text-white/85 leading-relaxed focus:outline-none focus:border-white/30 resize-none">i took the sonic dna calibration and apparently i collect songs the way astronomers collect stars. midnight drifter, with a quiet storm shadow. read me below ↓</textarea>
+            <textarea id="share-caption" rows="3" aria-label="Share caption" class="w-full bg-transparent border border-white/10 rounded-lg px-3 py-3 text-sm text-white/85 leading-relaxed focus:outline-none focus:border-white/30 resize-none">i took the sonic dna calibration and apparently i collect songs the way astronomers collect stars. midnight drifter, with a quiet storm shadow. read me below ↓</textarea>
             <div class="mt-3 flex items-center justify-between">
               <div class="flex items-center gap-2 mono text-[10px] tracking-[0.3em] text-white/45">
                 <span id="char-count">183</span><span>/ 280</span>
               </div>
-              <button id="rewrite-caption" class="mono text-[10px] tracking-[0.3em] text-white/55 hover:text-white transition">⟲ REWRITE</button>
+              <button id="rewrite-caption" type="button" class="mono text-[10px] tracking-[0.3em] text-white/55 hover:text-white transition">⟲ REWRITE</button>
             </div>
           </div>
 
@@ -6283,34 +6422,34 @@ listen with you."></h2>
           <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5" style="transition-delay:120ms">
             <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">PALETTE · TUNED TO YOUR GENOME</div>
             <div class="flex items-center gap-2 flex-wrap">
-              <button data-theme="midnight" class="theme-pick active relative w-12 h-12 rounded-xl border-2 border-white" style="background:linear-gradient(160deg,#3B0764,#8B5CF6)"></button>
-              <button data-theme="storm" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#4C0519,#EC4899)"></button>
-              <button data-theme="dawn" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#7C2D12,#F59E0B)"></button>
-              <button data-theme="atlas" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#064E3B,#10B981)"></button>
-              <button data-theme="ink" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#020617,#475569)"></button>
-              <button data-theme="aurora" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:conic-gradient(from 200deg,#6366F1,#8B5CF6,#EC4899,#6366F1)"></button>
+              <button type="button" data-theme="midnight" aria-label="Midnight palette" class="theme-pick active relative w-12 h-12 rounded-xl border-2 border-white" style="background:linear-gradient(160deg,#3B0764,#8B5CF6)"></button>
+              <button type="button" data-theme="storm" aria-label="Storm palette" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#4C0519,#EC4899)"></button>
+              <button type="button" data-theme="dawn" aria-label="Dawn palette" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#7C2D12,#F59E0B)"></button>
+              <button type="button" data-theme="atlas" aria-label="Atlas palette" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#064E3B,#10B981)"></button>
+              <button type="button" data-theme="ink" aria-label="Ink palette" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:linear-gradient(160deg,#020617,#475569)"></button>
+              <button type="button" data-theme="aurora" aria-label="Aurora palette" class="theme-pick relative w-12 h-12 rounded-xl border-2 border-white/20" style="background:conic-gradient(from 200deg,#6366F1,#8B5CF6,#EC4899,#6366F1)"></button>
             </div>
           </div>
 
           <!-- Share buttons -->
           <div class="grid grid-cols-2 gap-2">
-            <button data-share="instagram" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full bg-white text-ink py-3 text-sm">
+            <button type="button" data-share="instagram" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full bg-white text-ink py-3 text-sm">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 1.366.062 2.633.336 3.608 1.311.975.975 1.249 2.242 1.311 3.608.058 1.266.069 1.646.069 4.85s-.011 3.584-.069 4.85c-.062 1.366-.336 2.633-1.311 3.608-.975.975-2.242 1.249-3.608 1.311-1.266.058-1.646.069-4.85.069s-3.584-.011-4.85-.069c-1.366-.062-2.633-.336-3.608-1.311-.975-.975-1.249-2.242-1.311-3.608C2.175 15.747 2.163 15.367 2.163 12s.012-3.584.07-4.85c.062-1.366.336-2.633 1.311-3.608.975-.975 2.242-1.249 3.608-1.311C8.416 2.175 8.796 2.163 12 2.163zm0 1.838c-3.15 0-3.523.012-4.768.069-.96.044-1.482.204-1.83.339-.46.179-.789.392-1.135.738-.346.346-.559.675-.738 1.135-.135.348-.295.87-.339 1.83-.057 1.245-.069 1.618-.069 4.768s.012 3.523.069 4.768c.044.96.204 1.482.339 1.83.179.46.392.789.738 1.135.346.346.675.559 1.135.738.348.135.87.295 1.83.339 1.245.057 1.618.069 4.768.069s3.523-.012 4.768-.069c.96-.044 1.482-.204 1.83-.339.46-.179.789-.392 1.135-.738.346-.346.559-.675.738-1.135.135-.348.295-.87.339-1.83.057-1.245.069-1.618.069-4.768s-.012-3.523-.069-4.768c-.044-.96-.204-1.482-.339-1.83a3.063 3.063 0 0 0-.738-1.135 3.063 3.063 0 0 0-1.135-.738c-.348-.135-.87-.295-1.83-.339-1.245-.057-1.618-.069-4.768-.069zm0 3.135a5.864 5.864 0 1 1 0 11.728 5.864 5.864 0 0 1 0-11.728zm0 9.665a3.801 3.801 0 1 0 0-7.602 3.801 3.801 0 0 0 0 7.602zm6.404-9.842a1.37 1.37 0 1 1-2.74 0 1.37 1.37 0 0 1 2.74 0z"/></svg>
               <span class="label">Instagram</span>
             </button>
-            <button data-share="tiktok" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full bg-white text-ink py-3 text-sm">
+            <button type="button" data-share="tiktok" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full bg-white text-ink py-3 text-sm">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.07A6.33 6.33 0 0 0 5.6 20.1a6.34 6.34 0 0 0 10.86-4.43V8.39a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.64-.36 4.85 4.85 0 0 1-.001-.001Z"/></svg>
               <span class="label">TikTok</span>
             </button>
-            <button data-share="x" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
+            <button type="button" data-share="x" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77z"/></svg>
               <span class="label">Post to X</span>
             </button>
-            <button data-share="copy" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
+            <button type="button" data-share="copy" class="share-btn magnetic flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="label" id="copy-label">Copy link</span>
             </button>
-            <button data-share="download" class="share-btn magnetic col-span-2 flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
+            <button type="button" data-share="download" class="share-btn magnetic col-span-2 flex items-center gap-2 justify-center rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
               <span class="label">Download Genome Card (.png)</span>
             </button>
@@ -6384,7 +6523,7 @@ listen with you."></h2>
         if (fmt==='story') {
           dim.textContent = '1080 × 1920 · IG STORY · 9:16';
           stage.innerHTML = `
-            <div class="relative rounded-[28px] overflow-hidden shadow-[0_60px_120px_-40px_rgba(139,92,246,0.5)] border border-white/15" style="width:280px; aspect-ratio: 9/16; background: radial-gradient(120% 80% at 20% 10%, ${th.b}, ${th.a} 55%, #06060A 100%);">
+            <div class="relative w-full max-w-[280px] rounded-[28px] overflow-hidden shadow-[0_60px_120px_-40px_rgba(139,92,246,0.5)] border border-white/15" style="aspect-ratio: 9/16; background: radial-gradient(120% 80% at 20% 10%, ${th.b}, ${th.a} 55%, #06060A 100%);">
               <div class="absolute inset-0 scanlines opacity-30 mix-blend-overlay"></div>
               <div class="absolute top-5 left-5 right-5 flex items-center justify-between mono text-[9px] tracking-[0.3em] text-white/85">
                 <span>SONIC DNA</span>
@@ -6413,7 +6552,7 @@ listen with you."></h2>
         } else if (fmt==='post') {
           dim.textContent = '1080 × 1080 · IG POST · 1:1';
           stage.innerHTML = `
-            <div class="relative rounded-[24px] overflow-hidden shadow-[0_40px_100px_-30px_rgba(139,92,246,0.5)] border border-white/15" style="width:380px; aspect-ratio: 1/1; background: radial-gradient(120% 80% at 25% 20%, ${th.b}, ${th.a} 60%, #06060A 100%);">
+            <div class="relative w-full max-w-[380px] rounded-[24px] overflow-hidden shadow-[0_40px_100px_-30px_rgba(139,92,246,0.5)] border border-white/15" style="aspect-ratio: 1/1; background: radial-gradient(120% 80% at 25% 20%, ${th.b}, ${th.a} 60%, #06060A 100%);">
               <div class="absolute inset-0 scanlines opacity-30 mix-blend-overlay"></div>
               <div class="absolute top-5 left-5 right-5 flex items-center justify-between mono text-[10px] tracking-[0.3em] text-white/85">
                 <span>SONIC DNA · CARD 0001</span>
@@ -6438,7 +6577,7 @@ listen with you."></h2>
         } else if (fmt==='tiktok') {
           dim.textContent = '1080 × 1920 · TIKTOK · 9:16';
           stage.innerHTML = `
-            <div class="relative rounded-[28px] overflow-hidden shadow-[0_60px_120px_-40px_rgba(236,72,153,0.5)] border border-white/15" style="width:280px; aspect-ratio: 9/16; background: linear-gradient(180deg, #06060A, ${th.a});">
+            <div class="relative w-full max-w-[280px] rounded-[28px] overflow-hidden shadow-[0_60px_120px_-40px_rgba(236,72,153,0.5)] border border-white/15" style="aspect-ratio: 9/16; background: linear-gradient(180deg, #06060A, ${th.a});">
               <div class="absolute inset-0">
                 <div class="absolute inset-x-0 top-1/4 h-1/2" style="background:radial-gradient(60% 80% at 50% 50%, ${th.b}55, transparent 70%);"></div>
               </div>
@@ -6675,14 +6814,15 @@ themselves."></h2>
       ];
       const track = document.getElementById('letter-track');
       if (!track) return;
+      const esc = window.escapeHtml || (s => String(s ?? ''));
       const renderCard = (l, i) => `
         <article class="w-[320px] md:w-[360px] shrink-0 rounded-2xl border border-white/10 bg-white/[0.025] hover:bg-white/[0.05] transition p-6 flex flex-col gap-4 h-full">
           <div class="flex items-center justify-between mono text-[10px] tracking-[0.3em] text-white/45">
             <span>LETTER · ${(i+1).toString().padStart(4,'0')}</span>
             <span>★★★★★</span>
           </div>
-          <p class="serif italic text-lg leading-snug text-white/90">"${l.q}"</p>
-          <div class="mt-auto pt-3 border-t border-white/8 mono text-[10px] tracking-[0.3em] text-white/55">${l.who}</div>
+          <p class="serif italic text-lg leading-snug text-white/90">"${esc(l.q)}"</p>
+          <div class="mt-auto pt-3 border-t border-white/8 mono text-[10px] tracking-[0.3em] text-white/55">${esc(l.who)}</div>
         </article>`;
       // duplicate for marquee loop
       const cards = letters.concat(letters).map(renderCard).join('');
@@ -6728,7 +6868,7 @@ in the songs."></h2>
       </p>
 
       <div class="reveal mt-16 flex flex-col items-center gap-6">
-        <a href="#scene-1" class="magnetic group inline-flex items-center gap-4 rounded-full pl-7 pr-2 py-2 bg-white text-ink hover:bg-white/95 transition shadow-[0_30px_80px_-20px_rgba(236,72,153,0.5)]">
+        <a href="#scene-quiz" class="magnetic group inline-flex items-center gap-4 rounded-full pl-7 pr-2 py-2 bg-white text-ink hover:bg-white/95 transition shadow-[0_30px_80px_-20px_rgba(236,72,153,0.5)]">
           <span class="label text-base font-medium tracking-wide">Discover Your Sonic DNA</span>
           <span class="w-10 h-10 rounded-full bg-ink text-white flex items-center justify-center">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
@@ -6864,11 +7004,56 @@ in the songs."></h2>
                 <div class="text-[11px] text-emerald-200/80">Seed saved for your session so you can rate comparisons or delete your data anytime.</div>
               </div>
 
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="val-familiarity" class="mono text-[9px] tracking-[0.2em] text-white/50 block mb-1">MUSIC FAMILIARITY (1–5)</label>
+                  <select id="val-familiarity" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="1">1 · Casual listener</option>
+                    <option value="2">2 · Occasional explorer</option>
+                    <option value="3" selected>3 · Regular listener</option>
+                    <option value="4">4 · Enthusiast</option>
+                    <option value="5">5 · Deep specialist</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="val-novelty-openness" class="mono text-[9px] tracking-[0.2em] text-white/50 block mb-1">NOVELTY OPENNESS (1–5)</label>
+                  <select id="val-novelty-openness" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="1">1 · Prefer familiar favorites</option>
+                    <option value="2">2 · Mostly familiar</option>
+                    <option value="3">3 · Balanced mix</option>
+                    <option value="4" selected>4 · Enjoy new sounds</option>
+                    <option value="5">5 · Crave unfamiliar music</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="val-primary-context" class="mono text-[9px] tracking-[0.2em] text-white/50 block mb-1">PRIMARY CONTEXT</label>
+                  <select id="val-primary-context" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="focus" selected>Focus / Work</option>
+                    <option value="relaxation">Relaxation</option>
+                    <option value="commute">Commute</option>
+                    <option value="workout">Workout</option>
+                    <option value="late_night">Late Night</option>
+                    <option value="social">Social</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="val-mood" class="mono text-[9px] tracking-[0.2em] text-white/50 block mb-1">CURRENT MOOD</label>
+                  <select id="val-mood" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="calm" selected>Calm</option>
+                    <option value="focused">Focused</option>
+                    <option value="curious">Curious</option>
+                    <option value="uplifting">Uplifting</option>
+                    <option value="melancholic">Melancholic</option>
+                    <option value="energetic">Energetic</option>
+                  </select>
+                </div>
+              </div>
+
               <label class="flex items-start gap-2.5 text-xs text-white/80 cursor-pointer">
                 <input id="val-consent-checkbox" type="checkbox" class="mt-0.5 rounded border-white/25 bg-black/40 accent-indigo-500" />
                 <span>I have read the research consent disclosure and voluntarily opt in to participate.</span>
               </label>
-              <input id="val-enroll-notes" type="text" placeholder="Optional listening background or context note…" class="w-full rounded-xl border border-white/15 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-indigo-400" />
+              <input id="val-enroll-notes" type="text" aria-label="Optional listening background or context note" placeholder="Optional listening background or context note…" class="w-full rounded-xl border border-white/15 bg-black/30 px-3.5 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-indigo-400" />
               <div class="flex flex-wrap items-center gap-2.5">
                 <button id="btn-val-enroll" type="button" class="inline-flex items-center gap-2 rounded-full bg-white text-ink px-5 py-2 text-xs font-medium hover:bg-white/90 transition">
                   Opt In &amp; Enroll
@@ -6888,7 +7073,28 @@ in the songs."></h2>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div class="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
-                  <label for="val-comp-clarity" class="mono text-[9px] tracking-[0.2em] text-white/50 block">COMPARISON CLARITY (1–5)</label>
+                  <div class="mono text-[9px] tracking-[0.2em] text-indigo-300/90">AUDIO PAIR COMPARISON</div>
+                  <label for="val-comp-pair-id" class="mono text-[9px] tracking-[0.15em] text-white/45 block">PAIR ID</label>
+                  <input id="val-comp-pair-id" type="text" placeholder="Auto-filled or e.g. pair_energy_01" class="w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white placeholder-white/35" />
+                  <label for="val-comp-dimension" class="mono text-[9px] tracking-[0.15em] text-white/45 block">INTENDED DIMENSION</label>
+                  <select id="val-comp-dimension" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="energy">Energy</option>
+                    <option value="emotional_valence">Emotional Valence</option>
+                    <option value="acoustic_vs_electronic">Acoustic vs Electronic</option>
+                    <option value="vocal_vs_instrumental">Vocal vs Instrumental</option>
+                    <option value="rhythmic_complexity">Rhythmic Complexity</option>
+                    <option value="tempo_preference">Tempo Pace</option>
+                    <option value="atmospheric_preference">Atmospheric Depth</option>
+                  </select>
+                  <label for="val-comp-preference" class="mono text-[9px] tracking-[0.15em] text-white/45 block">PREFERENCE CHOICE</label>
+                  <select id="val-comp-preference" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
+                    <option value="prefer_a">Prefer Clip A</option>
+                    <option value="prefer_b">Prefer Clip B</option>
+                    <option value="both">Both equally</option>
+                    <option value="neither">Neither</option>
+                    <option value="skip">Skip</option>
+                  </select>
+                  <label for="val-comp-clarity" class="mono text-[9px] tracking-[0.15em] text-white/45 block">PERCEPTUAL CLARITY (1–5)</label>
                   <select id="val-comp-clarity" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
                     <option value="5">5 · Crystal clear contrast</option>
                     <option value="4">4 · Clear</option>
@@ -6896,22 +7102,70 @@ in the songs."></h2>
                     <option value="2">2 · Subtle / ambiguous</option>
                     <option value="1">1 · Unclear</option>
                   </select>
-                  <input id="val-comp-notes" type="text" placeholder="Notes on audio contrast…" class="w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white placeholder-white/35" />
+                  <input id="val-comp-notes" type="text" aria-label="Notes on audio contrast" placeholder="Notes on audio contrast…" class="w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white placeholder-white/35" />
                   <button id="btn-val-rate-comp" type="button" class="w-full rounded-full border border-indigo/40 bg-indigo/20 px-3 py-1.5 text-xs text-white hover:bg-indigo/30 transition">
                     Rate Comparison Clarity
                   </button>
                 </div>
 
                 <div class="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
-                  <label for="val-slate-rating" class="mono text-[9px] tracking-[0.2em] text-white/50 block">DISCOVERY SLATE FIT (1–5)</label>
-                  <select id="val-slate-rating" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2.5 py-1.5 text-xs text-white">
-                    <option value="5">5 · Deeply resonant</option>
-                    <option value="4">4 · Strong match</option>
-                    <option value="3">3 · Balanced</option>
-                    <option value="2">2 · Off-target</option>
-                    <option value="1">1 · Poor fit</option>
-                  </select>
-                  <input id="val-slate-notes" type="text" placeholder="Notes on discovery slate…" class="w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white placeholder-white/35" />
+                  <div class="mono text-[9px] tracking-[0.2em] text-pink-300/90">BLINDED SLATE RATING</div>
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label for="val-slate-round" class="mono text-[9px] tracking-[0.15em] text-white/45 block">ROUND</label>
+                      <select id="val-slate-round" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1.5 text-xs text-white">
+                        <option value="1">Round 1</option>
+                        <option value="2">Round 2</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-code" class="mono text-[9px] tracking-[0.15em] text-white/45 block">BLIND CODE</label>
+                      <select id="val-slate-code" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1.5 text-xs text-white">
+                        <option value="A">Slate A</option>
+                        <option value="B">Slate B</option>
+                        <option value="C">Slate C</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label for="val-slate-rating" class="mono text-[9px] tracking-[0.1em] text-white/45 block">SATISFACTION</label>
+                      <select id="val-slate-rating" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-relevance" class="mono text-[9px] tracking-[0.1em] text-white/45 block">RELEVANCE</label>
+                      <select id="val-slate-relevance" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-discovery" class="mono text-[9px] tracking-[0.1em] text-white/45 block">DISCOVERY</label>
+                      <select id="val-slate-discovery" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-familiarity" class="mono text-[9px] tracking-[0.1em] text-white/45 block">FAMILIARITY</label>
+                      <select id="val-slate-familiarity" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4">4</option><option value="3" selected>3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-novelty" class="mono text-[9px] tracking-[0.1em] text-white/45 block">NOVELTY</label>
+                      <select id="val-slate-novelty" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="val-slate-context-fit" class="mono text-[9px] tracking-[0.1em] text-white/45 block">CONTEXT FIT</label>
+                      <select id="val-slate-context-fit" class="w-full rounded-lg border border-white/15 bg-[#0E0E15] px-2 py-1 text-xs text-white">
+                        <option value="5">5</option><option value="4" selected>4</option><option value="3">3</option><option value="2">2</option><option value="1">1</option>
+                      </select>
+                    </div>
+                  </div>
+                  <input id="val-slate-notes" type="text" aria-label="Notes on discovery slate" placeholder="Notes on discovery slate…" class="w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white placeholder-white/35" />
                   <button id="btn-val-rate-slate" type="button" class="w-full rounded-full border border-pink/40 bg-pink/20 px-3 py-1.5 text-xs text-white hover:bg-pink/30 transition">
                     Rate Discovery Slate
                   </button>
@@ -6932,8 +7186,8 @@ in the songs."></h2>
               <div class="pt-3 border-t border-white/10 space-y-2.5">
                 <div class="mono text-[9px] tracking-[0.2em] text-rose-300/90">RIGHT TO BE FORGOTTEN · DELETE PARTICIPANT DATA</div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input id="val-delete-id" type="text" placeholder="Participant ID (e.g. p_...)" class="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-rose-400" />
-                  <input id="val-delete-seed" type="text" placeholder="X-Participant-Seed" class="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-rose-400" />
+                  <input id="val-delete-id" type="text" aria-label="Participant ID to delete" placeholder="Participant ID (e.g. a1b2c3...)" class="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-rose-400" />
+                  <input id="val-delete-seed" type="text" aria-label="Participant seed for deletion verification" placeholder="Participant Seed" class="rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-xs text-white placeholder-white/35 focus:outline-none focus:border-rose-400" />
                 </div>
                 <button id="btn-val-delete" type="button" class="inline-flex items-center gap-2 rounded-full border border-rose-400/35 bg-rose-500/15 px-4 py-2 text-xs text-rose-200 hover:bg-rose-500/25 transition">
                   Delete My Study Data
@@ -6950,7 +7204,7 @@ in the songs."></h2>
 
 
 <!-- FOOTER -->
-<footer class="relative z-10 border-t border-white/5 mt-10 pb-24">
+<footer class="relative z-10 border-t border-white/5 mt-10 pb-32 sm:pb-28">
   <div class="mx-auto max-w-[1400px] px-6 md:px-10 py-10 flex flex-col md:flex-row items-start md:items-end justify-between gap-6">
     <div>
       <div class="flex items-center gap-3">
@@ -6960,12 +7214,74 @@ in the songs."></h2>
       <p class="mt-3 max-w-md text-sm text-white/45">A digital identity instrument. Encoded in melody. Decoded by you.</p>
     </div>
     <div class="text-xs text-white/40 mono flex flex-col md:items-end gap-2">
+      <button id="btn-footer-account" type="button" class="text-white/60 hover:text-white transition text-left md:text-right">Account, Data Export &amp; Privacy</button>
       <a href="#scene-listener-study" class="text-indigo-300/80 hover:text-white transition">Listener Study &amp; Research Consent</a>
       <span>© Sonic DNA Labs · MMXXVI</span>
-      <span>Made with frequency, friction & feeling.</span>
+      <span>Made with frequency, friction &amp; feeling.</span>
     </div>
   </div>
 </footer>
+
+<!-- ACCOUNT & PRIVACY MODAL -->
+<div id="account-modal" role="dialog" aria-modal="true" aria-labelledby="account-modal-title" class="hidden fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+  <div class="relative w-full max-w-md rounded-[28px] border border-white/15 bg-[#0C0C14]/95 backdrop-blur-xl p-6 sm:p-7 shadow-[0_30px_90px_rgba(0,0,0,0.8)] space-y-5 max-h-[90vh] overflow-y-auto">
+    <div class="flex items-start justify-between gap-3 border-b border-white/10 pb-4">
+      <div>
+        <div class="mono text-[9px] tracking-[0.28em] text-indigo-300 uppercase">Account &amp; Privacy</div>
+        <h3 id="account-modal-title" class="serif text-2xl text-white mt-1">Manage Your Sonic DNA</h3>
+      </div>
+      <button id="btn-account-modal-close" type="button" aria-label="Close account modal" class="w-8 h-8 rounded-full border border-white/15 bg-white/[0.04] text-white/65 hover:text-white hover:bg-white/[0.1] flex items-center justify-center transition">✕</button>
+    </div>
+
+    <div class="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-1.5 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-white/50">Listener</span>
+        <span id="account-modal-name" class="text-white font-medium truncate">Guest</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-white/50">Account Type</span>
+        <span id="account-modal-type" class="mono text-[10px] tracking-[0.15em] text-indigo-200 uppercase">Guest Session</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-white/50">Profile Code</span>
+        <code id="account-modal-code" class="mono text-[11px] text-white/80">—</code>
+      </div>
+    </div>
+
+    <div id="account-modal-status" class="hidden rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"></div>
+
+    <div class="space-y-2.5">
+      <button id="btn-account-export" type="button" class="w-full inline-flex items-center justify-center gap-2 rounded-full border border-white/20 bg-white/[0.07] px-5 py-2.5 text-xs font-medium text-white hover:bg-white/[0.14] transition disabled:opacity-50">
+        <span>Download My Data (JSON)</span>
+      </button>
+      <div class="grid grid-cols-2 gap-2">
+        <a id="account-modal-login-link" href="login.html" class="inline-flex items-center justify-center rounded-full border border-indigo-400/35 bg-indigo-500/15 px-4 py-2 text-xs text-indigo-100 hover:bg-indigo-500/25 transition">Sign In / Switch</a>
+        <button id="btn-account-signout" type="button" class="inline-flex items-center justify-center rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-xs text-white/80 hover:bg-white/[0.1] transition">Sign Out</button>
+      </div>
+    </div>
+
+    <div class="pt-4 border-t border-rose-400/20 space-y-3">
+      <div class="mono text-[9px] tracking-[0.22em] text-rose-300/90 uppercase">Danger Zone · Permanent Deletion</div>
+      <p class="text-[11px] text-white/55 leading-relaxed">
+        Permanently delete your account, profile versions, snapshots, playlists, and session history. This cannot be undone.
+      </p>
+      <button id="btn-account-delete" type="button" class="w-full inline-flex items-center justify-center rounded-full border border-rose-400/40 bg-rose-500/15 px-5 py-2.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition">
+        Delete My Account
+      </button>
+      <div id="account-delete-confirm-box" class="hidden rounded-2xl border border-rose-400/35 bg-rose-500/10 p-3.5 space-y-2.5">
+        <div id="account-delete-password-wrap" class="hidden space-y-1">
+          <label for="account-delete-password" class="block mono text-[9px] tracking-[0.18em] text-rose-200/90 uppercase">Confirm Password</label>
+          <input id="account-delete-password" type="password" autocomplete="current-password" placeholder="Enter your password" class="w-full rounded-xl border border-rose-300/30 bg-black/40 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-rose-300" />
+        </div>
+        <p class="text-[11px] text-rose-100/90">Are you sure? All saved Sonic DNA data for this account will be deleted.</p>
+        <div class="flex items-center gap-2">
+          <button id="btn-account-delete-confirm" type="button" class="flex-1 rounded-full bg-rose-500 text-white px-4 py-2 text-xs font-medium hover:bg-rose-400 transition disabled:opacity-50">Confirm Delete</button>
+          <button id="btn-account-delete-cancel" type="button" class="rounded-full border border-white/20 bg-white/[0.05] px-4 py-2 text-xs text-white/80 hover:bg-white/[0.12] transition">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- SCRIPTS -->
 <script>
@@ -7569,7 +7885,10 @@ in the songs."></h2>
   function updateHeaderAccountUI() {
     const nameEl = document.getElementById('header-user-name');
     const authLink = document.getElementById('header-auth-link');
+    const accountBtn = document.getElementById('btn-account-settings');
     const signoutBtn = document.getElementById('btn-signout');
+    const mobileAuthLink = document.getElementById('mobile-nav-auth-link');
+    const mobileSignoutBtn = document.getElementById('btn-mobile-signout');
     const musicDot = document.getElementById('header-music-dot');
     const musicLabel = document.getElementById('header-music-label');
 
@@ -7580,16 +7899,27 @@ in the songs."></h2>
 
     if (nameEl) nameEl.textContent = displayLabel;
     if (authLink) {
-      authLink.textContent = isRegistered ? 'Account' : 'Sign In';
-      authLink.href = isRegistered ? 'login.html?mode=signin' : 'login.html';
+      authLink.textContent = 'Sign In';
+      authLink.href = 'login.html';
+      authLink.classList.toggle('hidden', isRegistered);
+    }
+    if (accountBtn) {
+      accountBtn.classList.toggle('hidden', !isRegistered);
+    }
+    if (mobileAuthLink) {
+      mobileAuthLink.textContent = isRegistered ? 'Switch Account' : 'Sign In';
+      mobileAuthLink.href = isRegistered ? 'login.html?mode=signin' : 'login.html';
     }
 
     const isConnected = Boolean(sonicState.spotifyConnected || window.journeyState?.spotifyConnected);
     const isDemo = Boolean(sonicState.demoMode || window.journeyState?.demoMode);
+    const showSignout = Boolean(sonicState.session_token && (isRegistered || isConnected || sonicState.result));
 
     if (signoutBtn) {
-      const showSignout = Boolean(sonicState.session_token && (isRegistered || isConnected || sonicState.result));
       signoutBtn.classList.toggle('hidden', !showSignout);
+    }
+    if (mobileSignoutBtn) {
+      mobileSignoutBtn.classList.toggle('hidden', !showSignout);
     }
 
     if (musicDot && musicLabel) {
@@ -8377,7 +8707,11 @@ in the songs."></h2>
         }
       }
     } catch (e) {
+      console.warn('[SonicDNA] Could not load profile versions:', e.message);
       if (badge && badge.textContent === 'VERSIONS: —') badge.textContent = 'VERSIONS: 0';
+      if (listEl) {
+        listEl.innerHTML = '<div class="text-rose-200/80 text-xs">Could not load version history right now.</div>';
+      }
     }
   }
 
@@ -8523,7 +8857,7 @@ in the songs."></h2>
         'The Wordsmith': 'You underline lyrics the way poets read translations.',
       };
       const msg = quotes[reading.primary] || 'You are the only person who hears what your library means.';
-      target.innerHTML = `<span class="opacity-90">"${msg}"</span>`;
+      target.innerHTML = `<span class="opacity-90">"${esc(msg)}"</span>`;
     }
   }
 
@@ -8693,6 +9027,7 @@ in the songs."></h2>
   function hideMiniPlayer() {
     const mp = document.getElementById('sonic-mini-player');
     if (mp) mp.classList.add('hidden');
+    document.body.classList.remove('mini-player-open');
     window.__miniPlayerActive = false;
   }
 
@@ -8741,6 +9076,7 @@ in the songs."></h2>
     }
 
     mp.classList.remove('hidden');
+    document.body.classList.add('mini-player-open');
     window.__miniPlayerActive = true;
 
     const titleEl = document.getElementById('np-title');
@@ -9299,7 +9635,7 @@ in the songs."></h2>
             const p = me?.profile_v2 || me?.latest_profile_v2 || me?.sonic_dna_v2;
             if (p) applyAnalysisResult({ ...me, profile_v2: p });
           })
-          .catch(() => {});
+          .catch((e) => { console.warn('[SonicDNA] Profile refresh after feedback failed:', e.message); });
       }
       return res;
     } catch (e) {
@@ -9309,8 +9645,22 @@ in the songs."></h2>
   }
 
   async function fetchRecommendations(clusterId, opts = {}) {
+    if (!sonicState.session_token && typeof window.ensureSessionToken === 'function') {
+      await window.ensureSessionToken().catch((err) => {
+        console.warn('[SonicDNA] Session initialization failed before recommendations:', err.message);
+      });
+    }
     if (!sonicState.session_token) {
       renderRecommendationsEmpty('notReady');
+      return;
+    }
+    if (!sonicState.user_id && typeof window.ensureSessionToken === 'function') {
+      await window.ensureSessionToken().catch((err) => {
+        console.warn('[SonicDNA] User hydration failed before recommendations:', err.message);
+      });
+    }
+    if (!sonicState.user_id) {
+      renderRecommendationsEmpty('notReady', 'Session profile is still initializing — please try again in a moment.');
       return;
     }
     const intentEl = document.getElementById('rec-intent');
@@ -9334,7 +9684,7 @@ in the songs."></h2>
     try {
       const payload = {
         session_token: sonicState.session_token,
-        user_id: sonicState.user_id || "anonymous",
+        user_id: sonicState.user_id,
         mood,
         mode,
         intent: mode,
@@ -9684,8 +10034,12 @@ in the songs."></h2>
         if (key && !sonicState.dislikedTrackKeys.includes(key)) {
           sonicState.dislikedTrackKeys.push(key);
         }
-        await sendTrackFeedback(track, 'dislike').catch(() => {});
-        showToast('Disliked track — refreshing recommendations…');
+        let feedbackFailed = false;
+        await sendTrackFeedback(track, 'dislike').catch((err) => {
+          feedbackFailed = true;
+          console.warn('[SonicDNA] Dislike feedback failed:', err.message);
+        });
+        showToast(feedbackFailed ? 'Removed locally — feedback sync failed.' : 'Disliked track — refreshing recommendations…');
         fetchRecommendations(sonicState.cluster_id, { useCache: false });
       });
     }
@@ -9985,7 +10339,10 @@ in the songs."></h2>
       if (playableCnt !== undefined && playableCnt !== null) {
         statsEl.textContent = `${playableCnt} VERIFIED PLAYABLE TRACKS READY`;
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[SonicDNA] Catalog stats preview unavailable:', err.message);
+      if (statsEl) statsEl.textContent = 'CATALOG PREVIEW UNAVAILABLE';
+    }
   }
 
   async function loadRealCatalog() {
@@ -11200,9 +11557,9 @@ in the songs."></h2>
     panel.innerHTML = `
       <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-3">COMPARE · ENTER FRIEND'S SHARE CODE</div>
       <div class="flex items-center gap-3">
-        <input id="compat-code-input" type="text" placeholder="Paste share code or URL…"
+        <input id="compat-code-input" type="text" aria-label="Friend's share code or URL" placeholder="Paste share code or URL…"
           class="flex-1 bg-transparent border border-white/15 rounded-lg px-3 py-2.5 text-sm text-white/85 placeholder-white/30 focus:outline-none focus:border-white/40 mono tracking-wider" />
-        <button id="compat-compare-btn" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-5 py-2.5 text-sm font-medium shrink-0">
+        <button id="compat-compare-btn" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-5 py-2.5 text-sm font-medium shrink-0">
           <span class="label">Compare</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
         </button>
@@ -11331,11 +11688,11 @@ in the songs."></h2>
         <div class="mono text-[10px] tracking-[0.3em] text-white/55 mb-4">SAVE YOUR READING · OPTIONAL</div>
         <p class="text-sm text-white/55 mb-5">Enter your display name to save your Sonic DNA and unlock evolution tracking.</p>
         <div class="space-y-3">
-          <input id="auth-name" type="text" placeholder="Your display name…"
+          <input id="auth-name" type="text" aria-label="Display name" placeholder="Your display name…"
             class="w-full bg-transparent border border-white/15 rounded-lg px-4 py-2.5 text-sm text-white/85 placeholder-white/35 focus:outline-none focus:border-white/40 text-center" maxlength="32" />
-          <input id="auth-email" type="email" placeholder="Email (optional)"
+          <input id="auth-email" type="email" aria-label="Email address (optional)" placeholder="Email (optional)"
             class="w-full bg-transparent border border-white/15 rounded-lg px-4 py-2.5 text-sm text-white/85 placeholder-white/35 focus:outline-none focus:border-white/40 text-center" />
-          <button id="auth-save-btn" class="w-full magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink py-3 text-sm font-medium">
+          <button id="auth-save-btn" type="button" class="w-full magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink py-3 text-sm font-medium">
             <span class="label">Save My DNA</span>
           </button>
         </div>
@@ -11410,7 +11767,7 @@ in the songs."></h2>
     if (!shareCode) return;
 
     try {
-      const details = await api('GET', `/share/${shareCode}`);
+      const details = await api('GET', `/share/${encodeURIComponent(shareCode)}`);
       if (!details.is_valid) return;
 
       const inviterName = details.inviter?.display_name || 'A friend';
@@ -11862,11 +12219,38 @@ in the songs."></h2>
   }
 
   /* ── 21. REAL LISTENER VALIDATION STUDY PANEL ─────────────────────────── */
+  function generateValidationSeed() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+    } catch (_) {
+      // Fallback to timestamp + random entropy when crypto.randomUUID is unavailable
+    }
+    return `seed_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  function getOrCreateValidationSeed(existing) {
+    if (existing && String(existing).trim()) {
+      const clean = String(existing).trim();
+      try { localStorage.setItem('sonic_validation_seed', clean); } catch (_) {}
+      return clean;
+    }
+    try {
+      const stored = localStorage.getItem('sonic_validation_seed');
+      if (stored && stored.trim()) return stored.trim();
+    } catch (_) {}
+    const created = generateValidationSeed();
+    try { localStorage.setItem('sonic_validation_seed', created); } catch (_) {}
+    return created;
+  }
+
   function getSavedValidationParticipant() {
     try {
       const raw = localStorage.getItem('sonic_validation_participant');
       return raw ? JSON.parse(raw) : null;
-    } catch (_) {
+    } catch (e) {
+      console.warn('[SonicDNA Validation] Could not parse saved participant:', e.message);
       return null;
     }
   }
@@ -11874,11 +12258,19 @@ in the songs."></h2>
   function saveValidationParticipant(p) {
     try {
       if (p && p.participant_id) {
-        localStorage.setItem('sonic_validation_participant', JSON.stringify(p));
+        const seed = getOrCreateValidationSeed(p.participant_seed);
+        localStorage.setItem('sonic_validation_participant', JSON.stringify({
+          participant_id: p.participant_id,
+          participant_seed: seed,
+          strategy_order: Array.isArray(p.strategy_order) ? p.strategy_order : undefined,
+        }));
       } else {
         localStorage.removeItem('sonic_validation_participant');
+        localStorage.removeItem('sonic_validation_seed');
       }
-    } catch (_) {}
+    } catch (e) {
+      console.warn('[SonicDNA Validation] Could not persist participant:', e.message);
+    }
     syncValidationParticipantUI();
   }
 
@@ -11889,6 +12281,13 @@ in the songs."></h2>
     const completeBtn = document.getElementById('btn-val-complete');
     const delIdEl = document.getElementById('val-delete-id');
     const delSeedEl = document.getElementById('val-delete-seed');
+    const pairIdEl = document.getElementById('val-comp-pair-id');
+    const pair = window.journeyState?.lastCompletedPair || window.journeyState?.assessmentState?.pair || null;
+
+    if (pair && pairIdEl && !pairIdEl.value) {
+      const inferredPairId = pair.pair_id || pair.id || [pair.clip_a?.clip_id || pair.clip_a?.asset_id, pair.clip_b?.clip_id || pair.clip_b?.asset_id].filter(Boolean).join('_');
+      if (inferredPairId) pairIdEl.value = inferredPairId;
+    }
 
     if (p && p.participant_id) {
       banner?.classList.remove('hidden');
@@ -11918,41 +12317,65 @@ in the songs."></h2>
     if (exportCsv) exportCsv.href = `${API}/validation/export?format=csv`;
 
     try {
-      const [infoRes, sumRes] = await Promise.all([
-        api('GET', '/validation/info').catch(() => null),
-        api('GET', '/validation/summary').catch(() => null),
+      const [infoResult, sumResult] = await Promise.allSettled([
+        api('GET', '/validation/info'),
+        api('GET', '/validation/summary'),
       ]);
+      const infoRes = infoResult.status === 'fulfilled' ? infoResult.value : null;
+      const sumRes = sumResult.status === 'fulfilled' ? sumResult.value : null;
+
+      if (infoResult.status === 'rejected') {
+        console.warn('[SonicDNA Validation] /validation/info failed:', infoResult.reason?.message);
+      }
+      if (sumResult.status === 'rejected') {
+        console.warn('[SonicDNA Validation] /validation/summary failed:', sumResult.reason?.message);
+      }
 
       if (infoRes) {
         if (consentEl) {
-          consentEl.textContent = infoRes.consent_disclosure || infoRes.description || 'Participation is voluntary and anonymous; ratings help evaluate real-music comparison clarity and discovery quality.';
+          consentEl.textContent = infoRes.consent_statement || 'Participation is strictly voluntary and anonymous; no PII is stored.';
         }
         if (rulesEl) {
-          const rules = Array.isArray(infoRes.privacy_rules) ? infoRes.privacy_rules : [];
+          const rules = [];
+          if (Array.isArray(infoRes.data_collected) && infoRes.data_collected.length > 0) {
+            rules.push(`Data collected: ${infoRes.data_collected.map(x => String(x).replace(/_/g, ' ')).join(', ')}`);
+          }
+          if (Array.isArray(infoRes.data_not_collected) && infoRes.data_not_collected.length > 0) {
+            rules.push(`Never collected: ${infoRes.data_not_collected.map(x => String(x).replace(/_/g, ' ')).join(', ')}`);
+          }
+          if (infoRes.retention_policy) {
+            rules.push(`Retention: ${infoRes.retention_policy}`);
+          }
+          if (infoRes.deletion_instructions) {
+            rules.push(`Deletion: ${infoRes.deletion_instructions}`);
+          }
           rulesEl.innerHTML = rules.map(r => `<li>${esc(r)}</li>`).join('');
         }
+      } else if (consentEl) {
+        consentEl.textContent = 'Could not load study consent disclosure right now. Please try refreshing.';
       }
 
       if (sumRes) {
         const statusText = String(sumRes.status || 'awaiting_real_participants');
+        const participantCount = Number(sumRes.participant_count ?? 0);
+        const comparisonCount = Number(sumRes.comparison_rating_count ?? 0);
+        const slateCount = Number(sumRes.rating_count ?? 0);
+        const completedCount = Number(sumRes.assessment_completed_count ?? 0);
         if (statusBadge) {
           statusBadge.textContent = statusText.replace(/_/g, ' ').toUpperCase();
-          const hasParticipants = Number(sumRes.total_participants ?? sumRes.real_participants ?? 0) > 0;
-          statusBadge.className = hasParticipants
+          statusBadge.className = participantCount > 0
             ? 'mono text-[10px] tracking-[0.2em] px-3 py-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
             : 'mono text-[10px] tracking-[0.2em] px-3 py-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 text-amber-200';
         }
-        if (pCountEl) pCountEl.textContent = String(sumRes.total_participants ?? sumRes.real_participants ?? 0);
-        if (cCountEl) cCountEl.textContent = String(sumRes.total_comparison_ratings ?? sumRes.comparison_ratings ?? 0);
-        if (sCountEl) sCountEl.textContent = String(sumRes.total_slate_ratings ?? sumRes.slate_ratings ?? 0);
-        if (compCountEl) compCountEl.textContent = String(sumRes.completed_assessments ?? 0);
+        if (pCountEl) pCountEl.textContent = String(participantCount);
+        if (cCountEl) cCountEl.textContent = String(comparisonCount);
+        if (sCountEl) sCountEl.textContent = String(slateCount);
+        if (compCountEl) compCountEl.textContent = String(completedCount);
       } else if (statusBadge) {
         statusBadge.textContent = 'STUDY STATUS UNAVAILABLE';
       }
-
-      // Optionally sync participant list presence (never fabricates data)
-      api('GET', '/validation/participants').catch(() => null);
     } catch (err) {
+      console.warn('[SonicDNA Validation] refresh error:', err.message);
       if (statusBadge) statusBadge.textContent = 'STUDY SERVER UNREACHABLE';
     }
     syncValidationParticipantUI();
@@ -11979,19 +12402,29 @@ in the songs."></h2>
           showToast('Please check the informed consent box before enrolling.');
           return;
         }
+        const familiarity = Number(document.getElementById('val-familiarity')?.value || 3);
+        const novelty_openness = Number(document.getElementById('val-novelty-openness')?.value || 4);
+        const primary_context = document.getElementById('val-primary-context')?.value?.trim() || 'focus';
+        const mood = document.getElementById('val-mood')?.value?.trim() || 'calm';
         const notes = document.getElementById('val-enroll-notes')?.value?.trim() || undefined;
+        const seed = getOrCreateValidationSeed(getSavedValidationParticipant()?.participant_seed);
+
         enrollBtn.disabled = true;
         try {
-          const token = await (typeof window.ensureSessionToken === 'function' ? window.ensureSessionToken() : Promise.resolve(sonicState.session_token));
           const res = await api('POST', '/validation/enroll', {
-            session_token: token || sonicState.session_token || undefined,
+            participant_seed: seed,
             consent_given: true,
+            familiarity,
+            novelty_openness,
+            primary_context,
+            mood,
             region: window.journeyState?.selectedRegion || 'global_english',
             notes,
           });
           saveValidationParticipant({
             participant_id: res.participant_id,
-            participant_seed: res.participant_seed || res.seed || '',
+            participant_seed: seed,
+            strategy_order: res.strategy_order,
           });
           showToast('Enrolled in Listener Validation Study.');
           refreshValidationPanel();
@@ -12007,23 +12440,29 @@ in the songs."></h2>
       rateCompBtn.dataset.wired = '1';
       rateCompBtn.addEventListener('click', async () => {
         const p = getSavedValidationParticipant();
-        if (!p?.participant_id) {
+        const seed = p?.participant_seed || '';
+        if (!p?.participant_id || !seed) {
           showToast('Opt in & enroll first to submit study comparison ratings.');
           return;
         }
-        const clarity = Number(document.getElementById('val-comp-clarity')?.value || 5);
-        const notes = document.getElementById('val-comp-notes')?.value?.trim() || undefined;
         const pair = window.journeyState?.lastCompletedPair || window.journeyState?.assessmentState?.pair || null;
+        const inferredPairId = pair?.pair_id || pair?.id || [pair?.clip_a?.clip_id || pair?.clip_a?.asset_id, pair?.clip_b?.clip_id || pair?.clip_b?.asset_id].filter(Boolean).join('_');
+        const pair_id = document.getElementById('val-comp-pair-id')?.value?.trim() || inferredPairId || 'real_music_pair_01';
+        const intended_dimension = document.getElementById('val-comp-dimension')?.value || pair?.intended_dimension || pair?.target_dimension || 'energy';
+        const preference_choice = document.getElementById('val-comp-preference')?.value || 'prefer_a';
+        const perceptual_clarity_rating = Number(document.getElementById('val-comp-clarity')?.value || 5);
+        const audio_source = window.journeyState?.audioSource === 'synthetic_controlled' ? 'synthetic_controlled' : 'real_music';
+        const notes = document.getElementById('val-comp-notes')?.value?.trim() || undefined;
+
         rateCompBtn.disabled = true;
         try {
           await api('POST', '/validation/rate-comparison', {
-            participant_id: p.participant_id,
-            session_token: sonicState.session_token || undefined,
-            assessment_id: window.journeyState?.assessmentId || undefined,
-            clip_a_id: pair?.clip_a?.clip_id || pair?.clip_a?.asset_id || undefined,
-            clip_b_id: pair?.clip_b?.clip_id || pair?.clip_b?.asset_id || undefined,
-            audio_source: window.journeyState?.audioSource || 'real_music',
-            clarity_rating: clarity,
+            participant_seed: seed,
+            pair_id,
+            intended_dimension,
+            preference_choice,
+            perceptual_clarity_rating,
+            audio_source,
             notes,
           });
           showToast('Comparison clarity rating recorded!');
@@ -12040,23 +12479,34 @@ in the songs."></h2>
       rateSlateBtn.dataset.wired = '1';
       rateSlateBtn.addEventListener('click', async () => {
         const p = getSavedValidationParticipant();
-        if (!p?.participant_id) {
+        const seed = p?.participant_seed || '';
+        if (!p?.participant_id || !seed) {
           showToast('Opt in & enroll first to submit discovery slate ratings.');
           return;
         }
-        const rating = Number(document.getElementById('val-slate-rating')?.value || 5);
-        const notes = document.getElementById('val-slate-notes')?.value?.trim() || undefined;
-        const mode = document.getElementById('rec-intent')?.value || 'adjacent_discovery';
+        const round_number = Number(document.getElementById('val-slate-round')?.value || 1);
+        const strategy_blind_code = document.getElementById('val-slate-code')?.value || 'A';
+        const satisfaction = Number(document.getElementById('val-slate-rating')?.value || 4);
+        const track_relevance = Number(document.getElementById('val-slate-relevance')?.value || 4);
+        const discovery_satisfaction = Number(document.getElementById('val-slate-discovery')?.value || 4);
+        const familiarity_rating = Number(document.getElementById('val-slate-familiarity')?.value || 3);
+        const novelty_rating = Number(document.getElementById('val-slate-novelty')?.value || 4);
+        const context_fit = Number(document.getElementById('val-slate-context-fit')?.value || 4);
+
         rateSlateBtn.disabled = true;
         try {
           await api('POST', '/validation/rate-slate', {
-            participant_id: p.participant_id,
-            session_token: sonicState.session_token || undefined,
-            mode,
-            rating,
-            notes,
+            participant_seed: seed,
+            round_number,
+            strategy_blind_code,
+            satisfaction,
+            track_relevance,
+            discovery_satisfaction,
+            familiarity_rating,
+            novelty_rating,
+            context_fit,
           });
-          showToast('Discovery slate rating recorded!');
+          showToast('Blinded slate rating recorded!');
           refreshValidationPanel();
         } catch (err) {
           showToast(err.message || 'Could not submit slate rating.');
@@ -12070,17 +12520,26 @@ in the songs."></h2>
       completeBtn.dataset.wired = '1';
       completeBtn.addEventListener('click', async () => {
         const p = getSavedValidationParticipant();
-        if (!p?.participant_id) {
+        const seed = p?.participant_seed || '';
+        if (!p?.participant_id || !seed) {
           showToast('Enroll first before logging assessment completion.');
           return;
         }
+        const audio_source = window.journeyState?.audioSource === 'synthetic_controlled' ? 'synthetic_controlled' : 'real_music';
+        const comparisons_completed = Number(window.journeyState?.assessmentState?.comparisons_completed || 0);
+        const rawConf = window.journeyState?.assessmentState?.confidence_score;
+        const confidence_score = (rawConf !== undefined && rawConf !== null && Number.isFinite(Number(rawConf)))
+          ? Math.max(0, Math.min(1, Number(rawConf)))
+          : undefined;
         completeBtn.disabled = true;
         try {
           await api('POST', '/validation/assessment-complete', {
+            participant_seed: seed,
             participant_id: p.participant_id,
-            session_token: sonicState.session_token || undefined,
-            assessment_id: window.journeyState?.assessmentId || undefined,
-            audio_source: window.journeyState?.audioSource || 'real_music',
+            assessment_completed: true,
+            audio_source,
+            comparisons_completed,
+            confidence_score,
           });
           showToast('Validation assessment milestone logged!');
           refreshValidationPanel();
@@ -12104,9 +12563,14 @@ in the songs."></h2>
         deleteBtn.disabled = true;
         try {
           const headers = { 'Content-Type': 'application/json' };
-          if (seed) headers['X-Participant-Seed'] = seed;
-          if (sonicState.session_token) headers['X-Session-Token'] = sonicState.session_token;
-          const resp = await fetch(`${API}/validation/participant/${encodeURIComponent(pid)}`, {
+          const qs = seed ? `?participant_seed=${encodeURIComponent(seed)}` : '';
+          if (seed) {
+            headers['X-Participant-Seed'] = seed;
+          } else if (sonicState.session_token) {
+            // Only send session token if no participant_seed is supplied; backend prioritizes session header over seed
+            headers['X-Session-Token'] = sonicState.session_token;
+          }
+          const resp = await fetch(`${API}/validation/participant/${encodeURIComponent(pid)}${qs}`, {
             method: 'DELETE',
             headers,
           });
@@ -12115,8 +12579,10 @@ in the songs."></h2>
             throw new Error(err.detail || err.error || resp.statusText);
           }
           saveValidationParticipant(null);
-          document.getElementById('val-delete-id').value = '';
-          document.getElementById('val-delete-seed').value = '';
+          const delIdEl = document.getElementById('val-delete-id');
+          const delSeedEl = document.getElementById('val-delete-seed');
+          if (delIdEl) delIdEl.value = '';
+          if (delSeedEl) delSeedEl.value = '';
           showToast('Participant data permanently deleted.');
           refreshValidationPanel();
         } catch (err) {
@@ -12130,12 +12596,264 @@ in the songs."></h2>
     refreshValidationPanel();
   }
 
+  /* ── 22. ACCOUNT LIFECYCLE MODAL & MOBILE NAV DRAWER ─────────────────── */
+  function setAccountModalStatus(msg, type = 'info') {
+    const el = document.getElementById('account-modal-status');
+    if (!el) return;
+    if (!msg) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = msg;
+    el.className = 'rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ' + (
+      type === 'success'
+        ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-100'
+        : type === 'error'
+          ? 'border-rose-400/35 bg-rose-500/12 text-rose-100'
+          : 'border-indigo-400/35 bg-indigo-500/12 text-indigo-100'
+    );
+  }
+
+  function openAccountModal() {
+    const modal = document.getElementById('account-modal');
+    if (!modal) return;
+    const isRegistered = Boolean(sonicState.session_token && (!sonicState.is_anonymous || sonicState.has_password));
+    const nameEl = document.getElementById('account-modal-name');
+    const typeEl = document.getElementById('account-modal-type');
+    const codeEl = document.getElementById('account-modal-code');
+    const confirmBox = document.getElementById('account-delete-confirm-box');
+    const pwdWrap = document.getElementById('account-delete-password-wrap');
+    const pwdInput = document.getElementById('account-delete-password');
+    const signoutBtn = document.getElementById('btn-account-signout');
+    const exportBtn = document.getElementById('btn-account-export');
+    const deleteBtn = document.getElementById('btn-account-delete');
+
+    if (nameEl) nameEl.textContent = sonicState.display_name || 'Guest';
+    if (typeEl) {
+      typeEl.textContent = isRegistered
+        ? 'Registered Account'
+        : (sonicState.spotifyConnected && !sonicState.demoMode ? 'Spotify Linked' : (sonicState.demoMode ? 'Demo Session' : 'Guest Session'));
+    }
+    if (codeEl) codeEl.textContent = sonicState.profile_code || '—';
+    if (confirmBox) confirmBox.classList.add('hidden');
+    if (pwdWrap) pwdWrap.classList.toggle('hidden', !sonicState.has_password);
+    if (pwdInput) pwdInput.value = '';
+    if (signoutBtn) signoutBtn.disabled = !sonicState.session_token;
+    if (exportBtn) exportBtn.disabled = !sonicState.session_token;
+    if (deleteBtn) deleteBtn.disabled = !sonicState.session_token;
+    setAccountModalStatus('');
+    modal.classList.remove('hidden');
+  }
+
+  function closeAccountModal() {
+    document.getElementById('account-modal')?.classList.add('hidden');
+  }
+
+  async function exportMyAccountData() {
+    const token = sonicState.session_token || localStorage.getItem('sonic_session');
+    if (!token) {
+      setAccountModalStatus('No active session to export.', 'error');
+      showToast('Sign in or complete calibration first to export your data.');
+      return;
+    }
+    const btn = document.getElementById('btn-account-export');
+    if (btn) btn.disabled = true;
+    setAccountModalStatus('Preparing your JSON data export…', 'info');
+    try {
+      const resp = await fetch(`${API}/auth/export?session_token=${encodeURIComponent(token)}`, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Session-Token': token,
+        },
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ detail: resp.statusText }));
+        throw new Error(err.detail || err.error || resp.statusText);
+      }
+      const data = await resp.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sonicdna-account-export-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setAccountModalStatus('Your data export has been downloaded as JSON.', 'success');
+      showToast('Downloaded your Sonic DNA data (JSON).');
+    } catch (err) {
+      setAccountModalStatus(err.message || 'Could not export account data.', 'error');
+      showToast(err.message || 'Could not export account data.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function deleteMyAccount() {
+    const token = sonicState.session_token || localStorage.getItem('sonic_session');
+    if (!token) {
+      setAccountModalStatus('No active account session found.', 'error');
+      return;
+    }
+    const requiresPwd = Boolean(sonicState.has_password);
+    const pwdInput = document.getElementById('account-delete-password');
+    const password = pwdInput?.value || '';
+    if (requiresPwd && !password) {
+      setAccountModalStatus('Please enter your password to confirm account deletion.', 'error');
+      pwdInput?.focus();
+      return;
+    }
+    const confirmBtn = document.getElementById('btn-account-delete-confirm');
+    if (confirmBtn) confirmBtn.disabled = true;
+    setAccountModalStatus('Deleting account and all associated data…', 'info');
+    try {
+      const bodyPayload = requiresPwd ? { password } : {};
+      const resp = await fetch(`${API}/auth/me?session_token=${encodeURIComponent(token)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'X-Session-Token': token,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ detail: resp.statusText }));
+        throw new Error(err.detail || err.error || resp.statusText);
+      }
+      closeAccountModal();
+      signOutUser();
+      showToast('Your account and data have been permanently deleted.');
+    } catch (err) {
+      setAccountModalStatus(err.message || 'Could not delete account.', 'error');
+      showToast(err.message || 'Could not delete account.');
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
+    }
+  }
+
   function wireHeaderControls() {
     const signoutBtn = document.getElementById('btn-signout');
     if (signoutBtn && !signoutBtn.dataset.wired) {
       signoutBtn.dataset.wired = '1';
       signoutBtn.addEventListener('click', signOutUser);
     }
+
+    const accountBtn = document.getElementById('btn-account-settings');
+    if (accountBtn && !accountBtn.dataset.wired) {
+      accountBtn.dataset.wired = '1';
+      accountBtn.addEventListener('click', openAccountModal);
+    }
+
+    const footerAccountBtn = document.getElementById('btn-footer-account');
+    if (footerAccountBtn && !footerAccountBtn.dataset.wired) {
+      footerAccountBtn.dataset.wired = '1';
+      footerAccountBtn.addEventListener('click', openAccountModal);
+    }
+
+    const mobileNavBtn = document.getElementById('btn-mobile-nav');
+    const mobileDrawer = document.getElementById('mobile-nav-drawer');
+    const openIcon = document.getElementById('mobile-nav-icon-open');
+    const closeIcon = document.getElementById('mobile-nav-icon-close');
+    const setDrawerOpen = (open) => {
+      if (!mobileDrawer || !mobileNavBtn) return;
+      mobileDrawer.classList.toggle('hidden', !open);
+      mobileNavBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      openIcon?.classList.toggle('hidden', open);
+      closeIcon?.classList.toggle('hidden', !open);
+    };
+    if (mobileNavBtn && !mobileNavBtn.dataset.wired) {
+      mobileNavBtn.dataset.wired = '1';
+      mobileNavBtn.addEventListener('click', () => {
+        const isClosed = mobileDrawer?.classList.contains('hidden');
+        setDrawerOpen(Boolean(isClosed));
+      });
+      mobileDrawer?.querySelectorAll('.mobile-nav-link').forEach(a => {
+        a.addEventListener('click', () => setDrawerOpen(false));
+      });
+    }
+
+    const mobileAccountBtn = document.getElementById('btn-mobile-account');
+    if (mobileAccountBtn && !mobileAccountBtn.dataset.wired) {
+      mobileAccountBtn.dataset.wired = '1';
+      mobileAccountBtn.addEventListener('click', () => {
+        setDrawerOpen(false);
+        openAccountModal();
+      });
+    }
+
+    const mobileSignoutBtn = document.getElementById('btn-mobile-signout');
+    if (mobileSignoutBtn && !mobileSignoutBtn.dataset.wired) {
+      mobileSignoutBtn.dataset.wired = '1';
+      mobileSignoutBtn.addEventListener('click', () => {
+        setDrawerOpen(false);
+        signOutUser();
+      });
+    }
+
+    const modal = document.getElementById('account-modal');
+    const closeModalBtn = document.getElementById('btn-account-modal-close');
+    if (closeModalBtn && !closeModalBtn.dataset.wired) {
+      closeModalBtn.dataset.wired = '1';
+      closeModalBtn.addEventListener('click', closeAccountModal);
+    }
+    if (modal && !modal.dataset.wired) {
+      modal.dataset.wired = '1';
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeAccountModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+          closeAccountModal();
+        }
+      });
+    }
+
+    const exportBtn = document.getElementById('btn-account-export');
+    if (exportBtn && !exportBtn.dataset.wired) {
+      exportBtn.dataset.wired = '1';
+      exportBtn.addEventListener('click', exportMyAccountData);
+    }
+
+    const modalSignoutBtn = document.getElementById('btn-account-signout');
+    if (modalSignoutBtn && !modalSignoutBtn.dataset.wired) {
+      modalSignoutBtn.dataset.wired = '1';
+      modalSignoutBtn.addEventListener('click', () => {
+        closeAccountModal();
+        signOutUser();
+      });
+    }
+
+    const deleteTrigger = document.getElementById('btn-account-delete');
+    const confirmBox = document.getElementById('account-delete-confirm-box');
+    const deleteConfirm = document.getElementById('btn-account-delete-confirm');
+    const deleteCancel = document.getElementById('btn-account-delete-cancel');
+    if (deleteTrigger && !deleteTrigger.dataset.wired) {
+      deleteTrigger.dataset.wired = '1';
+      deleteTrigger.addEventListener('click', () => {
+        if (confirmBox) confirmBox.classList.remove('hidden');
+        const pwdWrap = document.getElementById('account-delete-password-wrap');
+        if (pwdWrap) pwdWrap.classList.toggle('hidden', !sonicState.has_password);
+        if (sonicState.has_password) {
+          document.getElementById('account-delete-password')?.focus();
+        }
+      });
+    }
+    if (deleteCancel && !deleteCancel.dataset.wired) {
+      deleteCancel.dataset.wired = '1';
+      deleteCancel.addEventListener('click', () => {
+        confirmBox?.classList.add('hidden');
+        setAccountModalStatus('');
+      });
+    }
+    if (deleteConfirm && !deleteConfirm.dataset.wired) {
+      deleteConfirm.dataset.wired = '1';
+      deleteConfirm.addEventListener('click', deleteMyAccount);
+    }
+
     updateHeaderAccountUI();
   }
 
