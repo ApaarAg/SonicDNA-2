@@ -29,7 +29,7 @@ def test_m9_end_to_end_real_assessment_persistence_recs_and_feedback():
     password = "M9RealAudioPass123!"
 
     real_catalog_tracks = get_playable_real_tracks()
-    assert len(real_catalog_tracks) >= 20
+    assert len(real_catalog_tracks) >= 500
     real_by_id = {t["track_id"]: t for t in real_catalog_tracks}
     real_ids = set(real_by_id.keys())
 
@@ -169,7 +169,7 @@ def test_m9_end_to_end_real_assessment_persistence_recs_and_feedback():
             assert top["asset_class"] == "verified_real_recording"
             assert top["availability_state"] == "verified_playable"
             assert top["playable_real_audio"] is True
-            assert top["playback_url"].startswith("/real-audio/")
+            assert top["playback_url"].startswith(("/real-audio/", "https://archive.org/download/"))
             # Ensure zero fake placeholder /audio/ urls exist anywhere in recommendations
             for t in tracks:
                 pb = str(t.get("playback_url") or "")
@@ -177,7 +177,7 @@ def test_m9_end_to_end_real_assessment_persistence_recs_and_feedback():
             if mode == "comfort":
                 first_mode_tracks = tracks
 
-        # Verify actual WAV stream on top recommended track + /playback/resolve
+        # Verify /playback/resolve on top recommended track AND explicit local /real-audio/*.wav streaming
         top_real = first_mode_tracks[0]
         resolved = client.post(
             "/playback/resolve",
@@ -187,7 +187,17 @@ def test_m9_end_to_end_real_assessment_persistence_recs_and_feedback():
         rdata = resolved.json()
         assert rdata["playable"] is True
         assert rdata["availability_state"] == "verified_playable"
-        cat_wav = client.get(rdata["playback_url"])
+        assert str(rdata["playback_url"]).startswith(("/real-audio/", "https://archive.org/download/"))
+
+        local_wav_resolved = client.post(
+            "/playback/resolve",
+            json={"track_id": "real_cat_01", "session_token": token_2},
+        )
+        assert local_wav_resolved.status_code == 200, local_wav_resolved.text
+        local_rdata = local_wav_resolved.json()
+        assert local_rdata["playable"] is True
+        assert local_rdata["playback_url"].startswith("/real-audio/")
+        cat_wav = client.get(local_rdata["playback_url"])
         assert cat_wav.status_code == 200
         assert cat_wav.content[:4] == b"RIFF"
         assert len(cat_wav.content) > 100_000

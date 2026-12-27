@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import uuid
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -241,6 +241,14 @@ class RecRequest(BaseModel):
     disliked_artists: List[str] = Field(default_factory=list)
     ranking_strategy: str = "m7_v2"  # "m7_v2" | "m6_v1" | "baseline_popularity"
     use_cache: bool = True
+    include_extended: bool = True
+    genres: List[str] = Field(default_factory=list)
+    language: Optional[str] = None
+    vocal_preference: Optional[str] = None
+    energy_target: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    custom_dimensions: Optional[Dict[str, float]] = None
+    strict_real_only: bool = False
+    limit: int = Field(default=16, ge=1, le=50)
 
 
 class TrackRecommendation(BaseModel):
@@ -248,9 +256,13 @@ class TrackRecommendation(BaseModel):
     track_id: Optional[str] = None
     track_name: str
     artist_name: str
+    album: Optional[str] = None
     popularity: int
     reason: str
     genre: Optional[str] = "ambient"
+    subgenre: Optional[str] = None
+    mood_tags: List[str] = Field(default_factory=list)
+    language: Optional[str] = None
     region: Optional[str] = None
     duration_ms: Optional[int] = 180000
     bpm: Optional[int] = None
@@ -279,6 +291,8 @@ class TrackRecommendation(BaseModel):
     source_url: Optional[str] = None
     region_provenance: Optional[str] = None
     feature_provenance: Optional[str] = None
+    verified_at_utc: Optional[str] = None
+    dsp_sample_bytes: Optional[int] = None
     mime_type: Optional[str] = None
 
 
@@ -295,6 +309,7 @@ class RecResponse(BaseModel):
     tracks: List[TrackRecommendation]
     narrative: str
     cached: bool
+    shortfall: bool = False
 
 
 # ── Service Layer ─────────────────────────────────────────────────────────────
@@ -508,7 +523,12 @@ class RecommendationService:
 
     # ── Profile & Feedback Loading ────────────────────────────────────────────
 
-    def _load_user_profile_context(self, req: RecRequest) -> Dict[str, Any]:
+    def _load_user_profile_context(
+        self,
+        req: RecRequest,
+        *,
+        allow_neutral_fallback: bool = False,
+    ) -> Dict[str, Any]:
         """
         Load user's active ProfileVersion (full 16D + context_profiles) if available,
         gracefully falling back to GenomeSnapshot, then apply context_tag and
@@ -548,10 +568,33 @@ class RecommendationService:
                 pv_row = None
 
         if pv_row is None and snap is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"User {req.user_id} has no completed genome snapshots. Please complete the quiz first.",
-            )
+            if not allow_neutral_fallback:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"User {req.user_id} has no completed genome snapshots. Please complete the quiz first.",
+                )
+            neutral_dims = {dim: 0.5 for dim in DIMENSION_NAMES}
+            neutral_region = (req.region or "").strip()
+            if not neutral_region or neutral_region.lower() in {"all", "any", "none"}:
+                neutral_region = "global_english"
+            return {
+                "genome_snapshot_id": None,
+                "profile_version_id": None,
+                "dims_16d": neutral_dims,
+                "dim_confidence": {dim: 0.35 for dim in DIMENSION_NAMES},
+                "dim_uncertainty": {dim: 0.45 for dim in DIMENSION_NAMES},
+                "short_term_16d": dict(neutral_dims),
+                "legacy_genome": profile_to_legacy_7d_genome(neutral_dims),
+                "archetype": "Sonic Explorer",
+                "shadow_archetype": "Balanced Listener",
+                "region": neutral_region,
+                "context_profiles": {},
+                "disliked_tracks_extra": set(),
+                "disliked_artists_extra": set(),
+                "liked_genres": set(),
+                "disliked_genres": set(),
+                "feedback_count": 0,
+            }
 
         # Parse profile payload
         raw_profile_dict: Dict[str, Any] = {}
@@ -892,6 +935,17 @@ class RecommendationService:
             "artists": sorted({str(a).strip().lower() for a in (req.disliked_artists or []) if str(a).strip()}),
             "feedback": req.feedback_signals or [],
             "fb_count": feedback_count,
+            "include_extended": bool(req.include_extended),
+            "strict_real_only": bool(req.strict_real_only),
+            "genres": sorted({str(g).strip().lower() for g in (req.genres or []) if str(g).strip()}),
+            "language": (req.language or "").strip().lower() or None,
+            "vocal_preference": (req.vocal_preference or "").strip().lower() or None,
+            "energy_target": round(float(req.energy_target), 3) if req.energy_target is not None else None,
+            "custom_dimensions": {
+                str(k): round(float(v), 3)
+                for k, v in sorted((req.custom_dimensions or {}).items())
+            },
+            "limit": int(req.limit or 16),
         }
         disliked_hash = hashlib.sha256(
             json.dumps(disliked_payload, sort_keys=True, default=str).encode("utf-8")
@@ -976,6 +1030,23 @@ class RecommendationService:
             "audio_features": audio_features,
         }
 
+    @staticmethod
+    def _infer_audio_mime_type(url: Optional[str]) -> Optional[str]:
+        if not url:
+            return None
+        clean = str(url).split("?", 1)[0].split("#", 1)[0].strip().lower()
+        if clean.endswith(".wav"):
+            return "audio/wav"
+        if clean.endswith(".mp3"):
+            return "audio/mpeg"
+        if clean.endswith((".ogg", ".oga")):
+            return "audio/ogg"
+        if clean.endswith(".flac"):
+            return "audio/flac"
+        if clean.endswith(".m4a"):
+            return "audio/mp4"
+        return None
+
     def _real_catalog_entry_to_candidate(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
         """Convert a verified M9 real_music_catalog entry into canonical candidate format."""
         raw_dims = entry.get("dimensions") or {}
@@ -1011,9 +1082,7 @@ class RecommendationService:
         is_playable = avail_state in {"verified_playable", "verified_preview_only"} and bool(raw_url)
         playback_url = raw_url if is_playable else None
         is_preview = bool(entry.get("is_preview", avail_state == "verified_preview_only"))
-        mime_type = "audio/wav" if (playback_url and playback_url.lower().endswith(".wav")) else (
-            "audio/mpeg" if (playback_url and playback_url.lower().endswith(".mp3")) else None
-        )
+        mime_type = entry.get("mime_type") or self._infer_audio_mime_type(playback_url)
 
         return {
             "id": entry.get("track_id"),
@@ -1042,6 +1111,8 @@ class RecommendationService:
             "source_url": entry.get("source_url"),
             "region_provenance": entry.get("region_provenance") or "not_specified_by_source",
             "feature_provenance": entry.get("feature_provenance") or "dsp_measured_from_real_audio",
+            "verified_at_utc": entry.get("verified_at_utc"),
+            "dsp_sample_bytes": entry.get("dsp_sample_bytes"),
             "mime_type": mime_type,
             "catalog_version": entry.get("catalog_version", "3.0.0-real-ia"),
             "language": entry.get("language", "Instrumental"),
@@ -1142,6 +1213,7 @@ class RecommendationService:
             "uri": f"sonicdna:track:{track_id}",
             "name": track,
             "artist": artist,
+            "album": stub["album"],
             "popularity": int(popularity),
             "novelty_score": round(float(novelty_score), 3),
             "duration_ms": int(duration_ms),
@@ -1161,12 +1233,15 @@ class RecommendationService:
             "source_url": candidate.get("source_url") if is_real else None,
             "region_provenance": region_prov,
             "feature_provenance": feature_prov,
+            "verified_at_utc": candidate.get("verified_at_utc") if is_real else None,
+            "dsp_sample_bytes": candidate.get("dsp_sample_bytes") if is_real else None,
             "mime_type": candidate.get("mime_type") if is_real else None,
             "album_image": candidate.get("album_image"),
             "spotify_url": None,
             "genre": resolved_genre,
             "subgenre": str(candidate.get("subgenre") or raw_genre or resolved_genre),
             "raw_genre": str(raw_genre or resolved_genre),
+            "language": str(candidate.get("language") or "Unspecified"),
             "availability": availability_legacy,
             "catalog_version": str(candidate.get("catalog_version") or "1.0.0"),
             "region": track_region,
@@ -1221,10 +1296,14 @@ class RecommendationService:
         archetype: str,
         target_moods: List[str],
         adjacent_genres: List[str],
+        include_extended: bool = True,
+        strict_real_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """
-        Retrieve candidates from independent_catalog (104 16D tracks across 13 regions)
-        merged with PlaylistGenerator non-Spotify regional pools. Never passes Spotify seeds.
+        Retrieve candidates from the verified real catalog (`real_music_catalog.json` +
+        `real_music_catalog_extended.json` when `include_extended=True`), and when
+        `strict_real_only=False` supplement with `independent_catalog` and
+        `PlaylistGenerator` non-Spotify regional pools. Never passes Spotify seeds.
         """
         ind_region = self._resolve_independent_region(effective_region)
         ind_mode = "balanced"
@@ -1237,13 +1316,31 @@ class RecommendationService:
 
         raw_pool: List[Dict[str, Any]] = []
 
-        # 0. M9 Verified Real Music Catalog (real_music_catalog.json) across ALL 5 discovery modes
+        # 0. M9/M10 Verified Real Music Catalog (24 core + 510 extended)
         try:
-            real_loaded = load_real_catalog(include_invalid=False)
+            real_loaded = load_real_catalog(
+                include_invalid=False,
+                include_extended=include_extended,
+            )
             for real_entry in (real_loaded.get("tracks") or []):
                 raw_pool.append(self._real_catalog_entry_to_candidate(real_entry))
         except Exception as exc:
             print(f"[recommendations.real_catalog_load_warn] {exc}")
+
+        if strict_real_only:
+            deduped_real: List[Dict[str, Any]] = []
+            seen_real: Set[Tuple[str, str]] = set()
+            for c in raw_pool:
+                t_name = str(c.get("track_name") or c.get("name") or "").strip()
+                a_name = str(c.get("artist_name") or c.get("artist") or "").strip()
+                if not t_name or not a_name:
+                    continue
+                k = (t_name.lower(), a_name.lower())
+                if k in seen_real:
+                    continue
+                seen_real.add(k)
+                deduped_real.append(c)
+            return deduped_real
 
         # 1. Independent Catalog retrieval (all 260 v1+v2 tracks across 13 regions)
         if mode == "cultural_exploration":
@@ -1632,8 +1729,10 @@ class RecommendationService:
         archetype: str,
         target_moods: List[str],
         adjacent_genres: List[str],
+        include_extended: bool = True,
+        strict_real_only: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Stage 1: Retrieve non-Spotify candidates from independent catalog + regional pools."""
+        """Stage 1: Retrieve non-Spotify candidates from real catalog + optional regional pools."""
         return self._gather_candidates(
             mode=mode,
             effective_region=effective_region,
@@ -1644,7 +1743,88 @@ class RecommendationService:
             archetype=archetype,
             target_moods=target_moods,
             adjacent_genres=adjacent_genres,
+            include_extended=include_extended,
+            strict_real_only=strict_real_only,
         )
+
+    @staticmethod
+    def _norm_filter_token(raw: Any) -> str:
+        return str(raw or "").strip().lower().replace("_", " ").replace("-", " ")
+
+    def filter_constraints(
+        self,
+        candidates: List[Dict[str, Any]],
+        *,
+        genres: Sequence[str] = (),
+        language: Optional[str] = None,
+        vocal_preference: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Filter candidates by strict genre, language, and vocal preference constraints."""
+        req_genres = [self._norm_filter_token(g) for g in (genres or ()) if str(g or "").strip()]
+        req_lang = str(language or "").strip().lower()
+        if req_lang in {"", "any", "all"}:
+            req_lang = ""
+        req_vocal = str(vocal_preference or "").strip().lower()
+        if req_vocal in {"", "any", "all"}:
+            req_vocal = ""
+
+        if not req_genres and not req_lang and not req_vocal:
+            return list(candidates)
+
+        filtered: List[Dict[str, Any]] = []
+        for track in candidates:
+            dims = track.get("dimensions_16d") or {}
+
+            if req_genres:
+                primary_tags = [
+                    track.get("genre"),
+                    track.get("subgenre"),
+                    track.get("raw_genre"),
+                ]
+                secondary_tags = list(track.get("mood_tags") or [])
+                norm_primary = [self._norm_filter_token(t) for t in primary_tags if t]
+                norm_secondary = [self._norm_filter_token(t) for t in secondary_tags if t]
+                primary_words = {w for nt in norm_primary for w in nt.split() if w}
+                matched_genre = False
+                for g in req_genres:
+                    g_words = {w for w in g.split() if w}
+                    if any(g == nt or g in nt for nt in norm_primary) or (g_words and g_words.issubset(primary_words)):
+                        matched_genre = True
+                        break
+                    if any(g == nt for nt in norm_secondary):
+                        matched_genre = True
+                        break
+                if not matched_genre:
+                    continue
+
+            t_lang = str(track.get("language") or "").strip().lower()
+            vvi = _clamp01(dims.get("vocal_vs_instrumental", 0.5))
+
+            if req_lang:
+                if req_lang == "instrumental":
+                    sub_blob = f"{track.get('genre', '')} {track.get('subgenre', '')}".lower()
+                    is_inst = (t_lang == "instrumental") or (
+                        t_lang in {"", "unspecified"} and (vvi <= 0.30 or "instrumental" in sub_blob)
+                    )
+                    if not is_inst:
+                        continue
+                elif t_lang != req_lang:
+                    continue
+
+            if req_vocal:
+                if req_vocal == "instrumental":
+                    if not (t_lang == "instrumental" or (t_lang in {"", "unspecified"} and vvi <= 0.32)):
+                        continue
+                elif req_vocal == "minimal_vocal":
+                    if vvi > 0.50:
+                        continue
+                elif req_vocal == "vocal":
+                    if t_lang == "instrumental" or vvi < 0.45:
+                        continue
+
+            filtered.append(track)
+
+        return filtered
 
     def filter_eligibility(
         self,
@@ -1683,6 +1863,7 @@ class RecommendationService:
         *,
         disliked_tracks: Set[str],
         disliked_artists: Set[str],
+        allow_empty_fallback: bool = True,
     ) -> Tuple[List[Dict[str, Any]], Set[str]]:
         """
         Stage 7: Separate explicit disliked tracks / artists (`dislike`, `less_like_this`)
@@ -1697,6 +1878,8 @@ class RecommendationService:
                     disliked_ids.add(t_id)
                 continue
             kept.append(track)
+        if not allow_empty_fallback:
+            return kept, disliked_ids
         # Safety fallback: only keep disliked items if literally zero eligible items remain
         return (kept if kept else list(candidates)), disliked_ids
 
@@ -1708,6 +1891,8 @@ class RecommendationService:
         mode: Optional[str],
         mood_norm: Optional[str],
         strategy: str,
+        custom_dimensions: Optional[Mapping[str, float]] = None,
+        energy_target: Optional[float] = None,
     ) -> Tuple[float, float, List[Tuple[str, float]]]:
         """
         Stage 3: Score preference alignment.
@@ -1721,7 +1906,7 @@ class RecommendationService:
             pop_score = max(0.0, min(1.0, (pop - 15.0) / 75.0))
             return pop_score, pop_score, []
 
-        user_16d = profile_ctx["dims_16d"]
+        user_16d = dict(profile_ctx["dims_16d"])
         t_16d = track.get("dimensions_16d") or {}
 
         dim_weights: Dict[str, float] = {}
@@ -1738,6 +1923,17 @@ class RecommendationService:
             dim_weights["timbre"] = 1.3
         elif mode == "comfort":
             dim_weights["familiarity_preference"] = 1.6
+
+        if custom_dimensions:
+            for dim, raw_val in custom_dimensions.items():
+                if dim in DIMENSION_NAMES:
+                    target_val = _clamp01(raw_val)
+                    user_16d[dim] = _clamp01(0.70 * target_val + 0.30 * user_16d.get(dim, 0.5))
+                    dim_weights[dim] = max(dim_weights.get(dim, 1.0), 1.65)
+        if energy_target is not None:
+            e_tgt = _clamp01(energy_target)
+            user_16d["energy"] = _clamp01(0.75 * e_tgt + 0.25 * user_16d.get("energy", 0.5))
+            dim_weights["energy"] = max(dim_weights.get("energy", 1.0), 1.75)
 
         if strategy == "m6_v1":
             sim_16d, dim_matches = self._compute_16d_similarity(user_16d, t_16d, weights=dim_weights)
@@ -1767,21 +1963,35 @@ class RecommendationService:
         mood_norm: Optional[str],
         context_tag: Optional[str],
         strategy: str,
+        energy_target: Optional[float] = None,
+        custom_dimensions: Optional[Mapping[str, float]] = None,
     ) -> Tuple[float, float]:
         """
-        Stage 4: Adjust score for unified moods and listening contexts
-        (`focus_study`, `exercise_high_energy`, `late_night_unwind`, `commute_social`).
+        Stage 4: Adjust score for unified moods, NL dimension/energy targets, and
+        listening contexts (`focus_study`, `exercise_high_energy`, `late_night_unwind`, `commute_social`).
         """
         mood_adj = self._compute_mood_fit(track, mood_norm)
         ctx_adj = 0.0
+        t_16d = track.get("dimensions_16d") or {}
         if strategy == "m7_v2" and context_tag:
             ctx_key = str(context_tag).strip().lower()
             ctx_target = _CANONICAL_CONTEXT_PRIORS.get(ctx_key)
-            t_16d = track.get("dimensions_16d") or {}
             if ctx_target and t_16d:
                 errs = [abs(_clamp01(t_16d.get(d, 0.5)) - v) for d, v in ctx_target.items()]
                 mean_fit = 1.0 - (sum(errs) / max(1, len(errs)))
                 ctx_adj = max(-0.18, min(0.24, (mean_fit - 0.60) * 0.58))
+        if t_16d and (custom_dimensions or energy_target is not None):
+            targets = {
+                str(k): _clamp01(v)
+                for k, v in (custom_dimensions or {}).items()
+                if str(k) in DIMENSION_NAMES
+            }
+            if energy_target is not None:
+                targets["energy"] = _clamp01(energy_target)
+            if targets:
+                errs = [abs(_clamp01(t_16d.get(d, 0.5)) - v) for d, v in targets.items()]
+                mean_fit = 1.0 - (sum(errs) / len(errs))
+                ctx_adj += max(-0.22, min(0.28, (mean_fit - 0.58) * 0.65))
         return mood_adj, ctx_adj
 
     def adjust_novelty_and_uncertainty(
@@ -1851,6 +2061,7 @@ class RecommendationService:
         target_ind_region: Optional[str],
         strategy: str,
         limit: int = 16,
+        strict_real_only: bool = False,
     ) -> List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]]:
         """
         Stage 6: Rerank candidates enforcing duplicate elimination, artist caps,
@@ -1908,7 +2119,7 @@ class RecommendationService:
         real_pool = [item for item in pool if _is_verified_real(item)]
         real_seed_cap = (
             min(4, limit)
-            if (mode == "cultural_exploration" or (target_ind_region and target_ind_region != "global_english"))
+            if (not strict_real_only and (mode == "cultural_exploration" or (target_ind_region and target_ind_region != "global_english")))
             else limit
         )
         for item in real_pool:
@@ -2030,8 +2241,21 @@ class RecommendationService:
             | profile_ctx["disliked_artists_extra"]
         )
 
-        # Stage 2: Eligibility filtering
-        eligible = self.filter_eligibility(candidates)
+        has_constraints = bool(
+            req.strict_real_only
+            or req.genres
+            or (req.language and str(req.language).strip().lower() not in {"any", "all"})
+            or (req.vocal_preference and str(req.vocal_preference).strip().lower() not in {"any", "all"})
+        )
+
+        # Stage 2: Eligibility & constraint filtering
+        eligible = self.filter_eligibility(candidates, require_playable=bool(req.strict_real_only))
+        eligible = self.filter_constraints(
+            eligible,
+            genres=req.genres,
+            language=req.language,
+            vocal_preference=req.vocal_preference,
+        )
 
         # Stage 7 (pre-score exclusion for negative preferences so dislikes never leak)
         if strategy != "baseline_popularity":
@@ -2039,6 +2263,7 @@ class RecommendationService:
                 eligible,
                 disliked_tracks=disliked_t_set,
                 disliked_artists=disliked_a_set,
+                allow_empty_fallback=not has_constraints,
             )
         else:
             disliked_ids = set()
@@ -2055,6 +2280,8 @@ class RecommendationService:
                 mode=mode,
                 mood_norm=mood_norm,
                 strategy=strategy,
+                custom_dimensions=req.custom_dimensions,
+                energy_target=req.energy_target,
             )
 
             # Stage 4: Context & mood adjustment
@@ -2063,6 +2290,8 @@ class RecommendationService:
                 mood_norm=mood_norm,
                 context_tag=req.context_tag,
                 strategy=strategy,
+                energy_target=req.energy_target,
+                custom_dimensions=req.custom_dimensions,
             )
 
             # Stage 5: Novelty & uncertainty-guided exploration
@@ -2100,6 +2329,17 @@ class RecommendationService:
             if strategy != "baseline_popularity" and is_real_playable:
                 real_audio_bonus = 0.24 if avail_state == "verified_playable" else 0.18
 
+            genre_match_bonus = 0.0
+            if req.genres:
+                norm_req_g = [self._norm_filter_token(g) for g in req.genres if str(g or "").strip()]
+                prim_tags = [
+                    self._norm_filter_token(track.get(k))
+                    for k in ("genre", "subgenre", "raw_genre")
+                    if track.get(k)
+                ]
+                if any(rg == pt or rg in pt for rg in norm_req_g for pt in prim_tags):
+                    genre_match_bonus = 0.15
+
             total_score = (
                 pref_score
                 + mood_adj
@@ -2108,6 +2348,7 @@ class RecommendationService:
                 + fb_adj
                 + dislike_penalty
                 + real_audio_bonus
+                + genre_match_bonus
             )
             bpm = int(round(float(track.get("tempo_bpm") or feat.get("tempo") or 115.0)))
             match_score = self._compute_match_score(sim_16d, mood_adj)
@@ -2116,12 +2357,14 @@ class RecommendationService:
         scored.sort(key=lambda x: (x[0], -int(x[5].get("popularity", 50) or 50)), reverse=True)
 
         # Stage 6: Diversity reranking
+        rec_limit = max(1, min(50, int(req.limit or 16)))
         selected = self.rerank_for_diversity(
             scored,
             mode=mode,
             target_ind_region=target_ind_region,
             strategy=strategy,
-            limit=16,
+            limit=rec_limit,
+            strict_real_only=bool(req.strict_real_only),
         )
 
         # Stage 8: Grounded explanation generation
@@ -2137,9 +2380,17 @@ class RecommendationService:
 
     # ── Orchestrator ──────────────────────────────────────────────────────────
 
-    def generate(self, req: RecRequest) -> Dict[str, Any]:
+    def generate(
+        self,
+        req: RecRequest,
+        *,
+        allow_neutral_fallback: bool = False,
+    ) -> Dict[str, Any]:
         """Orchestrate the non-Spotify 16D recommendation pipeline."""
-        profile_ctx = self._load_user_profile_context(req)
+        profile_ctx = self._load_user_profile_context(
+            req,
+            allow_neutral_fallback=allow_neutral_fallback,
+        )
         archetype = profile_ctx["archetype"]
         shadow = profile_ctx["shadow_archetype"]
         region = profile_ctx["region"]
@@ -2194,7 +2445,7 @@ class RecommendationService:
                 default_genre = resolved
                 break
 
-        # 3. Non-Spotify Candidate Retrieval (independent_catalog + PlaylistGenerator pools)
+        # 3. Non-Spotify Candidate Retrieval (real catalog + optional regional pools)
         candidates = self._gather_candidates(
             mode=mode,
             effective_region=region,
@@ -2205,6 +2456,8 @@ class RecommendationService:
             archetype=archetype,
             target_moods=target_moods,
             adjacent_genres=adjacent_genres,
+            include_extended=bool(req.include_extended),
+            strict_real_only=bool(req.strict_real_only),
         )
 
         # 4. Local deterministic enrichment & validation
@@ -2276,9 +2529,13 @@ class RecommendationService:
                 "track_id": track_id or None,
                 "track_name": t["name"],
                 "artist_name": t["artist"],
+                "album": t.get("album"),
                 "popularity": int(t.get("popularity", 50)),
                 "reason": t.get("reason", "Aligned with your 16-dimensional SonicDNA profile."),
                 "genre": track_genre,
+                "subgenre": t.get("subgenre") or track_genre,
+                "mood_tags": list(t.get("mood_tags") or []),
+                "language": t.get("language"),
                 "region": track_region,
                 "duration_ms": int(t.get("duration_ms", 180000)),
                 "duration_sec": t.get("duration_sec") or round(int(t.get("duration_ms", 180000)) / 1000.0, 2),
@@ -2305,11 +2562,20 @@ class RecommendationService:
                 "source_url": t.get("source_url") if is_real else None,
                 "region_provenance": t.get("region_provenance") if is_real else "curated_catalog_metadata",
                 "feature_provenance": t.get("feature_provenance") if is_real else "curated_metadata_estimate",
+                "verified_at_utc": t.get("verified_at_utc") if is_real else None,
+                "dsp_sample_bytes": t.get("dsp_sample_bytes") if is_real else None,
                 "mime_type": t.get("mime_type") if is_real else None,
                 "album_image": t.get("album_image") or t.get("album_art"),
                 "spotify_url": None,
             })
 
+        rec_limit = max(1, min(50, int(req.limit or 16)))
+        has_constraints = bool(
+            req.strict_real_only
+            or req.genres
+            or (req.language and str(req.language).strip().lower() not in {"any", "all"})
+            or (req.vocal_preference and str(req.vocal_preference).strip().lower() not in {"any", "all"})
+        )
         response_payload = {
             "recommendation_id": rec_id,
             "user_id": req.user_id,
@@ -2323,6 +2589,7 @@ class RecommendationService:
             "tracks": tracks_out,
             "narrative": narrative,
             "cached": False,
+            "shortfall": bool(has_constraints and len(tracks_out) < rec_limit),
         }
 
         # 8. Cache results (24-hour TTL) when GenomeSnapshot FK is available

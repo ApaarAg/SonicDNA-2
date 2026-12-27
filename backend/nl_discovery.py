@@ -1,0 +1,518 @@
+"""
+nl_discovery.py — Natural-Language Discovery & Prompt Playlist Coordinator (M10).
+
+Coordinates Google Gemini structured intent parsing and grounded narratives with
+the deterministic RecommendationService and PlaylistGenerator over verified real
+catalog recordings (`real_catalog.py`), strictly enforcing the Spotify-exclusion
+boundary and never letting Gemini compute numerical scores or invent tracks/URLs.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from sqlalchemy.orm import Session
+
+from app_database import (
+    get_active_profile_version,
+    get_playlist_for_owner,
+    get_user_timeline,
+    save_generated_playlist,
+)
+from gemini_service import gemini_service
+from playlist_generator import PlaylistGenerator
+from preference_schema import DIMENSION_NAMES, normalize_track_features_to_16d
+from real_catalog import load_real_catalog
+from recommendations import RecRequest, RecommendationService
+
+_ALLOWED_ENERGY_PROGRESSIONS = frozenset({
+    "gradual_build",
+    "cooldown",
+    "peak_wave",
+    "steady",
+})
+
+_ALLOWED_FAMILIARITY_MODES = frozenset({
+    "familiar",
+    "unfamiliar",
+    "balanced",
+})
+
+_ACTIVITY_TO_CONTEXT_TAG: Dict[str, str] = {
+    "deep_focus": "focus_study",
+    "studying": "focus_study",
+    "workout": "exercise_high_energy",
+    "sleep": "late_night_unwind",
+    "relaxation": "late_night_unwind",
+    "commute": "commute_social",
+    "party": "commute_social",
+}
+
+
+def _clamp01(value: Any, default: float = 0.5) -> float:
+    try:
+        v = float(value)
+        return max(0.0, min(1.0, v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _load_safe_profile_context(user_id: str) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Load non-Spotify profile summary, 16D dimensions dict, and latest
+    `genome_snapshot_id` for `user_id`. Never touches Spotify connections or tracks.
+    """
+    active_pv = None
+    try:
+        active_pv = get_active_profile_version(user_id)
+    except Exception:
+        active_pv = None
+
+    timeline: List[dict] = []
+    try:
+        timeline = get_user_timeline(user_id) or []
+    except Exception:
+        timeline = []
+
+    latest_snap = timeline[0] if timeline else None
+    snapshot_id = str(latest_snap.get("id")) if latest_snap and latest_snap.get("id") else None
+
+    if active_pv and isinstance(active_pv.get("profile"), Mapping):
+        prof = active_pv["profile"]
+        raw_dims = prof.get("dimensions") or {}
+        dims_16d: Dict[str, float] = {}
+        dim_conf: Dict[str, float] = {}
+        dim_unc: Dict[str, float] = {}
+        for dim in DIMENSION_NAMES:
+            entry = raw_dims.get(dim)
+            if isinstance(entry, Mapping):
+                dims_16d[dim] = _clamp01(entry.get("value", 0.5))
+                dim_conf[dim] = _clamp01(entry.get("confidence", 0.5))
+                dim_unc[dim] = _clamp01(entry.get("uncertainty", 0.25))
+            else:
+                dims_16d[dim] = _clamp01(entry, 0.5)
+                dim_conf[dim] = 0.5
+                dim_unc[dim] = 0.25
+
+        primary = prof.get("primary_archetype") or {}
+        archetype_name = str(
+            primary.get("archetype_name")
+            or (latest_snap or {}).get("archetype_name")
+            or "Sonic Explorer"
+        )
+        region = str(active_pv.get("region") or (latest_snap or {}).get("region") or "global_english")
+        summary = {
+            "archetype": archetype_name,
+            "region": region,
+            "dimensions": {d: round(v, 3) for d, v in dims_16d.items()},
+        }
+        profile_16d = {
+            "dimensions": dims_16d,
+            "dim_confidence": dim_conf,
+            "dim_uncertainty": dim_unc,
+        }
+        return summary, profile_16d, snapshot_id
+
+    if latest_snap and isinstance(latest_snap.get("genome"), Mapping):
+        raw_genome = dict(latest_snap["genome"])
+        dims_16d = normalize_track_features_to_16d(raw_genome)
+        archetype_name = str(latest_snap.get("archetype_name") or "Sonic Explorer")
+        region = str(latest_snap.get("region") or "global_english")
+        summary = {
+            "archetype": archetype_name,
+            "region": region,
+            "dimensions": {d: round(v, 3) for d, v in dims_16d.items()},
+        }
+        profile_16d = {
+            "dimensions": dims_16d,
+            "dim_confidence": {d: 0.65 for d in DIMENSION_NAMES},
+            "dim_uncertainty": {d: 0.25 for d in DIMENSION_NAMES},
+        }
+        return summary, profile_16d, snapshot_id
+
+    return {"archetype": "Sonic Explorer", "region": "global_english"}, None, None
+
+
+def _project_tracks_for_gemini(tracks: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Strip any forbidden/Spotify-named keys and forward only verified non-Spotify
+    catalog metadata to Gemini explanation/narrative methods.
+    """
+    projected: List[Dict[str, Any]] = []
+    for t in tracks:
+        if not isinstance(t, Mapping):
+            continue
+        feats = t.get("track_features") if isinstance(t.get("track_features"), Mapping) else {}
+        dims = t.get("dimensions") if isinstance(t.get("dimensions"), Mapping) else {}
+        energy_val = dims.get("energy", feats.get("energy"))
+        bpm_val = t.get("bpm") or t.get("tempo_bpm") or feats.get("bpm")
+        projected.append({
+            "track_id": str(t.get("track_id") or t.get("id") or "").strip(),
+            "track_name": str(t.get("track_name") or t.get("name") or "").strip(),
+            "artist_name": str(t.get("artist_name") or t.get("artist") or "").strip(),
+            "genre": str(t.get("genre") or t.get("subgenre") or "").strip(),
+            "region": str(t.get("region") or "unspecified").strip(),
+            "energy": round(float(energy_val), 3) if energy_val is not None else None,
+            "tempo_bpm": int(round(float(bpm_val))) if bpm_val is not None else None,
+            "provenance": str(t.get("provenance") or "internet_archive_verified_cc"),
+        })
+    return projected
+
+
+def _filter_catalog_by_vocal_preference(
+    tracks: Sequence[Mapping[str, Any]],
+    vocal_preference: Optional[str],
+) -> List[dict]:
+    pref = str(vocal_preference or "").strip().lower()
+    if pref not in {"instrumental", "minimal_vocal", "vocal"}:
+        return [dict(t) for t in tracks]
+
+    filtered: List[dict] = []
+    for t in tracks:
+        dims = t.get("dimensions") or {}
+        vvi = _clamp01(dims.get("vocal_vs_instrumental", 0.5))
+        lang = str(t.get("language") or "").strip().lower()
+        if pref == "instrumental":
+            if lang == "instrumental" or (lang in {"", "unspecified"} and vvi <= 0.32):
+                filtered.append(dict(t))
+        elif pref == "minimal_vocal":
+            if vvi <= 0.50:
+                filtered.append(dict(t))
+        elif pref == "vocal":
+            if lang != "instrumental" and vvi >= 0.45:
+                filtered.append(dict(t))
+    return filtered
+
+
+def run_nl_discovery(
+    db: Session,
+    *,
+    user_id: str,
+    session_token: Optional[str] = None,
+    query: str,
+    include_extended: bool = True,
+    limit: int = 12,
+    disliked_tracks: Sequence[str] = (),
+    disliked_artists: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """
+    Execute Natural-Language Discovery:
+      1. Parse sanitized query into structured musical intent via Gemini (no Spotify data).
+      2. Run deterministic RecommendationService over verified real catalog tracks.
+      3. Explain ONLY the returned eligible catalog tracks via Gemini and attach status.
+    """
+    raw_query = str(query or "").strip()
+    if not raw_query:
+        raise ValueError("query must be non-empty.")
+
+    profile_summary, _, _ = _load_safe_profile_context(user_id)
+    intent_model = gemini_service.parse_nl_music_request(raw_query, profile_summary=profile_summary)
+    intent_dict = intent_model.model_dump()
+    sanitized_focus = (intent_model.sanitized_focus or raw_query).strip()
+
+    fam_mode = intent_model.familiarity_mode
+    legacy_intent = (
+        "discovery"
+        if fam_mode == "unfamiliar"
+        else ("familiarity" if fam_mode == "familiar" else "balanced")
+    )
+    discovery_ratio = 0.85 if fam_mode == "unfamiliar" else (0.20 if fam_mode == "familiar" else 0.50)
+    exploration_ratio = 0.35 if fam_mode == "unfamiliar" else (0.05 if fam_mode == "familiar" else 0.15)
+    context_tag = _ACTIVITY_TO_CONTEXT_TAG.get(intent_model.activity or "")
+
+    rec_req = RecRequest(
+        user_id=user_id,
+        session_token=session_token,
+        mood=intent_model.mood,
+        intent=legacy_intent,
+        mode=intent_model.discovery_mode,
+        context_tag=context_tag,
+        discovery_ratio=discovery_ratio,
+        exploration_ratio=exploration_ratio,
+        disliked_tracks=list(disliked_tracks or ()),
+        disliked_artists=list(disliked_artists or ()),
+        ranking_strategy="m7_v2",
+        use_cache=False,
+        include_extended=include_extended,
+        genres=list(intent_model.genres or ()),
+        language=intent_model.language,
+        vocal_preference=intent_model.vocal_preference,
+        energy_target=intent_model.energy_target,
+        custom_dimensions=dict(intent_model.target_dimensions or {}),
+        strict_real_only=True,
+        limit=max(1, min(50, int(limit or 12))),
+    )
+
+    rec_result = RecommendationService(db).generate(rec_req, allow_neutral_fallback=True)
+    selected_tracks = list(rec_result.get("tracks") or [])
+    clean_selected = _project_tracks_for_gemini(selected_tracks)
+
+    explanation = gemini_service.explain_nl_recommendations(
+        sanitized_focus,
+        intent_dict,
+        clean_selected,
+    )
+    if selected_tracks:
+        narrative_text = explanation.narrative
+    else:
+        narrative_text = (
+            f"No verified catalog tracks matched all strict constraints for '{sanitized_focus}'."
+        )
+
+    return {
+        "query": sanitized_focus if intent_model.prompt_injection_detected else raw_query,
+        "intent": intent_dict,
+        "discovery_mode": rec_result.get("mode") or intent_model.discovery_mode,
+        "narrative": narrative_text,
+        "ai_narrative": narrative_text,
+        "exploration_theme": explanation.exploration_theme,
+        "tracks": selected_tracks,
+        "track_count": len(selected_tracks),
+        "shortfall": bool(rec_result.get("shortfall", False)),
+        "gemini_status": gemini_service.get_status(),
+        "recommendation_id": rec_result.get("recommendation_id"),
+        "archetype": rec_result.get("archetype"),
+    }
+
+
+def generate_prompt_playlist(
+    *,
+    user_id: str,
+    query: Optional[str] = None,
+    playlist_name: Optional[str] = None,
+    mood: Optional[str] = None,
+    activity: Optional[str] = None,
+    energy_target: Optional[float] = None,
+    energy_progression: Optional[str] = None,
+    genres: Sequence[str] = (),
+    language: Optional[str] = None,
+    context_tag: Optional[str] = None,
+    familiarity_mode: Optional[str] = None,
+    target_minutes: Optional[int] = None,
+    max_tracks: int = 12,
+    seed_track_ids: Sequence[str] = (),
+    disliked_tracks: Sequence[str] = (),
+    disliked_artists: Sequence[str] = (),
+    include_extended: bool = True,
+    save: bool = True,
+) -> Dict[str, Any]:
+    """
+    Generate an intelligent, smoothly sequenced playlist from a natural-language
+    prompt and/or structured parameters over verified real catalog recordings.
+    """
+    if energy_progression is not None:
+        prog_clean = str(energy_progression).strip().lower()
+        if prog_clean not in _ALLOWED_ENERGY_PROGRESSIONS:
+            raise ValueError(
+                f"Invalid energy_progression '{energy_progression}'. "
+                f"Expected one of {sorted(_ALLOWED_ENERGY_PROGRESSIONS)}"
+            )
+    if familiarity_mode is not None:
+        fam_clean = str(familiarity_mode).strip().lower()
+        if fam_clean not in _ALLOWED_FAMILIARITY_MODES:
+            raise ValueError(
+                f"Invalid familiarity_mode '{familiarity_mode}'. "
+                f"Expected one of {sorted(_ALLOWED_FAMILIARITY_MODES)}"
+            )
+
+    profile_summary, profile_16d, snapshot_id = _load_safe_profile_context(user_id)
+
+    parsed_intent_dict: Optional[Dict[str, Any]] = None
+    parsed_intent_model = None
+    clean_query = str(query).strip() if query is not None else ""
+    if clean_query:
+        parsed_intent_model = gemini_service.parse_nl_music_request(
+            clean_query,
+            profile_summary=profile_summary,
+        )
+        parsed_intent_dict = parsed_intent_model.model_dump()
+
+    eff_mood = mood if mood is not None else (parsed_intent_model.mood if parsed_intent_model else None)
+    eff_activity = activity if activity is not None else (parsed_intent_model.activity if parsed_intent_model else None)
+    eff_energy_target = (
+        float(energy_target)
+        if energy_target is not None
+        else (parsed_intent_model.energy_target if parsed_intent_model else None)
+    )
+    eff_progression = (
+        str(energy_progression).strip().lower()
+        if energy_progression is not None
+        else (parsed_intent_model.energy_progression if parsed_intent_model else "steady")
+    )
+    eff_genres = (
+        [str(g).strip() for g in genres if str(g).strip()]
+        if genres
+        else (list(parsed_intent_model.genres) if parsed_intent_model else [])
+    )
+    eff_vocal_pref = parsed_intent_model.vocal_preference if parsed_intent_model else "any"
+    eff_language = language if language is not None else (parsed_intent_model.language if parsed_intent_model else None)
+    if eff_language is None and eff_vocal_pref == "instrumental":
+        eff_language = "Instrumental"
+    eff_familiarity = (
+        str(familiarity_mode).strip().lower()
+        if familiarity_mode is not None
+        else (parsed_intent_model.familiarity_mode if parsed_intent_model else "balanced")
+    )
+    eff_target_minutes = (
+        target_minutes
+        if target_minutes is not None
+        else (parsed_intent_model.duration_minutes if parsed_intent_model else None)
+    )
+    eff_max_tracks = max(1, min(50, int(max_tracks or (parsed_intent_model.max_tracks if parsed_intent_model and parsed_intent_model.max_tracks else 12))))
+    eff_context_tag = context_tag or _ACTIVITY_TO_CONTEXT_TAG.get(eff_activity or "")
+
+    # Blend parsed NL target_dimensions into 16D profile when available
+    effective_profile_16d = dict(profile_16d) if profile_16d else None
+    if parsed_intent_model and parsed_intent_model.target_dimensions:
+        base_dims = dict((profile_16d or {}).get("dimensions") or {d: 0.5 for d in DIMENSION_NAMES})
+        base_conf = dict((profile_16d or {}).get("dim_confidence") or {d: 0.5 for d in DIMENSION_NAMES})
+        base_unc = dict((profile_16d or {}).get("dim_uncertainty") or {d: 0.25 for d in DIMENSION_NAMES})
+        for dim, val in parsed_intent_model.target_dimensions.items():
+            if dim in base_dims:
+                base_dims[dim] = _clamp01(0.75 * float(val) + 0.25 * base_dims[dim])
+                base_conf[dim] = max(base_conf.get(dim, 0.5), 0.85)
+        effective_profile_16d = {
+            "dimensions": base_dims,
+            "dim_confidence": base_conf,
+            "dim_uncertainty": base_unc,
+        }
+
+    # Load verified real catalog and resolve optional seed tracks
+    loaded = load_real_catalog(include_invalid=False, include_extended=include_extended)
+    catalog_tracks = list(loaded.get("tracks") or [])
+    by_id = {str(t.get("track_id") or "").strip(): t for t in catalog_tracks if t.get("track_id")}
+
+    resolved_seeds: List[dict] = []
+    for raw_sid in (seed_track_ids or ()):
+        sid = str(raw_sid or "").strip()
+        if not sid:
+            continue
+        if sid not in by_id:
+            raise LookupError(f"Seed track '{sid}' not found in verified real catalog.")
+        resolved_seeds.append(dict(by_id[sid]))
+
+    candidate_pool = _filter_catalog_by_vocal_preference(catalog_tracks, eff_vocal_pref)
+
+    pg = PlaylistGenerator()
+    generated = pg.generate_intelligent_playlist(
+        candidate_tracks=candidate_pool,
+        profile_16d=effective_profile_16d,
+        mood=eff_mood,
+        activity=eff_activity,
+        energy_target=eff_energy_target,
+        energy_progression=eff_progression,
+        genres=eff_genres,
+        language=eff_language,
+        context_tag=eff_context_tag,
+        familiarity_mode=eff_familiarity,
+        target_minutes=eff_target_minutes,
+        max_tracks=eff_max_tracks,
+        seed_tracks=resolved_seeds,
+        disliked_tracks=list(disliked_tracks or ()),
+        disliked_artists=list(disliked_artists or ()),
+        playlist_name=playlist_name,
+    )
+
+    clean_tracks_meta = _project_tracks_for_gemini(generated.get("tracks") or [])
+    req_summary = {
+        "mood": eff_mood,
+        "activity": eff_activity,
+        "energy_progression": eff_progression,
+        "familiarity_mode": eff_familiarity,
+        "genres": eff_genres,
+        "language": eff_language,
+        "target_minutes": eff_target_minutes,
+    }
+    meta = gemini_service.generate_playlist_metadata(
+        tracks_meta=clean_tracks_meta,
+        request_summary=req_summary,
+        profile_summary=profile_summary,
+    )
+
+    resolved_name = (
+        str(playlist_name).strip()
+        if playlist_name is not None and str(playlist_name).strip()
+        else (meta.title.strip() if meta.title and meta.title.strip() else generated["name"])
+    )
+    resolved_description = (meta.description or "").strip() or (
+        f"Curated {eff_progression.replace('_', ' ')} mix from verified real recordings."
+    )
+    source_type = "natural_language" if clean_query else ("seed_similarity" if resolved_seeds else "intelligent")
+    prompt_summary = (
+        (parsed_intent_model.sanitized_focus or clean_query)
+        if parsed_intent_model is not None
+        else None
+    )
+
+    if parsed_intent_dict is None:
+        parsed_intent_dict = {
+            "mood": eff_mood,
+            "activity": eff_activity,
+            "discovery_mode": "mood_discovery",
+            "energy_target": eff_energy_target if eff_energy_target is not None else 0.5,
+            "energy_progression": eff_progression,
+            "vocal_preference": eff_vocal_pref,
+            "familiarity_mode": eff_familiarity,
+            "genres": eff_genres,
+            "language": eff_language,
+            "target_dimensions": {},
+            "duration_minutes": eff_target_minutes,
+            "max_tracks": eff_max_tracks,
+            "sanitized_focus": "",
+            "prompt_injection_detected": False,
+        }
+
+    if save:
+        pl_id = save_generated_playlist(
+            user_id=user_id,
+            playlist_name=resolved_name,
+            tracks=generated.get("tracks") or [],
+            playlist_type="intelligent",
+            description=resolved_description,
+            genome_snapshot_id=snapshot_id,
+            source_type=source_type,
+            energy_curve=eff_progression,
+            mood=eff_mood,
+            activity=eff_activity,
+            duration_minutes=eff_target_minutes or generated.get("actual_minutes"),
+            prompt_summary=prompt_summary,
+            is_custom_edited=False,
+        )
+        playlist_obj = get_playlist_for_owner(pl_id, user_id)
+    else:
+        tracks_list = list(generated.get("tracks") or [])
+        playlist_obj = {
+            "id": None,
+            "user_id": user_id,
+            "name": resolved_name,
+            "playlist_name": resolved_name,
+            "type": "intelligent",
+            "description": resolved_description,
+            "tracks": tracks_list,
+            "track_count": len(tracks_list),
+            "spotify_playlist_id": None,
+            "genome_snapshot_id": snapshot_id,
+            "source_type": source_type,
+            "energy_curve": eff_progression,
+            "mood": eff_mood,
+            "activity": eff_activity,
+            "duration_minutes": eff_target_minutes or generated.get("actual_minutes"),
+            "is_custom_edited": False,
+            "prompt_summary": prompt_summary,
+            "saved": False,
+        }
+
+    return {
+        "playlist": playlist_obj,
+        "flow_summary": generated.get("flow_summary") or {},
+        "transition_scores": generated.get("transition_scores") or [],
+        "estimated_total_seconds": generated.get("estimated_total_seconds", 0.0),
+        "preview_total_seconds": generated.get("preview_total_seconds", 0.0),
+        "duration_basis": generated.get("duration_basis", "none"),
+        "duration_target_met": generated.get("duration_target_met"),
+        "shortfall": bool(generated.get("shortfall", False)),
+        "intent": parsed_intent_dict,
+        "curator_note": meta.curator_note,
+        "grounded_track_ids": list(meta.grounded_track_ids or []),
+        "gemini_status": gemini_service.get_status(),
+    }

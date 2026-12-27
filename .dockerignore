@@ -25,6 +25,10 @@ backend/data/feedback_events.jsonl
 # Environment files & secrets
 .env
 .env.*
+.ENV
+.ENV.*
+backend/.ENV
+backend/.ENV.*
 !.env.example
 !backend/.env.production.example
 
