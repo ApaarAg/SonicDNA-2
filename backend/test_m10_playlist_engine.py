@@ -183,6 +183,35 @@ def test_sqlite_schema_migration_and_sanitizer_preserves_real_catalog_fields():
     ):
         assert secret_key not in t, f"Sensitive/transient key {secret_key} leaked into persisted track"
 
+    # 1b. URL value & query-token sanitization + SQL identifier hardening
+    unsafe_url_track = _make_real_track("real_san_urls", name="URL Test", artist="URL Artist")
+    unsafe_url_track.update({
+        "playback_url": "/real-audio/real_cat_01.wav?access_token=abc&refresh_token=xyz",
+        "preview_url": "/audio/clip.mp3?token=1",
+        "audio_url": "javascript:alert(1)",
+        "local_audio_url": "/real-audio/../secret.wav",
+        "source_audio_url": "file:///etc/passwd",
+        "external_url": "http://127.0.0.1/x.mp3",
+        "image_url": "http://169.254.169.254/latest/meta-data/",
+        "source_url": "https://archive.org/details/item1?client_secret=sec&view=1",
+        "license_url": "data:text/html,<script>alert(1)</script>",
+    })
+    san_urls = sanitize_playlist_for_persistence([unsafe_url_track])[0]
+    assert san_urls["playback_url"] == "/real-audio/real_cat_01.wav"
+    assert san_urls["preview_url"] is None
+    assert san_urls["audio_url"] is None
+    assert san_urls["local_audio_url"] is None
+    assert san_urls["source_audio_url"] is None
+    assert san_urls["external_url"] is None
+    assert san_urls["image_url"] is None
+    assert san_urls["source_url"] == "https://archive.org/details/item1?view=1"
+    assert san_urls["license_url"] is None
+
+    with pytest.raises(ValueError, match="Invalid SQL identifier"):
+        app_database._ensure_column(None, "generated_playlists; DROP TABLE users", "bad_col", "TEXT")
+    with pytest.raises(ValueError, match="Invalid SQL identifier"):
+        app_database._ensure_column(None, "generated_playlists", "bad col", "TEXT")
+
     # 2. Verify idempotent ALTER TABLE migration on a legacy pre-M10 generated_playlists table
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "legacy_m9.db"
@@ -519,11 +548,32 @@ def test_similarity_duration_shortfall_and_eligibility_guards():
     assert empty_res["tracks"] == []
     assert empty_res["shortfall"] is True
 
-    # 4. Eligibility filter: excludes quarantined, rights_unverified, silent /audio/*.mp3, and dislikes
+    # 3b. Duration-only shortfall: 15s clips cannot fill target_minutes=20 even when max_tracks=12
+    twenty_min_attempt = pg.generate_intelligent_playlist(
+        candidate_tracks=catalog_tracks,
+        target_minutes=20,
+        max_tracks=12,
+    )
+    assert twenty_min_attempt["size"] == 12
+    assert twenty_min_attempt["estimated_total_seconds"] == pytest.approx(180.0)
+    assert twenty_min_attempt["duration_target_met"] is False
+    assert twenty_min_attempt["shortfall"] is True
+
+    # 4. Eligibility filter: excludes quarantined, rights_unverified, silent /audio/*.mp3,
+    #    blocked spaced/hyphenated licenses, spotify provenance/URIs, SSRF/dangerous URLs, and dislikes
     dirty_pool = [
         _make_real_track("bad_quar", name="Bad Quarantined", artist="Bad 1", availability_state="quarantined"),
         _make_real_track("bad_unver", name="Bad Unverified", artist="Bad 2", availability_state="rights_unverified"),
         _make_real_track("bad_mp3", name="Silent Placeholder", artist="Bad 3", playback_url="/audio/fake_clip.mp3"),
+        _make_real_track("bad_mp3_qs", name="Silent Query", artist="Bad 3b", playback_url="/audio/clip.mp3?token=1"),
+        _make_real_track("bad_js", name="JS URI", artist="Bad 4a", playback_url="javascript:alert(1)"),
+        _make_real_track("bad_loop", name="Loopback URL", artist="Bad 4b", playback_url="http://127.0.0.1/x.mp3"),
+        _make_real_track("bad_meta", name="Metadata URL", artist="Bad 4c", playback_url="http://169.254.169.254/latest"),
+        {**_make_real_track("bad_nc_space", name="NC Spaced", artist="Bad 5a"), "license_id": "CC BY NC 4.0", "license": "CC BY NC 4.0"},
+        {**_make_real_track("bad_noncomm", name="NonComm", artist="Bad 5b"), "license_id": "NON-COMMERCIAL", "license": "NON-COMMERCIAL"},
+        {**_make_real_track("bad_noderiv", name="NoDeriv", artist="Bad 5c"), "license_id": "NO DERIVATIVES", "license": "NO DERIVATIVES"},
+        {**_make_real_track("bad_spot_src", name="SpotSrc", artist="Bad 6a"), "source_id": "spotify"},
+        {**_make_real_track("bad_spot_uri", name="SpotUri", artist="Bad 6b"), "uri": "spotify:track:1"},
         _make_real_track("bad_disliked_t", name="Disliked Song", artist="Good Artist"),
         _make_real_track("bad_disliked_a", name="Good Song", artist="Banned Artist"),
         _make_real_track("good_real", name="Clean Real Song", artist="Clean Artist"),

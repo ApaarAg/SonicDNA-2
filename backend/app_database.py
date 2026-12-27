@@ -9,14 +9,17 @@ Eliminates legacy MS SQL / pyodbc and provides robust pooling and native UUID su
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
+import re
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Mapping, Optional, Sequence
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -713,7 +716,12 @@ def init_db() -> None:
     create_new_module_tables()
 
 
+_SQL_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
 def _ensure_column(inspector: Any, table_name: str, column_name: str, ddl_type: str) -> None:
+    if not _SQL_IDENT_RE.match(table_name) or not _SQL_IDENT_RE.match(column_name):
+        raise ValueError(f"Invalid SQL identifier: {table_name}.{column_name}")
     if not inspector.has_table(table_name):
         return
     cols = {c["name"] for c in inspector.get_columns(table_name)}
@@ -1446,19 +1454,163 @@ _SENSITIVE_PERSISTENCE_SUBSTRINGS = (
 )
 
 
+_URL_FIELD_NAMES = frozenset({
+    "playback_url",
+    "preview_url",
+    "audio_url",
+    "local_audio_url",
+    "source_audio_url",
+    "license_url",
+    "source_url",
+    "external_url",
+    "image_url",
+    "album_image",
+    "album_art",
+    "spotify_url",
+})
+_URI_FIELD_NAMES = frozenset({"uri", "spotify_uri"})
+_SAFE_RELATIVE_AUDIO_PREFIXES = (
+    "/real-audio/",
+    "/real-assessment-audio/",
+    "/assessment-audio/",
+)
+_SECRET_QUERY_PARAM_NAMES = frozenset({
+    "access_token",
+    "refresh_token",
+    "token",
+    "auth_token",
+    "session_token",
+    "client_secret",
+    "client_id",
+    "api_key",
+    "apikey",
+    "password",
+    "secret",
+    "private_key",
+    "auth",
+})
+
+
+def _is_disallowed_ip_address(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_loopback
+        or ip_obj.is_private
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
+def _strip_secret_query_params(parsed: Any) -> str:
+    if not parsed.query and not parsed.fragment:
+        return urlunsplit(parsed)
+    filtered_q = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k.strip().lower() not in _SECRET_QUERY_PARAM_NAMES
+    ]
+    clean_query = urlencode(filtered_q, doseq=True)
+    frag = parsed.fragment or ""
+    if frag and any(tok in frag.lower() for tok in ("access_token=", "refresh_token=", "token=", "secret=", "password=", "api_key=")):
+        frag = ""
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, clean_query, frag))
+
+
+def _sanitize_url_value(value: Any, *, allow_urn: bool = False) -> Optional[str]:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if "\x00" in raw or "\\" in raw:
+        return None
+
+    low = raw.lower()
+    if allow_urn and low.startswith(("sonicdna:", "spotify:")):
+        if any(s in low for s in ("javascript:", "data:", "file:", "vbscript:", "/audio/")):
+            return None
+        if "?" in raw:
+            base, q = raw.split("?", 1)
+            filtered_q = [
+                (k, v)
+                for k, v in parse_qsl(q, keep_blank_values=True)
+                if k.strip().lower() not in _SECRET_QUERY_PARAM_NAMES
+            ]
+            return f"{base}?{urlencode(filtered_q, doseq=True)}" if filtered_q else base
+        return raw
+
+    # Relative local path handling
+    if raw.startswith("/") and not raw.startswith("//"):
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return None
+        path_low = parsed.path.lower()
+        if ".." in parsed.path.split("/"):
+            return None
+        if path_low.startswith("/audio/") or "/audio/" in path_low:
+            return None
+        if not path_low.startswith(_SAFE_RELATIVE_AUDIO_PREFIXES):
+            return None
+        return _strip_secret_query_params(parsed)
+
+    # Remote URL handling: allow ONLY public http:/https:
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return None
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    if host in {"localhost", "localhost.localdomain", "metadata.google.internal"} or host.endswith(
+        (".localhost", ".local", ".internal")
+    ):
+        return None
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None and _is_disallowed_ip_address(ip_obj):
+        return None
+
+    return _strip_secret_query_params(parsed)
+
+
 def _strip_sensitive_keys(value: Any) -> Any:
     if isinstance(value, Mapping):
         clean: Dict[str, Any] = {}
         for k, v in value.items():
-            k_norm = str(k).strip().lower()
+            k_str = str(k)
+            k_norm = k_str.strip().lower()
             if k_norm in _SENSITIVE_PERSISTENCE_KEYS or any(sub in k_norm for sub in _SENSITIVE_PERSISTENCE_SUBSTRINGS):
                 continue
-            clean[str(k)] = _strip_sensitive_keys(v)
+            if k_norm in _URL_FIELD_NAMES or k_norm.endswith("_url"):
+                clean[k_str] = _sanitize_url_value(v, allow_urn=False)
+                continue
+            if k_norm in _URI_FIELD_NAMES or k_norm.endswith("_uri"):
+                clean[k_str] = _sanitize_url_value(v, allow_urn=True)
+                continue
+            clean[k_str] = _strip_sensitive_keys(v)
         return clean
     if isinstance(value, list):
         return [_strip_sensitive_keys(item) for item in value]
     if isinstance(value, tuple):
         return [_strip_sensitive_keys(item) for item in value]
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low.startswith(("javascript:", "data:", "file:", "vbscript:")):
+            return None
     return value
 
 

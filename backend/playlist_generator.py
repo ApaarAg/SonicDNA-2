@@ -1,12 +1,25 @@
 import hashlib
+import ipaddress
 import math
 import os
 import random
 import re
 import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from urllib.parse import urlsplit
 
 from evaluation import evaluate_playlist
+
+try:
+    from catalog_pipeline import (
+        detect_blocked_license_tokens as _cp_detect_blocked_license_tokens,
+        detect_unverified_license_tokens as _cp_detect_unverified_license_tokens,
+        validate_remote_url as _cp_validate_remote_url,
+    )
+except Exception:  # pragma: no cover
+    _cp_detect_blocked_license_tokens = None  # type: ignore[assignment]
+    _cp_detect_unverified_license_tokens = None  # type: ignore[assignment]
+    _cp_validate_remote_url = None  # type: ignore[assignment]
 
 try:
     from spotify_service_fixed import normalize_artist_name, track_fingerprint
@@ -2666,6 +2679,65 @@ class PlaylistGenerator:
             "centroid_norm": centroid_norm,
         }
 
+    @staticmethod
+    def _m10_detect_blocked_license(lic_blob: str) -> List[str]:
+        if _cp_detect_blocked_license_tokens is not None:
+            return _cp_detect_blocked_license_tokens(lic_blob)
+        raw_lower = str(lic_blob or "").lower()
+        norm = re.sub(r"[-_/.,:;()+]+", " ", raw_lower)
+        norm = re.sub(r"\s+", " ", norm).strip()
+        blocked_toks = (
+            "-nc", "-nd", "by-nc", "by-nd", "cc by nc", "cc by nd",
+            "noncommercial", "non-commercial", "non commercial",
+            "noderivatives", "no-derivatives", "no derivatives", "spotify",
+        )
+        hits = [tok for tok in blocked_toks if tok in raw_lower or tok in norm]
+        if re.search(r"\bnc\b", norm) and "nc" not in hits:
+            hits.append("nc")
+        if re.search(r"\bnd\b", norm) and "nd" not in hits:
+            hits.append("nd")
+        return hits
+
+    @staticmethod
+    def _m10_detect_unverified_license(lic_blob: str) -> List[str]:
+        if _cp_detect_unverified_license_tokens is not None:
+            return _cp_detect_unverified_license_tokens(lic_blob)
+        raw_lower = str(lic_blob or "").lower()
+        norm = re.sub(r"[-_/.,:;()+]+", " ", raw_lower)
+        norm = re.sub(r"\s+", " ", norm).strip()
+        unverified_toks = (
+            "unverified", "rights_unverified", "rights unverified",
+            "unknown", "all rights reserved", "all-rights-reserved",
+            "proprietary", "copyrighted", "pending", "tbd",
+        )
+        return [tok for tok in unverified_toks if tok in raw_lower or tok in norm]
+
+    @staticmethod
+    def _m10_validate_remote_url(url: str) -> bool:
+        if _cp_validate_remote_url is not None:
+            ok, _ = _cp_validate_remote_url(url, resolve_dns=False)
+            return ok
+        try:
+            parsed = urlsplit(str(url or "").strip())
+        except ValueError:
+            return False
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return False
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host or host in {"localhost", "localhost.localdomain", "metadata.google.internal"} or host.endswith((".localhost", ".local", ".internal")):
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            return True
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return not (
+            ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local
+            or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified
+            or not ip_obj.is_global
+        )
+
     @classmethod
     def _m10_is_eligible_track(
         cls,
@@ -2677,19 +2749,67 @@ class PlaylistGenerator:
         if avail_state in cls._M10_DISALLOWED_STATES:
             return False
 
-        # Reject silent / placeholder / Spotify audio URLs
-        urls = [
-            str(track.get(k) or "").strip()
-            for k in ("playback_url", "audio_url", "preview_url", "local_audio_url", "source_audio_url")
-        ]
-        for u in urls:
-            low = u.lower()
-            if not low:
+        # Reject spotify / scdn.co across all metadata & identifier fields
+        if any(track.get(k) for k in ("spotify_uri", "spotify_id", "spotify_url")):
+            return False
+        for meta_key in (
+            "source_id",
+            "provenance",
+            "source",
+            "uri",
+            "spotify_uri",
+            "spotify_id",
+            "spotify_url",
+            "external_url",
+            "track_id",
+            "id",
+            "playback_url",
+            "preview_url",
+            "audio_url",
+            "local_audio_url",
+            "source_audio_url",
+            "source_url",
+        ):
+            val_low = str(track.get(meta_key) or "").strip().lower()
+            if val_low and ("spotify" in val_low or "scdn.co" in val_low):
+                return False
+
+        # Validate all audio & metadata URLs against placeholders, dangerous schemes, and SSRF targets
+        audio_url_keys = {"playback_url", "audio_url", "preview_url", "local_audio_url", "source_audio_url"}
+        all_url_keys = (
+            "playback_url",
+            "audio_url",
+            "preview_url",
+            "local_audio_url",
+            "source_audio_url",
+            "external_url",
+            "source_url",
+            "license_url",
+        )
+        safe_rel_prefixes = ("/real-audio/", "/real-assessment-audio/", "/assessment-audio/")
+        for key in all_url_keys:
+            raw_u = str(track.get(key) or "").strip()
+            if not raw_u:
                 continue
-            if "spotify" in low or "scdn.co" in low:
+            if "\x00" in raw_u or "\\" in raw_u:
                 return False
-            if "/audio/" in low and low.endswith(".mp3"):
+            try:
+                parsed = urlsplit(raw_u)
+            except ValueError:
                 return False
+            path_low = (parsed.path or "").lower()
+            if path_low.startswith("/audio/") or "/audio/" in path_low:
+                return False
+            if parsed.scheme:
+                if parsed.scheme.lower() not in {"http", "https"}:
+                    return False
+                if not cls._m10_validate_remote_url(raw_u):
+                    return False
+            else:
+                if raw_u.startswith("//") or ".." in parsed.path.split("/"):
+                    return False
+                if key in audio_url_keys and raw_u.startswith("/") and not path_low.startswith(safe_rel_prefixes):
+                    return False
 
         dsp = track.get("dsp_metrics")
         if isinstance(dsp, Mapping) and dsp.get("is_silent") is True:
@@ -2702,15 +2822,14 @@ class PlaylistGenerator:
             except (TypeError, ValueError):
                 return False
 
-        # Reject non-commercial / unverified blocked licenses if raw record passed
+        # Reject non-commercial / unverified blocked licenses via shared catalog_pipeline guards
         lic_blob = " ".join(
             str(track.get(k) or "")
             for k in ("license_id", "license", "usage_rights", "license_url")
-        ).upper()
-        if any(tok in lic_blob for tok in ("CC-BY-NC", "BY-NC", "-NC", "-ND", "NONCOMMERCIAL", "NO-DERIVS", "ALL RIGHTS RESERVED")):
-            return False
-        if any(track.get(k) for k in ("spotify_uri", "spotify_id", "spotify_url")):
-            return False
+        ).strip()
+        if lic_blob:
+            if cls._m10_detect_blocked_license(lic_blob) or cls._m10_detect_unverified_license(lic_blob):
+                return False
 
         # Disliked track & artist filter
         for k in ("track_id", "id", "track_name", "name", "uri"):
@@ -3494,7 +3613,10 @@ class PlaylistGenerator:
             "tracks": formatted_tracks,
             "size": len(formatted_tracks),
             "max_tracks": max_tracks,
-            "shortfall": len(formatted_tracks) < max_tracks and (target_minutes is None or duration_target_met is False),
+            "shortfall": (
+                len(formatted_tracks) < max_tracks
+                and (target_minutes is None or duration_target_met is False)
+            ) or (duration_target_met is False),
             "energy_progression": prog_mode,
             "mood": mood_norm,
             "activity": activity_norm,
