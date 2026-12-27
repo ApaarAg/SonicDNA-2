@@ -160,7 +160,10 @@ def test_live_nl_discovery_deterministic_ranking_and_secret_safety(caplog: pytes
             assert res.status_code == 200, res.text
             data = res.json()
             assert data["track_count"] == len(data["tracks"])
-            assert data["track_count"] >= 1
+            assert data["track_count"] >= 1, (
+                f"Expected >=1 tracks from NL discovery; got track_count={data['track_count']} "
+                f"intent={data.get('intent')}"
+            )
             for track in data["tracks"]:
                 assert track["track_id"] in playable_ids
                 assert track["asset_class"] == "verified_real_recording"

@@ -972,14 +972,14 @@ class GeminiProviderAdapter:
         }
 
     _PREFERRED_FLASH_MODELS: Tuple[str, ...] = (
-        "gemini-2.5-flash-lite",
         "gemini-3.5-flash-lite",
-        "gemini-2.0-flash",
         "gemini-3.5-flash",
         "gemini-3.6-flash",
         "gemini-3.8-flash",
         "gemini-3-flash-preview",
         "gemini-3.0-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
     )
 
     _EXCLUDED_MODEL_TOKENS: Tuple[str, ...] = (
@@ -1716,11 +1716,17 @@ class GeminiProviderAdapter:
             resp.prompt_injection_detected = bool(resp.prompt_injection_detected or injection_detected)
             if not resp.sanitized_focus.strip():
                 resp.sanitized_focus = sanitized_query
+            if resp.language and resp.language.strip().lower() in {"any", "all", "none", "null", "unspecified"}:
+                resp.language = None
             return resp
 
         prompt = (
             "Parse this sanitized listener music request into structured musical intent.\n"
             f"Allowed target_dimensions keys ONLY: {json.dumps(list(CANONICAL_MUSICAL_DIMENSIONS))}\n"
+            "Prefer canonical genres from: "
+            '["ambient", "chiptune", "classical", "electronic", "folk", "indie", "jazz", "latin", "lo-fi", "rock", "world"].\n'
+            "Set language to null unless a spoken/lyric language is explicitly requested (or strictly instrumental/wordless is asked); "
+            "for 'minimal vocals', set vocal_preference='minimal_vocal' and leave language=null.\n"
             "Do NOT invent track titles, URLs, or unknown dimension keys.\n"
             f"Sanitized Request: {sanitized_query}\n"
             f"Listener Profile Summary: {json.dumps(clean_profile)}"

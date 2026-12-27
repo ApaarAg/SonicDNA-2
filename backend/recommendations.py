@@ -1789,7 +1789,10 @@ class RecommendationService:
                 matched_genre = False
                 for g in req_genres:
                     g_words = {w for w in g.split() if w}
-                    if any(g == nt or g in nt for nt in norm_primary) or (g_words and g_words.issubset(primary_words)):
+                    if (
+                        any(g == nt or g in nt or (nt in g_words) for nt in norm_primary)
+                        or (g_words and g_words.issubset(primary_words))
+                    ):
                         matched_genre = True
                         break
                     if any(g == nt for nt in norm_secondary):
