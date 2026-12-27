@@ -228,7 +228,8 @@ def test_playback_resolve_security_and_disk_verification():
             assert body["availability_state"] == "quarantined"
 
 
-def test_playback_report_error_and_recover_auth_and_state_transitions():
+def test_playback_report_error_and_recover_auth_and_state_transitions(monkeypatch: pytest.MonkeyPatch):
+    admin_secret = "m9-test-admin-secret"
     with TestClient(main.app) as client:
         # Unauthenticated report-error and recover MUST be rejected (prevents catalog DoS)
         assert (
@@ -246,55 +247,165 @@ def test_playback_report_error_and_recover_auth_and_state_transitions():
             == 401
         )
 
-        token, _ = _create_authed_user(client)
+        token_a, uid_a = _create_authed_user(client)
+        token_b, _ = _create_authed_user(client)
+        original_rec = main.playback_service.get_record("real_cat_02") or {}
+        original_url = original_rec.get("playback_url", "/real-audio/real_cat_02.wav")
 
         # Unknown track -> 404
         assert (
             client.post(
                 "/playback/report-error",
-                json={"session_token": token, "track_id": "nonexistent_track"},
+                json={"session_token": token_a, "track_id": "nonexistent_track"},
             ).status_code
             == 404
         )
 
         try:
-            # Report error transitions track to temporarily_unavailable
+            # 1. Cross-user DoS isolation: User A reports error -> User A sees temporarily_unavailable,
+            #    while User B (and anonymous /playback/resolve) STILL sees verified_playable.
             err_res = client.post(
                 "/playback/report-error",
-                json={"session_token": token, "track_id": "real_cat_02", "reason": "http_503_upstream"},
+                json={"session_token": token_a, "track_id": "real_cat_02", "reason": "http_503_upstream"},
             )
             assert err_res.status_code == 200, err_res.text
             assert err_res.json()["availability_state"] == "temporarily_unavailable"
             assert err_res.json()["playable"] is False
             assert err_res.json()["playback_url"] is None
 
-            resolved_down = client.post("/playback/resolve", json={"track_id": "real_cat_02"})
-            assert resolved_down.status_code == 200
-            assert resolved_down.json()["availability_state"] == "temporarily_unavailable"
-            assert resolved_down.json()["playable"] is False
+            resolved_user_a = client.post(
+                "/playback/resolve",
+                json={"session_token": token_a, "track_id": "real_cat_02"},
+            )
+            assert resolved_user_a.status_code == 200
+            assert resolved_user_a.json()["availability_state"] == "temporarily_unavailable"
+            assert resolved_user_a.json()["playable"] is False
 
-            # Unsafe recovery URL must be rejected with 400 and not poison catalog
-            unsafe_rec = client.post(
+            resolved_user_b = client.post(
+                "/playback/resolve",
+                json={"session_token": token_b, "track_id": "real_cat_02"},
+            )
+            assert resolved_user_b.status_code == 200
+            assert resolved_user_b.json()["availability_state"] == "verified_playable"
+            assert resolved_user_b.json()["playable"] is True
+            assert resolved_user_b.json()["playback_url"] == "/real-audio/real_cat_02.wav"
+
+            resolved_anon = client.post("/playback/resolve", json={"track_id": "real_cat_02"})
+            assert resolved_anon.status_code == 200
+            assert resolved_anon.json()["availability_state"] == "verified_playable"
+            assert resolved_anon.json()["playable"] is True
+
+            # 2. Non-admin calling /playback/recover with new_playback_url or custom availability_state
+            #    MUST be rejected (401/403) even when SONICDNA_ADMIN_TOKEN is unset or set.
+            monkeypatch.delenv("SONICDNA_ADMIN_TOKEN", raising=False)
+            assert (
+                client.post(
+                    "/playback/recover",
+                    json={
+                        "session_token": token_a,
+                        "track_id": "real_cat_02",
+                        "new_playback_url": "https://archive.org/download/test/alt.wav",
+                    },
+                ).status_code
+                in (401, 403)
+            )
+            assert (
+                client.post(
+                    "/playback/recover",
+                    json={
+                        "session_token": token_a,
+                        "track_id": "real_cat_02",
+                        "new_availability_state": "quarantined",
+                    },
+                ).status_code
+                in (401, 403)
+            )
+
+            monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", admin_secret)
+            assert (
+                client.post(
+                    "/playback/recover",
+                    json={
+                        "session_token": token_a,
+                        "track_id": "real_cat_02",
+                        "new_playback_url": "https://archive.org/download/test/alt.wav",
+                    },
+                ).status_code
+                in (401, 403)
+            )
+            assert (
+                client.post(
+                    "/playback/recover",
+                    headers={"X-Admin-Token": "wrong-admin-token"},
+                    json={
+                        "session_token": token_a,
+                        "track_id": "real_cat_02",
+                        "new_availability_state": "metadata_only",
+                    },
+                ).status_code
+                in (401, 403)
+            )
+
+            # 3. Normal user clean recovery (no URL/state mutation) clears ONLY (user_a, track_id)
+            rec_user_a = client.post(
                 "/playback/recover",
+                json={"session_token": token_a, "track_id": "real_cat_02"},
+            )
+            assert rec_user_a.status_code == 200, rec_user_a.text
+            assert rec_user_a.json()["availability_state"] == "verified_playable"
+            assert rec_user_a.json()["playable"] is True
+            assert rec_user_a.json()["playback_url"] == "/real-audio/real_cat_02.wav"
+
+            # 4. Admin calling /playback/recover rejects unsafe SSRF/XSS/Spotify URLs & invalid states (400)
+            for bad_url in (
+                "javascript:alert(1)",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://127.0.0.1:8080/internal.wav",
+                "https://open.spotify.com/track/123",
+            ):
+                unsafe_rec = client.post(
+                    "/playback/recover",
+                    headers={"X-Admin-Token": admin_secret},
+                    json={
+                        "session_token": token_a,
+                        "track_id": "real_cat_02",
+                        "new_playback_url": bad_url,
+                    },
+                )
+                assert unsafe_rec.status_code == 400, f"Expected 400 for {bad_url}, got {unsafe_rec.status_code}"
+
+            bad_state_rec = client.post(
+                "/playback/recover",
+                headers={"X-Admin-Token": admin_secret},
                 json={
-                    "session_token": token,
+                    "session_token": token_a,
                     "track_id": "real_cat_02",
-                    "new_playback_url": "javascript:alert(1)",
+                    "new_availability_state": "invented_state",
                 },
             )
-            assert unsafe_rec.status_code == 400
+            assert bad_state_rec.status_code == 400
 
-            # Clean recovery restores verified_playable
-            rec_res = client.post(
+            # 5. Admin calling /playback/recover with valid HTTPS URL succeeds
+            good_admin_rec = client.post(
                 "/playback/recover",
-                json={"session_token": token, "track_id": "real_cat_02"},
+                headers={"X-Admin-Token": admin_secret},
+                json={
+                    "session_token": token_a,
+                    "track_id": "real_cat_02",
+                    "new_playback_url": "https://archive.org/download/sonicdna_sample/real_cat_02.wav",
+                },
             )
-            assert rec_res.status_code == 200, rec_res.text
-            assert rec_res.json()["availability_state"] == "verified_playable"
-            assert rec_res.json()["playable"] is True
-            assert rec_res.json()["playback_url"] == "/real-audio/real_cat_02.wav"
+            assert good_admin_rec.status_code == 200, good_admin_rec.text
+            assert good_admin_rec.json()["availability_state"] == "verified_playable"
+            assert good_admin_rec.json()["playable"] is True
+            assert good_admin_rec.json()["playback_url"] == "https://archive.org/download/sonicdna_sample/real_cat_02.wav"
         finally:
-            main.playback_service.recover_track("real_cat_02")
+            main.playback_service.recover_track(
+                "real_cat_02",
+                new_playback_url=original_url,
+                new_availability_state="verified_playable",
+            )
+            main.playback_service.recover_track("real_cat_02", user_id=uid_a)
 
 
 def test_assessment_real_music_default_synthetic_option_and_back_compat():
@@ -321,12 +432,13 @@ def test_assessment_real_music_default_synthetic_option_and_back_compat():
     with TestClient(main.app) as client:
         token, _ = _create_authed_user(client)
 
-        # Invalid audio_source -> 400
-        bad_start = client.post(
-            "/assessment/start",
-            json={"session_token": token, "audio_source": "fabricated_source"},
-        )
-        assert bad_start.status_code == 400
+        # Invalid / empty / whitespace audio_source -> 400
+        for bad_src in ("fabricated_source", "", "   "):
+            bad_start = client.post(
+                "/assessment/start",
+                json={"session_token": token, "audio_source": bad_src},
+            )
+            assert bad_start.status_code == 400, f"Expected 400 for audio_source={bad_src!r}"
 
         # Default start -> real_music with M9 provenance fields on clip_a & clip_b
         start_real = client.post(
@@ -535,4 +647,86 @@ def test_real_music_30_comparisons_and_honest_fallback(tmp_path, monkeypatch):
     fb_clips = aa.load_assessment_catalog(audio_source="real_music", allow_synthetic_fallback=True)
     assert len(fb_clips) == 24
     assert all(c.experiment_tier == "synthetic_controlled_fallback" for c in fb_clips)
+
+
+def test_validation_cache_headers_regional_real_priority_fallback_and_ready_state():
+    with TestClient(main.app) as client:
+        # 1. /validation/summary and /validation/info include Cache-Control: no-store
+        for path in ("/validation/info", "/validation/summary"):
+            res = client.get(path)
+            assert res.status_code == 200, f"{path} failed: {res.text}"
+            assert res.headers.get("cache-control") == "no-store", f"{path} headers: {res.headers}"
+
+        # 2. Regional recommendations still keep verified_real_recording at index 0 across all 5 modes
+        token, uid = _create_authed_user(client)
+        _bootstrap_profile_via_real_assessment(client, token, min_cmp=8)
+        for mode in (
+            "comfort",
+            "adjacent_discovery",
+            "cultural_exploration",
+            "experimental_discovery",
+            "mood_discovery",
+        ):
+            rec_res = client.post(
+                "/recommendations/generate",
+                json={
+                    "user_id": uid,
+                    "session_token": token,
+                    "mode": mode,
+                    "region": "japanese",
+                    "mood": "calm" if mode == "mood_discovery" else None,
+                    "use_cache": False,
+                },
+            )
+            assert rec_res.status_code == 200, rec_res.text
+            tracks = rec_res.json()["tracks"]
+            assert len(tracks) >= 8
+            assert tracks[0]["asset_class"] == "verified_real_recording", f"{mode} regional index 0: {tracks[0]}"
+            assert tracks[0]["playable_real_audio"] is True
+
+        # 3. Fallback tracks & _normalize_user_recommendation_track strip silent/illustrative URLs
+        fb = main._fallback_recommendations(2, "global_english", 5, "test_reason")
+        assert len(fb["tracks"]) == 5
+        for raw_t in fb["tracks"]:
+            assert raw_t["preview_url"] is None
+            assert raw_t["playback_url"] is None
+            assert raw_t["playable"] is False
+            assert raw_t["playable_real_audio"] is False
+            assert raw_t["asset_class"] == "illustrative_metadata"
+            assert raw_t["availability_state"] == "metadata_only"
+
+            norm_t = main._normalize_user_recommendation_track(raw_t, 0)
+            assert norm_t["preview_url"] is None
+            assert norm_t["playback_url"] is None
+            assert norm_t["playable"] is False
+            assert norm_t["playable_real_audio"] is False
+            assert norm_t["asset_class"] == "illustrative_metadata"
+            assert norm_t["availability_state"] == "metadata_only"
+
+        # 4. GET /assessment/state/{id} returns next_step="ready_to_complete" once stopping criteria met
+        start = client.post(
+            "/assessment/start",
+            json={"session_token": token, "min_comparisons": 1, "max_comparisons": 1},
+        )
+        assert start.status_code == 200, start.text
+        s_json = start.json()
+        aid = s_json["assessment_id"]
+        cmp_res = client.post(
+            "/assessment/compare",
+            json={
+                "session_token": token,
+                "assessment_id": aid,
+                "clip_a_id": s_json["pair"]["clip_a"]["clip_id"],
+                "clip_b_id": s_json["pair"]["clip_b"]["clip_id"],
+                "response": "prefer_a",
+            },
+        )
+        assert cmp_res.status_code == 200, cmp_res.text
+        assert cmp_res.json()["next_step"] == "ready_to_complete"
+
+        state_res = client.get(f"/assessment/state/{aid}", params={"session_token": token})
+        assert state_res.status_code == 200, state_res.text
+        assert state_res.json()["next_step"] == "ready_to_complete"
+        assert state_res.json()["pair"] is None
+
 

@@ -1896,6 +1896,26 @@ class RecommendationService:
                 _try_add(item, max_per_artist=16)
             return selected
 
+        def _is_verified_real(item_tuple) -> bool:
+            tr = item_tuple[5]
+            return (
+                not bool(item_tuple[1])
+                and tr.get("asset_class") == "verified_real_recording"
+                and str(tr.get("availability_state") or "").lower() in {"verified_playable", "verified_preview_only"}
+                and bool(tr.get("playable_real_audio"))
+            )
+
+        real_pool = [item for item in pool if _is_verified_real(item)]
+        real_seed_cap = (
+            min(4, limit)
+            if (mode == "cultural_exploration" or (target_ind_region and target_ind_region != "global_english"))
+            else limit
+        )
+        for item in real_pool:
+            if len(selected) >= real_seed_cap:
+                break
+            _try_add(item, max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
+
         # Cultural exploration without a single target region: encourage multi-region diversity
         if mode == "cultural_exploration" and (not target_ind_region or target_ind_region == "global_english"):
             for item in pool:
