@@ -1,6 +1,7 @@
 name: SonicDNA-2 CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, master, "recovery/**"]
   pull_request:
@@ -112,7 +113,7 @@ jobs:
 
   gemini-live-integration:
     needs: backend-and-frontend
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
 
     steps:
