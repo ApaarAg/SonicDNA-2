@@ -499,7 +499,10 @@ def test_ci_workflow_and_env_templates_contract():
     assert "pytest --ignore=test_live_e2e_suite.py" in ci_text
     assert "test_m10_gemini_and_nl.py" in ci_text
     assert "gemini-live-integration" in ci_text
-    assert "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository" in ci_text
+    assert (
+        "github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)"
+        in ci_text
+    )
     assert "${{ secrets.GEMINI_API_KEY }}" in ci_text
     assert "test_m10_gemini_live.py" in ci_text
 

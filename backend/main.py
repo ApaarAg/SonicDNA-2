@@ -890,6 +890,9 @@ def _extract_session_token(
             token = auth_header[7:].strip()
             if token:
                 return token
+        x_tok = (request.headers.get("x-session-token") or "").strip()
+        if x_tok:
+            return x_tok
     return None
 
 
