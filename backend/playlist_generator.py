@@ -2855,20 +2855,30 @@ class PlaylistGenerator:
         dims: Mapping[str, float],
     ) -> bool:
         if req_genres:
-            raw_tags = [
+            primary_tags = [
                 track.get("genre"),
                 track.get("subgenre"),
                 *(track.get("genres") or [] if isinstance(track.get("genres"), (list, tuple)) else [track.get("genres")]),
-                *(track.get("mood_tags") or [] if isinstance(track.get("mood_tags"), (list, tuple)) else []),
             ]
-            norm_tags = [cls._m10_norm_token(t) for t in raw_tags if t]
-            raw_text = " ".join(str(t).lower() for t in raw_tags if t)
+            secondary_tags = list(track.get("mood_tags") or []) if isinstance(track.get("mood_tags"), (list, tuple)) else []
+            norm_primary = [cls._m10_norm_token(t) for t in primary_tags if t]
+            norm_secondary = [cls._m10_norm_token(t) for t in secondary_tags if t]
+            primary_words = {
+                word
+                for tag in primary_tags
+                if tag
+                for word in str(tag).lower().replace("-", " ").split()
+            }
             matched = False
             for g in req_genres:
                 ng = cls._m10_norm_token(g)
+                g_words = set(str(g).lower().replace("-", " ").split())
                 if not ng:
                     continue
-                if any(ng == nt or ng in nt for nt in norm_tags) or g.lower() in raw_text:
+                if any(ng == nt for nt in norm_primary) or (g_words and g_words.issubset(primary_words)):
+                    matched = True
+                    break
+                if any(ng == nt for nt in norm_secondary):
                     matched = True
                     break
             if not matched:

@@ -551,7 +551,7 @@ def test_similarity_duration_shortfall_and_eligibility_guards():
 
     # 3b. Duration-only shortfall: 15s clips cannot fill target_minutes=20 even when max_tracks=12
     twenty_min_attempt = pg.generate_intelligent_playlist(
-        candidate_tracks=catalog_tracks,
+        candidate_tracks=core_preview_tracks,
         target_minutes=20,
         max_tracks=12,
     )
