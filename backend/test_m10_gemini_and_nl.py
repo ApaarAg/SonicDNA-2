@@ -512,3 +512,46 @@ def test_ci_workflow_and_env_templates_contract():
         assert "GEMINI_MODEL=gemini-2.5-flash" in env_text
         assert "# GROQ_API_KEY=" in env_text
         assert "# OPENROUTER_API_KEY=" in env_text
+
+
+def test_model_404_resolves_active_flash_model_without_burning_retries():
+    seen_models: List[str] = []
+
+    class _ModelNotFoundErr(Exception):
+        status_code = 404
+
+    class _Models:
+        def generate_content(self, model, contents, config):
+            seen_models.append(model)
+            if model == "gemini-2.5-flash":
+                raise _ModelNotFoundErr("404 models/gemini-2.5-flash is not found")
+            return SimpleNamespace(
+                text=json.dumps({
+                    "ok": True,
+                    "status": "ping",
+                }),
+                usage_metadata=SimpleNamespace(prompt_token_count=12, candidates_token_count=8),
+            )
+
+        def list(self):
+            return [
+                SimpleNamespace(name="models/text-embedding-004", supported_actions=["embedContent"]),
+                SimpleNamespace(name="models/gemini-3.5-flash-lite", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.5-pro", supported_actions=["generateContent"]),
+            ]
+
+    adapter = GeminiProviderAdapter(
+        api_key="test-key",
+        model="gemini-2.5-flash",
+        max_retries=0,
+        client=SimpleNamespace(models=_Models()),
+    )
+    conn = adapter.verify_live_connectivity()
+    assert conn["ok"] is True
+    assert conn["status"] == "verified"
+    assert conn["configured_model"] == "gemini-2.5-flash"
+    assert conn["model"] == "gemini-3.5-flash-lite"
+    assert seen_models == ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    assert adapter.get_status()["configured_model"] == "gemini-2.5-flash"
+    assert adapter.get_status()["model"] == "gemini-3.5-flash-lite"
+

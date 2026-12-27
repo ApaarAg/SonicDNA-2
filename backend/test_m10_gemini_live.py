@@ -65,12 +65,20 @@ def test_live_gemini_connectivity_and_nl_intent(caplog: pytest.LogCaptureFixture
 
     with caplog.at_level("INFO"):
         connectivity = adapter.verify_live_connectivity()
-        assert connectivity["ok"] is True, (
-            f"Live connectivity failed with status={connectivity.get('status')} "
-            f"error_code={connectivity.get('error_code')}"
-        )
+        if not connectivity["ok"]:
+            listed: list[str] = []
+            try:
+                listed = [str(getattr(m, "name", "")) for m in adapter.client.models.list()][:20]
+            except Exception as list_exc:
+                listed = [f"models.list failed: {type(list_exc).__name__}"]
+            pytest.fail(
+                f"Live connectivity failed: status={connectivity.get('status')} "
+                f"error_code={connectivity.get('error_code')} "
+                f"configured_model={connectivity.get('configured_model')} "
+                f"active_model={connectivity.get('model')} available_models={listed}"
+            )
         assert connectivity["status"] == "verified"
-        assert connectivity["model"] == expected_model
+        assert connectivity["configured_model"] == expected_model
         assert adapter.get_status()["auth_status"] == "verified"
 
         intent = adapter.parse_nl_music_request(
@@ -84,8 +92,22 @@ def test_live_gemini_connectivity_and_nl_intent(caplog: pytest.LogCaptureFixture
 
         logs = adapter.get_usage_logs()
         assert logs[-1].status == "ok"
-        assert logs[-1].model == expected_model
+        assert logs[-1].model == adapter.model
         assert (logs[-1].prompt_tokens + logs[-1].output_tokens) > 0
+        print(
+            "LIVE_GEMINI_RESULT "
+            + json.dumps(
+                {
+                    "configured_model": connectivity.get("configured_model"),
+                    "active_model": adapter.model,
+                    "latency_ms": connectivity.get("latency_ms"),
+                    "prompt_tokens": logs[-1].prompt_tokens,
+                    "output_tokens": logs[-1].output_tokens,
+                    "intent_activity": intent.activity,
+                    "intent_genres": intent.genres,
+                }
+            )
+        )
 
     serialized = json.dumps(
         {

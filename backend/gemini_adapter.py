@@ -463,7 +463,7 @@ def _extract_status_code(exc: Exception) -> Optional[int]:
             return val
         if isinstance(val, str) and val.isdigit():
             return int(val)
-    match = re.search(r"\b(401|403|429|500|502|503|504)\b", str(exc))
+    match = re.search(r"\b(401|403|404|429|500|502|503|504)\b", str(exc))
     if match:
         return int(match.group(1))
     return None
@@ -913,6 +913,8 @@ class GeminiProviderAdapter:
             else (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or None)
         )
         self.model: str = (model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+        self.configured_model: str = self.model
+        self._tried_fallback_models: set[str] = {self.model}
 
         raw_timeout = timeout_seconds if timeout_seconds is not None else os.getenv("GEMINI_TIMEOUT_SECONDS", "12.0")
         try:
@@ -964,9 +966,97 @@ class GeminiProviderAdapter:
             "configured": self.is_configured,
             "sdk_available": _GENAI_AVAILABLE,
             "model": self.model,
+            "configured_model": self.configured_model,
             "auth_status": self.auth_status,
             "last_error_code": self.last_error_code,
         }
+
+    _PREFERRED_FLASH_MODELS: Tuple[str, ...] = (
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    )
+
+    _EXCLUDED_MODEL_TOKENS: Tuple[str, ...] = (
+        "embedding",
+        "imagen",
+        "veo",
+        "tts",
+        "aqa",
+        "audio",
+        "robotics",
+        "computer-use",
+        "deep-research",
+    )
+
+    def _discover_fallback_models(self) -> List[str]:
+        """List active generateContent Gemini models available to this API key."""
+        list_fn = getattr(getattr(self.client, "models", None), "list", None)
+        if not callable(list_fn):
+            return []
+        try:
+            raw_models = list(list_fn())
+        except Exception as exc:
+            logger.warning("gemini_models_list_failed err=%s", type(exc).__name__)
+            return []
+
+        available: List[str] = []
+        for m in raw_models:
+            raw_name = str(getattr(m, "name", "") or "").strip()
+            if not raw_name:
+                continue
+            model_id = raw_name[len("models/"):] if raw_name.startswith("models/") else raw_name
+            low = model_id.lower()
+            if "gemini" not in low:
+                continue
+            if any(tok in low for tok in self._EXCLUDED_MODEL_TOKENS):
+                continue
+            actions = getattr(m, "supported_actions", None)
+            if actions is not None:
+                actions_low = {str(a).lower() for a in actions}
+                if actions_low and "generatecontent" not in actions_low and "generate_content" not in actions_low:
+                    continue
+            if model_id not in self._tried_fallback_models:
+                available.append(model_id)
+
+        if not available:
+            return []
+
+        preferred_rank = {name: idx for idx, name in enumerate(self._PREFERRED_FLASH_MODELS)}
+
+        def _sort_key(mid: str) -> Tuple[int, int, str]:
+            low = mid.lower()
+            if mid in preferred_rank:
+                return (0, preferred_rank[mid], mid)
+            is_flash = 0 if "flash" in low else 1
+            is_exp = 1 if ("exp" in low or "preview" in low or "latest" in low) else 0
+            return (1 + is_flash, is_exp, mid)
+
+        return sorted(dict.fromkeys(available), key=_sort_key)
+
+    def _try_switch_model_on_404(self, exc: Exception) -> bool:
+        """If the configured model returns HTTP 404, switch once to an available model."""
+        if _extract_status_code(exc) != 404:
+            return False
+        self._tried_fallback_models.add(self.model)
+        candidates = self._discover_fallback_models()
+        if not candidates:
+            return False
+        previous = self.model
+        next_model = candidates[0]
+        self.model = next_model
+        self._tried_fallback_models.add(next_model)
+        logger.warning(
+            "gemini_model_404_fallback from_model=%s to_model=%s",
+            previous,
+            next_model,
+        )
+        return True
 
     def _apply_error_state(self, status_label: str, error_code: Optional[str]) -> None:
         self.last_error_code = error_code
@@ -995,70 +1085,81 @@ class GeminiProviderAdapter:
             }
 
         started = time.perf_counter()
-        try:
-            response = self._invoke_with_timeout(
-                prompt='Respond with JSON matching {"ok": true, "status": "ping"}.',
-                system_instruction="Return only valid JSON matching the requested schema.",
-                temperature=0.0,
-                response_schema=_ConnectivityPingResponse,
-            )
-            raw_text = (getattr(response, "text", None) or "").strip()
-            if not raw_text:
-                raise ValueError("Empty ping response")
-            _ConnectivityPingResponse.model_validate(json.loads(raw_text))
-            latency_ms = (time.perf_counter() - started) * 1000.0
-            p_tok, o_tok = _extract_token_counts(response)
-            self.auth_status = "verified"
-            self.last_error_code = None
-            self._record_usage(
-                task="verify_live_connectivity",
-                prompt_tokens=p_tok,
-                output_tokens=o_tok,
-                latency_ms=latency_ms,
-                status="ok",
-            )
-            return {
-                "ok": True,
-                "status": "verified",
-                "model": self.model,
-                "latency_ms": round(latency_ms, 2),
-                "error_code": None,
-            }
-        except ValueError:
-            latency_ms = (time.perf_counter() - started) * 1000.0
-            self._apply_error_state("error", "validation_error")
-            self._record_usage(
-                task="verify_live_connectivity",
-                prompt_tokens=0,
-                output_tokens=0,
-                latency_ms=latency_ms,
-                status="validation_error",
-            )
-            return {
-                "ok": False,
-                "status": self.auth_status,
-                "model": self.model,
-                "latency_ms": round(latency_ms, 2),
-                "error_code": self.last_error_code,
-            }
-        except Exception as exc:
-            latency_ms = (time.perf_counter() - started) * 1000.0
-            status_label, _, err_code = _classify_error(exc)
-            self._apply_error_state(status_label, err_code)
-            self._record_usage(
-                task="verify_live_connectivity",
-                prompt_tokens=0,
-                output_tokens=0,
-                latency_ms=latency_ms,
-                status=status_label,
-            )
-            return {
-                "ok": False,
-                "status": self.auth_status,
-                "model": self.model,
-                "latency_ms": round(latency_ms, 2),
-                "error_code": self.last_error_code,
-            }
+        last_error_exc: Optional[Exception] = None
+        for _ in range(4):
+            try:
+                response = self._invoke_with_timeout(
+                    prompt='Respond with JSON matching {"ok": true, "status": "ping"}.',
+                    system_instruction="Return only valid JSON matching the requested schema.",
+                    temperature=0.0,
+                    response_schema=_ConnectivityPingResponse,
+                )
+                raw_text = (getattr(response, "text", None) or "").strip()
+                if not raw_text:
+                    raise ValueError("Empty ping response")
+                _ConnectivityPingResponse.model_validate(json.loads(raw_text))
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                p_tok, o_tok = _extract_token_counts(response)
+                self.auth_status = "verified"
+                self.last_error_code = None
+                self._record_usage(
+                    task="verify_live_connectivity",
+                    prompt_tokens=p_tok,
+                    output_tokens=o_tok,
+                    latency_ms=latency_ms,
+                    status="ok",
+                )
+                return {
+                    "ok": True,
+                    "status": "verified",
+                    "model": self.model,
+                    "configured_model": self.configured_model,
+                    "latency_ms": round(latency_ms, 2),
+                    "error_code": None,
+                }
+            except ValueError:
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                self._apply_error_state("error", "validation_error")
+                self._record_usage(
+                    task="verify_live_connectivity",
+                    prompt_tokens=0,
+                    output_tokens=0,
+                    latency_ms=latency_ms,
+                    status="validation_error",
+                )
+                return {
+                    "ok": False,
+                    "status": self.auth_status,
+                    "model": self.model,
+                    "configured_model": self.configured_model,
+                    "latency_ms": round(latency_ms, 2),
+                    "error_code": self.last_error_code,
+                }
+            except Exception as exc:
+                last_error_exc = exc
+                if self._try_switch_model_on_404(exc):
+                    continue
+                break
+
+        assert last_error_exc is not None
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        status_label, _, err_code = _classify_error(last_error_exc)
+        self._apply_error_state(status_label, err_code)
+        self._record_usage(
+            task="verify_live_connectivity",
+            prompt_tokens=0,
+            output_tokens=0,
+            latency_ms=latency_ms,
+            status=status_label,
+        )
+        return {
+            "ok": False,
+            "status": self.auth_status,
+            "model": self.model,
+            "configured_model": self.configured_model,
+            "latency_ms": round(latency_ms, 2),
+            "error_code": self.last_error_code,
+        }
 
     def _record_usage(
         self,
@@ -1168,9 +1269,10 @@ class GeminiProviderAdapter:
         started = time.perf_counter()
         last_status = "error"
         last_error_code = "error"
-        total_attempts = 1 + self.max_retries
+        attempt = 0
+        model_switches = 0
 
-        for attempt in range(total_attempts):
+        while attempt <= self.max_retries:
             try:
                 response = self._invoke_with_timeout(
                     prompt=prompt,
@@ -1209,11 +1311,15 @@ class GeminiProviderAdapter:
                 last_error_code = "validation_error"
                 break
             except Exception as exc:
+                if model_switches < 3 and self._try_switch_model_on_404(exc):
+                    model_switches += 1
+                    continue
                 status_label, retryable, err_code = _classify_error(exc)
                 last_status = status_label
                 last_error_code = err_code
                 if retryable and attempt < self.max_retries:
                     time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+                    attempt += 1
                     continue
                 break
 
