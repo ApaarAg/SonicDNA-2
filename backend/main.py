@@ -6,6 +6,7 @@
 import asyncio  # <--- Add this line
 import html
 import json
+import logging
 import base64
 import hashlib
 import hmac
@@ -46,6 +47,8 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 # ── Import all services ──────────────────────
+import app_database
+from sqlalchemy import text
 from app_database import (
     get_conn,
     SessionLocal, GenomeSnapshot, PasswordResetToken, User,
@@ -326,6 +329,21 @@ def _cors_origins() -> List[str]:
 
 
 
+def _get_http_logger() -> logging.Logger:
+    logger = logging.getLogger("sonicdna.http")
+    level_name = (os.getenv("LOG_LEVEL") or "INFO").strip().upper()
+    level = getattr(logging, level_name, logging.INFO)
+    logger.setLevel(level)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(handler)
+    return logger
+
+
+_HTTP_LOGGER = _get_http_logger()
+
+
 def _redact_for_log(value: object) -> str:
     text = str(value)
     text = re.sub(
@@ -334,8 +352,23 @@ def _redact_for_log(value: object) -> str:
         text,
     )
     text = re.sub(
-        r"(?i)([\"']?\b(?:access_token|refresh_token|client_secret|SESSION_TOKEN_SECRET|SPOTIFY_TOKEN_ENCRYPTION_KEY)\b[\"']?\s*[:=]\s*[\"']?)[^,\"'\s&}]+",
+        r"(?i)(x-admin-token\s*:\s*)[A-Za-z0-9._~+/=-]+",
         r"\1[redacted]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)([\"']?\b(?:access_token|refresh_token|client_secret|session_token|admin_token|api_key|password|secret|SESSION_TOKEN_SECRET|SPOTIFY_TOKEN_ENCRYPTION_KEY|SONICDNA_ADMIN_TOKEN|GEMINI_API_KEY|SPOTIFY_CLIENT_SECRET|SMTP_PASSWORD|EMAIL_API_KEY|RESEND_API_KEY|SENDGRID_API_KEY)\b[\"']?\s*[:=]\s*[\"']?)[^,\"'\s&}]+",
+        r"\1[redacted]",
+        text,
+    )
+    text = re.sub(
+        r"([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})",
+        "[redacted-email]",
+        text,
+    )
+    text = re.sub(
+        r"(://)([^:/@\s]+:[^/@\s]+@)",
+        r"\1[redacted]@",
         text,
     )
     return text
@@ -358,7 +391,10 @@ def validate_deployment_environment() -> dict:
     warnings = []
 
     session_secret = os.getenv("SESSION_TOKEN_SECRET") or ""
+    admin_token = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
+    spotify_client_id = (os.getenv("SPOTIFY_CLIENT_ID") or "").strip()
     spotify_redirect_uri = os.getenv("SPOTIFY_REDIRECT_URI") or ""
+    spotify_enc_key = (os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY") or "").strip()
     frontend_url = _frontend_url() or ""
     cors_origins = _split_csv_env(os.getenv("CORS_ALLOW_ORIGINS"))
 
@@ -369,11 +405,28 @@ def validate_deployment_environment() -> dict:
         message = "SESSION_TOKEN_SECRET is too weak for production session signing."
         (errors if production else warnings).append(message)
 
-    if not spotify_redirect_uri:
-        message = "SPOTIFY_REDIRECT_URI is not set; Spotify OAuth callbacks may fail."
+    insecure_admin_tokens = INSECURE_SESSION_SECRETS | {
+        "replace-with-strong-admin-token",
+        "admin",
+        "admin-token",
+        "test-admin-token",
+    }
+    if not admin_token:
+        message = "SONICDNA_ADMIN_TOKEN is not set; admin endpoints will fail closed."
         (errors if production else warnings).append(message)
+    elif admin_token.lower() in insecure_admin_tokens or "replace-with" in admin_token.lower() or len(admin_token) < 24:
+        message = "SONICDNA_ADMIN_TOKEN must be at least 24 characters and not a placeholder in production."
+        (errors if production else warnings).append(message)
+
+    if not spotify_redirect_uri:
+        if spotify_client_id:
+            message = "SPOTIFY_REDIRECT_URI is required when SPOTIFY_CLIENT_ID is set."
+            (errors if production else warnings).append(message)
+        else:
+            warnings.append("SPOTIFY_REDIRECT_URI is not set; Spotify OAuth is disabled/optional.")
     elif production and (not _is_https_url(spotify_redirect_uri) or _is_local_url(spotify_redirect_uri)):
-        errors.append("SPOTIFY_REDIRECT_URI must be a public HTTPS URL in production.")
+        message = "SPOTIFY_REDIRECT_URI must be a public HTTPS URL in production."
+        (errors if spotify_client_id else warnings).append(message)
 
     if not frontend_url:
         message = "FRONTEND_URL or SONICDNA_FRONTEND_URL is not set; OAuth redirects will use a local fallback."
@@ -386,9 +439,24 @@ def validate_deployment_environment() -> dict:
     if production and not _cors_origins():
         errors.append("Production CORS has no allowed origins configured.")
 
-    if not token_encryption_configured():
+    if not spotify_enc_key:
         message = "SPOTIFY_TOKEN_ENCRYPTION_KEY is not set; token encryption uses a development fallback key."
         (errors if production else warnings).append(message)
+    else:
+        is_valid_fernet = False
+        try:
+            from cryptography.fernet import Fernet
+            Fernet(spotify_enc_key.encode("utf-8"))
+            is_valid_fernet = True
+        except Exception:
+            is_valid_fernet = False
+        if (
+            spotify_enc_key.lower() in INSECURE_SESSION_SECRETS
+            or "replace-with" in spotify_enc_key.lower()
+            or not is_valid_fernet
+        ):
+            message = "SPOTIFY_TOKEN_ENCRYPTION_KEY must be a valid Fernet key in production."
+            (errors if production else warnings).append(message)
 
     db_status = get_database_status()
     if db_status.get("fallback_active") and not bool(os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE")):
@@ -614,7 +682,50 @@ _AUTH_RATE_LIMIT_PATHS = frozenset({
 })
 
 
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _resolve_request_id(request: Request) -> str:
+    raw = (request.headers.get("X-Request-ID") or "").strip()
+    if raw and _REQUEST_ID_PATTERN.match(raw):
+        return raw
+    return uuid.uuid4().hex
+
+
+def _emit_http_request_log(
+    request_id: str,
+    method: str,
+    path: str,
+    status_code: int,
+    duration_ms: float,
+) -> None:
+    payload: Dict[str, Any] = {
+        "event": "http_request",
+        "request_id": request_id,
+        "method": method,
+        "path": _redact_for_log(path),
+        "status_code": status_code,
+        "duration_ms": round(duration_ms, 2),
+    }
+    if status_code >= 500:
+        payload["error_category"] = "server_error"
+    elif status_code >= 400:
+        payload["error_category"] = "client_error"
+
+    serialized = _redact_for_log(json.dumps(payload, separators=(",", ":"), default=str))
+    if status_code >= 500:
+        _HTTP_LOGGER.error(serialized)
+    elif status_code >= 400:
+        _HTTP_LOGGER.warning(serialized)
+    else:
+        _HTTP_LOGGER.info(serialized)
+
+
 def _client_ip_for_rate_limit(request: Request) -> str:
+    if (os.getenv("SONICDNA_TRUST_PROXY_HEADERS") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if xff:
+            return xff
     return (request.client.host if request.client and request.client.host else "unknown").strip()
 
 
@@ -633,8 +744,16 @@ def _apply_safety_headers(request: Request, response: Any) -> Any:
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if _is_production_environment() and request.url.scheme == "https":
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+
+    forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    is_https = request.url.scheme == "https" or forwarded_proto == "https"
+    if _is_production_environment() and is_https:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    request_id = getattr(getattr(request, "state", None), "request_id", None)
+    if request_id:
+        response.headers["X-Request-ID"] = request_id
 
     path = request.url.path
     if path.startswith(("/audio", "/assessment-audio", "/real-audio", "/real-assessment-audio", "/static")):
@@ -648,6 +767,15 @@ def _apply_safety_headers(request: Request, response: Any) -> Any:
 async def production_safety_headers(request: Request, call_next):
     path = request.url.path
     method = request.method.upper()
+    request_id = _resolve_request_id(request)
+    request.state.request_id = request_id
+    start_time = time.perf_counter()
+
+    def _finalize(resp: Any) -> Any:
+        _apply_safety_headers(request, resp)
+        duration_ms = (time.perf_counter() - start_time) * 1000
+        _emit_http_request_log(request_id, method, path, getattr(resp, "status_code", 200), duration_ms)
+        return resp
 
     # In-memory per-IP rate limiting for auth and NL discovery endpoints
     if method == "POST" and path in _AUTH_RATE_LIMIT_PATHS:
@@ -659,7 +787,7 @@ async def production_safety_headers(request: Request, call_next):
                 content={"detail": "Rate limit exceeded. Please try again later."},
                 headers={"Retry-After": str(retry_after)},
             )
-            return _apply_safety_headers(request, resp)
+            return _finalize(resp)
     elif method == "POST" and path == "/recommendations/nl":
         limit = _configured_rpm("SONICDNA_NL_RATE_LIMIT_RPM", prod_default=60, dev_default=300)
         allowed, retry_after = _rate_limiter.check("nl", _client_ip_for_rate_limit(request), limit)
@@ -669,7 +797,7 @@ async def production_safety_headers(request: Request, call_next):
                 content={"detail": "Rate limit exceeded. Please try again later."},
                 headers={"Retry-After": str(retry_after)},
             )
-            return _apply_safety_headers(request, resp)
+            return _finalize(resp)
 
     # Cooldown DoS guard for expensive full-table /social/neighbors/{user_id}?recompute=true
     if method == "GET" and path.startswith("/social/neighbors/"):
@@ -682,13 +810,13 @@ async def production_safety_headers(request: Request, call_next):
                     status_code=401,
                     content={"detail": "Authentication required. Provide a valid session token."},
                 )
-                return _apply_safety_headers(request, resp)
+                return _finalize(resp)
             if str(caller_uid).lower() != target_uid.lower():
                 resp = JSONResponse(
                     status_code=403,
                     content={"detail": "Forbidden: session user does not match requested user."},
                 )
-                return _apply_safety_headers(request, resp)
+                return _finalize(resp)
             cooldown = float(os.getenv("SONICDNA_SOCIAL_RECOMPUTE_COOLDOWN_SECONDS") or "60")
             now = time.monotonic()
             with _SOCIAL_RECOMPUTE_LOCK:
@@ -700,11 +828,16 @@ async def production_safety_headers(request: Request, call_next):
                         content={"detail": "Neighbor recomputation cooldown active. Please retry later."},
                         headers={"Retry-After": str(retry_after)},
                     )
-                    return _apply_safety_headers(request, resp)
+                    return _finalize(resp)
                 _SOCIAL_RECOMPUTE_LAST_AT[str(caller_uid).lower()] = now
 
-    response = await call_next(request)
-    return _apply_safety_headers(request, response)
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = (time.perf_counter() - start_time) * 1000
+        _emit_http_request_log(request_id, method, path, 500, duration_ms)
+        raise
+    return _finalize(response)
 
 
 # CORS configuration
@@ -2220,38 +2353,36 @@ def root(request: Request):
 
 
 @app.get("/health")
+@app.get("/health/live")
 def health():
-    """Health check endpoint."""
+    """Lightweight liveness probe."""
     db_status = get_database_status()
     return {
         "status": "ok",
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "database_dialect": db_status.get("dialect", "unknown"),
         "services": {
             "genome_engine": engine is not None,
             "spotify_service": spotify is not None,
-            "groq_client": groq_client is not None,
-            "openrouter_question_provider": adaptive_question_service.provider.configured if adaptive_question_service.provider else False,
             "compatibility_engine": True,
-            "playlist_generator": True,
-            "database": db_status["connected"] or db_status["fallback_active"],
+            "playlist_generator": playlist_generator is not None,
+            "database": bool(db_status.get("connected") or db_status.get("fallback_active")),
         },
         "database": {
-            "connected": db_status["connected"],
-            "dialect": db_status["dialect"],
-            "fallback_active": db_status["fallback_active"],
-            "persistent_storage": db_status["persistent_storage"],
+            "connected": bool(db_status.get("connected")),
+            "dialect": db_status.get("dialect", "unknown"),
+            "fallback_active": bool(db_status.get("fallback_active")),
+            "persistent_storage": bool(db_status.get("persistent_storage")),
         },
         "data": {
             "users_loaded": engine.users_loaded_count if engine else 0,
             "clips_loaded": len(CLIP_FEATURES),
         },
         "config": {
-            "groq_key_set": bool(os.getenv("GROQ_API_KEY")),
-            "openrouter_key_set": bool(os.getenv("OPENROUTER_API_KEY")),
-            "openrouter_quiz_model": os.getenv("OPENROUTER_QUIZ_MODEL") or os.getenv("OPENROUTER_MODEL") or "openrouter/free",
             "spotify_key_set": bool(os.getenv("SPOTIFY_CLIENT_ID")),
-            "smtp_configured": bool(os.getenv("SMTP_USERNAME"))
-        }
+            "smtp_configured": bool(os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER")),
+            "gemini_configured": bool(gemini_service.get_status().get("configured")) if gemini_service else False,
+        },
     }
 
 
@@ -2287,34 +2418,109 @@ def reset_password_page():
 # QUIZ ANALYSIS ENDPOINTS
 # ════════════════════════════════════════════
 
+def _check_database_readiness() -> Dict[str, Any]:
+    """Execute a live database ping (SELECT 1) and return sanitized status + latency."""
+    check_fn = getattr(app_database, "check_database_health", None)
+    start = time.perf_counter()
+    if callable(check_fn):
+        try:
+            res = check_fn()
+            latency_ms = round((time.perf_counter() - start) * 1000, 2)
+            if isinstance(res, dict):
+                return {
+                    "ok": bool(res.get("ok", res.get("connected", False))),
+                    "latency_ms": res.get("latency_ms", latency_ms),
+                }
+            return {"ok": bool(res), "latency_ms": latency_ms}
+        except Exception:
+            return {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - start) * 1000, 2),
+            }
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+        return {
+            "ok": True,
+            "latency_ms": round((time.perf_counter() - start) * 1000, 2),
+        }
+    except Exception:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - start) * 1000, 2),
+        }
+
+
+def _gemini_dependency_status() -> Dict[str, Any]:
+    """Return sanitized Gemini readiness status; outages never fail readiness due to deterministic fallback."""
+    if gemini_service is None:
+        return {"configured": False, "status": "unconfigured", "fallback": "deterministic"}
+    try:
+        raw = gemini_service.get_status() or {}
+    except Exception:
+        return {"configured": False, "status": "degraded", "fallback": "deterministic"}
+
+    configured = bool(raw.get("configured", False))
+    auth_status = str(raw.get("auth_status") or "").strip().lower()
+    last_error = raw.get("last_error_code")
+    if not configured:
+        dep_status = "unconfigured"
+    elif last_error or auth_status in {"error", "invalid", "failed", "unavailable", "rate_limited", "outage"}:
+        dep_status = "degraded"
+    else:
+        dep_status = "ok"
+
+    return {
+        "configured": configured,
+        "status": dep_status,
+        "fallback": "deterministic",
+    }
+
+
 @app.get("/ready")
+@app.get("/health/ready")
 def readiness():
-    """Deployment readiness check without secret values or raw internals."""
+    """Deployment readiness check with live DB ping and sanitized dependency status."""
     deployment = validate_deployment_environment()
     db_status = get_database_status()
+    db_ping = _check_database_readiness()
     db_persistent = db_status["connected"] or bool(os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE")) or not deployment["production"]
+    db_ok = bool(db_ping["ok"]) and bool(db_status["connected"] or db_status["fallback_active"])
+    gemini_dep = _gemini_dependency_status()
+
     services = {
         "genome_engine": engine is not None,
         "spotify_service": spotify is not None,
         "playlist_generator": playlist_generator is not None,
         "adaptive_questions": adaptive_question_service is not None,
-        "database": db_status["connected"] or db_status["fallback_active"],
+        "database": db_ok,
     }
     config_ok = not deployment["errors"]
     core_services_ok = services["genome_engine"] and services["playlist_generator"]
-    ready = config_ok and core_services_ok and db_persistent
+    ready = config_ok and core_services_ok and db_persistent and db_ok
     status_code = 200 if ready or not deployment["production"] else 503
     payload = {
         "status": "ready" if ready else "degraded",
         "environment": deployment["environment"],
         "production": deployment["production"],
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.utcnow().isoformat() + "Z",
         "services": services,
+        "dependencies": {
+            "database": {
+                "status": "ok" if db_ok else "degraded",
+                "connected": bool(db_ping["ok"]),
+                "dialect": db_status.get("dialect", "unknown"),
+                "latency_ms": db_ping["latency_ms"],
+                "persistent_storage": bool(db_status.get("persistent_storage")),
+            },
+            "gemini": gemini_dep,
+        },
         "database": {
-            "connected": db_status["connected"],
+            "connected": bool(db_ping["ok"]) and bool(db_status["connected"]),
             "dialect": db_status["dialect"],
             "fallback_active": db_status["fallback_active"],
             "persistent_storage": db_status["persistent_storage"],
+            "latency_ms": db_ping["latency_ms"],
         },
         "config": {
             "errors": len(deployment["errors"]),
