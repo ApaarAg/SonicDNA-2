@@ -35,6 +35,7 @@ from sqlalchemy import (
     Uuid,
     create_engine,
     desc,
+    event,
     func,
     inspect,
     or_,
@@ -150,6 +151,27 @@ def get_database_status() -> dict:
 
 DATABASE_URL = resolve_database_url()
 
+def _enable_sqlite_foreign_keys(target_engine: Any) -> None:
+    """Ensure SQLite connections enforce foreign key constraints & cascades."""
+    if getattr(getattr(target_engine, "dialect", None), "name", None) != "sqlite":
+        return
+
+    @event.listens_for(target_engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    @event.listens_for(target_engine, "begin")
+    def _defer_sqlite_fks(conn: Any) -> None:
+        # Defer FK checks until COMMIT so multi-model SQLAlchemy flushes without explicit
+        # ORM relationships (e.g. User + GenomeSnapshot) succeed while still rejecting
+        # dangling foreign keys and enforcing ON DELETE CASCADE at commit time.
+        conn.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
+
+
 # ── SQLAlchemy Engine & Session Configuration ────────────────────────────────
 def _init_resilient_engine(url: str) -> tuple[Any, str]:
     global DATABASE_IS_FALLBACK, DATABASE_FALLBACK_REASON, DATABASE_DIALECT, DATABASE_CONNECTED
@@ -187,11 +209,13 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
                 raise RuntimeError(f"Production database unreachable: {exc}") from exc
             print(f"[database.warn] Database connection failed: {exc}. Using SQLite ({fallback_url})")
 
-            return create_engine(
+            fb_engine = create_engine(
                 fallback_url,
                 connect_args={"check_same_thread": False},
                 pool_pre_ping=True,
-            ), fallback_url
+            )
+            _enable_sqlite_foreign_keys(fb_engine)
+            return fb_engine, fallback_url
     else:
         if _is_production_sqlite_disallowed():
             if _require_postgres_enabled():
@@ -204,11 +228,13 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
         DATABASE_CONNECTED = True
         DATABASE_DIALECT = "sqlite"
         DATABASE_IS_FALLBACK = False
-        return create_engine(
+        sq_engine = create_engine(
             url,
             connect_args={"check_same_thread": False},
             pool_pre_ping=True,
-        ), url
+        )
+        _enable_sqlite_foreign_keys(sq_engine)
+        return sq_engine, url
 
 engine, DATABASE_URL = _init_resilient_engine(DATABASE_URL)
 
@@ -262,6 +288,7 @@ class User(Base):  # type: ignore[misc]
     display_name = Column(String(255), nullable=True)
     email = Column(String(255), nullable=True, index=True)
     password_hash = Column(String(255), nullable=True)
+    token_version = Column(Integer, nullable=False, default=1)
     archetype = Column(String(80), nullable=True)
     shadow_archetype = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=_utcnow)
@@ -737,6 +764,7 @@ def migrate_database() -> None:
     try:
         inspector = inspect(engine)
         _ensure_column(inspector, "users", "password_hash", "VARCHAR(255)")
+        _ensure_column(inspector, "users", "token_version", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(inspector, "assessment_sessions", "skipped_count", "INTEGER DEFAULT 0")
         _ensure_column(inspector, "assessment_sessions", "completed_at", "TIMESTAMP")
         _ensure_column(inspector, "assessment_events", "is_replay", "BOOLEAN DEFAULT FALSE")
@@ -984,81 +1012,23 @@ def get_or_create_session_user(user_id: Optional[str] = None, display_name: Opti
 
 
 def attach_email_to_session_user(user_id: str, email: str, display_name: Optional[str] = None) -> dict:
-    """Attach or update email on an existing session user or merge session data."""
+    """Attach or update email on an existing session user. Never merges into another account."""
     normalized_email = (email or "").strip().lower()
     if not user_id or not normalized_email:
         raise ValueError("user_id and email are required")
 
     with SessionLocal() as db:
-        current_user = db.query(User).filter(User.id == user_id).first()
-        if not current_user:
-            return get_or_create_user(normalized_email, display_name)
-
         existing_user = db.query(User).filter(
             func.lower(User.email) == normalized_email,
             User.id != user_id
         ).first()
-
         if existing_user:
-            # Merge current session user's artifacts into the existing registered account
-            target_id = existing_user.id
-            db_inspector = inspect(db.get_bind())
-            try:
-                from models.recommendation_models import RecommendationCache
-                if db_inspector.has_table(RecommendationCache.__tablename__):
-                    db.query(RecommendationCache).filter(RecommendationCache.user_id == user_id).delete()
-            except Exception as exc:
-                print(f"[db.merge.recommendation_cache_warn] {exc}")
+            raise ValueError("email_already_registered")
 
-            if db_inspector.has_table(AssessmentSession.__tablename__):
-                db.query(AssessmentSession).filter(AssessmentSession.user_id == user_id).update({"user_id": target_id})
-            if db_inspector.has_table(AssessmentEvent.__tablename__):
-                db.query(AssessmentEvent).filter(AssessmentEvent.user_id == user_id).update({"user_id": target_id})
-            if db_inspector.has_table(PreferenceFeedbackEvent.__tablename__):
-                db.query(PreferenceFeedbackEvent).filter(PreferenceFeedbackEvent.user_id == user_id).update({"user_id": target_id})
-            if db_inspector.has_table(ProfileVersion.__tablename__):
-                target_has_active = (
-                    db.query(ProfileVersion)
-                    .filter(ProfileVersion.user_id == target_id, ProfileVersion.is_active == True)  # noqa: E712
-                    .first()
-                    is not None
-                )
-                max_target_ver = int(
-                    db.query(func.max(ProfileVersion.version_number))
-                    .filter(ProfileVersion.user_id == target_id)
-                    .scalar()
-                    or 0
-                )
-                incoming_versions = (
-                    db.query(ProfileVersion)
-                    .filter(ProfileVersion.user_id == user_id)
-                    .order_by(ProfileVersion.version_number.asc(), ProfileVersion.created_at.asc())
-                    .all()
-                )
-                for offset, pv in enumerate(incoming_versions, start=1):
-                    pv.user_id = target_id
-                    pv.version_number = max_target_ver + offset
-                    if target_has_active:
-                        pv.is_active = False
+        current_user = db.query(User).filter(User.id == user_id).first()
+        if not current_user:
+            raise ValueError("user_not_found")
 
-            db.query(GenomeSnapshot).filter(GenomeSnapshot.user_id == user_id).update({"user_id": target_id})
-            db.query(SpotifyConnection).filter(SpotifyConnection.user_id == user_id).delete()
-            db.query(SpotifyTrack).filter(SpotifyTrack.user_id == user_id).update({"user_id": target_id})
-            db.query(GeneratedPlaylist).filter(GeneratedPlaylist.user_id == user_id).update({"user_id": target_id})
-            db.query(ShareLink).filter(ShareLink.inviter_user_id == user_id).update({"inviter_user_id": target_id})
-            db.query(ShareLink).filter(ShareLink.invitee_user_id == user_id).update({"invitee_user_id": target_id})
-            db.query(UserLocation).filter(UserLocation.user_id == user_id).update({"user_id": target_id})
-            db.delete(current_user)
-            existing_user.last_seen = _utcnow()
-            db.commit()
-            merged_info = get_user_by_id(str(target_id))
-            if merged_info:
-                merged_info["is_new"] = False
-                merged_info["merged_from_session"] = True
-                return merged_info
-            return {"id": str(target_id), "email": normalized_email, "is_new": False, "merged_from_session": True}
-
-        # No conflict: update current user email
         current_user.email = normalized_email
         if display_name and display_name.strip():
             current_user.display_name = display_name.strip()
@@ -1073,6 +1043,125 @@ def attach_email_to_session_user(user_id: str, email: str, display_name: Optiona
         return {"id": user_id, "email": normalized_email, "is_new": False, "merged_from_session": False}
 
 
+def bump_user_token_version(user_id: str) -> Optional[int]:
+    """Increment a user's token_version so all previously issued session tokens are revoked."""
+    if not user_id:
+        return None
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.id == user_id).first()
+        if not user:
+            return None
+        next_version = int(user.token_version or 1) + 1
+        user.token_version = next_version
+        user.last_seen = _utcnow()
+        db.commit()
+        return next_version
+
+
+def delete_user_account(user_id: str) -> bool:
+    """Delete a user and all associated core & secondary records in a single transaction."""
+    target_id = str(user_id or "").strip()
+    if not target_id:
+        return False
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.id == target_id).first()
+        if not user:
+            return False
+
+        db_inspector = inspect(db.get_bind())
+        params = {"uid": target_id}
+
+        # Core tables (explicit delete handles SQLite/Postgres uniformly even without ON DELETE CASCADE)
+        core_single_col_models = (
+            (AssessmentEvent, AssessmentEvent.user_id),
+            (AssessmentSession, AssessmentSession.user_id),
+            (PreferenceFeedbackEvent, PreferenceFeedbackEvent.user_id),
+            (ProfileVersion, ProfileVersion.user_id),
+            (GenomeSnapshot, GenomeSnapshot.user_id),
+            (SpotifyTrack, SpotifyTrack.user_id),
+            (SpotifyConnection, SpotifyConnection.user_id),
+            (GeneratedPlaylist, GeneratedPlaylist.user_id),
+            (UserLocation, UserLocation.user_id),
+            (EmailQueue, EmailQueue.user_id),
+            (TasteDriftSnapshot, TasteDriftSnapshot.user_id),
+            (PasswordResetToken, PasswordResetToken.user_id),
+        )
+        for model_cls, col in core_single_col_models:
+            if db_inspector.has_table(model_cls.__tablename__):
+                db.query(model_cls).filter(col == target_id).delete(synchronize_session=False)
+
+        if db_inspector.has_table(GenomeComparison.__tablename__):
+            db.query(GenomeComparison).filter(
+                or_(GenomeComparison.user_a_id == target_id, GenomeComparison.user_b_id == target_id)
+            ).delete(synchronize_session=False)
+
+        if db_inspector.has_table(ShareLink.__tablename__):
+            db.query(ShareLink).filter(ShareLink.inviter_user_id == target_id).delete(synchronize_session=False)
+            db.query(ShareLink).filter(ShareLink.invitee_user_id == target_id).update(
+                {"invitee_user_id": None, "invitee_snapshot_id": None},
+                synchronize_session=False,
+            )
+
+        # Optional / secondary tables (including those without ON DELETE CASCADE)
+        if db_inspector.has_table("playlist_items") and db_inspector.has_table("user_playlists"):
+            db.execute(
+                text(
+                    "DELETE FROM playlist_items WHERE playlist_id IN "
+                    "(SELECT id FROM user_playlists WHERE user_id = :uid)"
+                ),
+                params,
+            )
+        optional_single_col_tables = (
+            ("recommendation_cache", "user_id"),
+            ("user_playlists", "user_id"),
+            ("user_nodes", "user_id"),
+            ("share_links_manager", "user_id"),
+            ("share_link_records", "user_id"),
+            ("leaderboard_entries", "user_id"),
+            ("identity_readings", "user_id"),
+            ("identity_narratives", "user_id"),
+            ("atlas_discovery_paths", "user_id"),
+            ("discovery_paths", "user_id"),
+            ("social_clusters", "user_id"),
+        )
+        for table_name, col_name in optional_single_col_tables:
+            if not _SQL_IDENT_RE.match(table_name) or not _SQL_IDENT_RE.match(col_name):
+                continue
+            if db_inspector.has_table(table_name):
+                col_names = {c["name"] for c in db_inspector.get_columns(table_name)}
+                if col_name in col_names:
+                    db.execute(text(f"DELETE FROM {table_name} WHERE {col_name} = :uid"), params)
+
+        optional_pair_tables = (
+            ("user_similarities", "user_a_id", "user_b_id"),
+            ("compatibility_readings", "user_a_id", "user_b_id"),
+        )
+        for table_name, col_a, col_b in optional_pair_tables:
+            if db_inspector.has_table(table_name):
+                db.execute(
+                    text(f"DELETE FROM {table_name} WHERE {col_a} = :uid OR {col_b} = :uid"),
+                    params,
+                )
+
+        if db_inspector.has_table("compatibility_invites"):
+            db.execute(text("DELETE FROM compatibility_invites WHERE sender_id = :uid"), params)
+            db.execute(
+                text("UPDATE compatibility_invites SET receiver_id = NULL WHERE receiver_id = :uid"),
+                params,
+            )
+
+        if db_inspector.has_table("leaderboard_recalc_logs"):
+            db.execute(
+                text("UPDATE leaderboard_recalc_logs SET triggered_by = NULL WHERE triggered_by = :uid"),
+                params,
+            )
+
+        db.delete(user)
+        db.commit()
+        return True
+
+
 def get_user_by_id(user_id: str) -> Optional[dict]:
     """Fetch a user by their UUID."""
     with SessionLocal() as db:
@@ -1085,6 +1174,7 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
             "display_name": user.display_name,
             "archetype": user.archetype,
             "shadow_archetype": user.shadow_archetype,
+            "token_version": int(user.token_version or 1),
             "last_seen": user.last_seen.isoformat() if user.last_seen else None,
             "created_at": user.created_at.isoformat() if user.created_at else None,
         }
@@ -2681,6 +2771,31 @@ def record_preference_feedback(
             "track_features": json.loads(features_str) if features_str else None,
             "created_at": now.isoformat(),
         }
+
+
+def get_user_feedback_events(user_id: str, limit: int = 1000) -> List[dict]:
+    """Return raw sanitized preference feedback events for a user (used by account export)."""
+    with SessionLocal() as db:
+        rows = (
+            db.query(PreferenceFeedbackEvent)
+            .filter(PreferenceFeedbackEvent.user_id == user_id)
+            .order_by(desc(PreferenceFeedbackEvent.created_at))
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "id": str(r.id),
+                "track_id": r.track_id,
+                "track_name": r.track_name,
+                "artist_name": r.artist_name,
+                "signal_kind": r.signal_kind,
+                "is_explicit": bool(r.is_explicit),
+                "context_tag": r.context_tag,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
 
 
 def get_user_feedback_summary(user_id: str, recent_limit: int = 20) -> dict:

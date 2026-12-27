@@ -45,6 +45,17 @@ def migrate_email_system():
 # EMAIL SENDING
 # ════════════════════════════════════════════
 
+def _mask_email(email: str) -> str:
+    """Mask an email address for logs (e.g. 'alice@example.com' -> 'a***@example.com')."""
+    addr = (email or "").strip()
+    if "@" not in addr:
+        return "***"
+    local, domain = addr.split("@", 1)
+    if not local or not domain:
+        return "***"
+    return f"{local[0]}***@{domain}"
+
+
 def send_email(recipient: str, subject: str, html_body: str) -> bool:
     """
     Send an email using the unified email_client (Resend, SendGrid, SMTP, or Mock).
@@ -58,7 +69,7 @@ def send_email(recipient: str, subject: str, html_body: str) -> bool:
         )
         return result.get("status") == "sent" and not result.get("error")
     except Exception as e:
-        print(f"❌ Failed to send email to {recipient}: {e}")
+        print(f"❌ Failed to send email to {_mask_email(recipient)}: {e}")
         return False
 
 

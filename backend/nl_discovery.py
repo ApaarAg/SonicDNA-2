@@ -296,6 +296,7 @@ def generate_prompt_playlist(
     disliked_artists: Sequence[str] = (),
     include_extended: bool = True,
     save: bool = True,
+    use_sonic_dna: bool = True,
 ) -> Dict[str, Any]:
     """
     Generate an intelligent, smoothly sequenced playlist from a natural-language
@@ -316,7 +317,12 @@ def generate_prompt_playlist(
                 f"Expected one of {sorted(_ALLOWED_FAMILIARITY_MODES)}"
             )
 
-    profile_summary, profile_16d, snapshot_id = _load_safe_profile_context(user_id)
+    if use_sonic_dna:
+        profile_summary, profile_16d, snapshot_id = _load_safe_profile_context(user_id)
+    else:
+        profile_summary = {"archetype": "Sonic Explorer", "region": "global_english"}
+        profile_16d = None
+        snapshot_id = None
 
     parsed_intent_dict: Optional[Dict[str, Any]] = None
     parsed_intent_model = None

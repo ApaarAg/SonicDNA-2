@@ -28,6 +28,17 @@ logger = logging.getLogger("sonicdna.email")
 DEFAULT_SENDER = os.getenv("EMAIL_FROM") or os.getenv("SENDER_EMAIL") or "SonicDNA <noreply@sonicdna.app>"
 
 
+def _mask_email(email: str) -> str:
+    """Mask an email address for logs (e.g. 'alice@example.com' -> 'a***@example.com')."""
+    addr = (email or "").strip()
+    if "@" not in addr:
+        return "***"
+    local, domain = addr.split("@", 1)
+    if not local or not domain:
+        return "***"
+    return f"{local[0]}***@{domain}"
+
+
 def get_email_provider() -> str:
     """
     Determine the active email provider based on environment variables.
@@ -224,7 +235,7 @@ def send_email(
 
     # Provider == "mock"
     mock_id = f"mock-{uuid.uuid4().hex[:12]}"
-    print(f"[email.mock_dispatch] to={to_email} subject='{subject}' provider=mock id={mock_id}")
+    print(f"[email.mock_dispatch] to={_mask_email(to_email)} subject='{subject}' provider=mock id={mock_id}")
     return {
         "status": "sent",
         "provider": "mock",

@@ -4,6 +4,7 @@
 # ============================================
 
 import asyncio  # <--- Add this line
+import html
 import json
 import base64
 import hashlib
@@ -13,9 +14,11 @@ import os,random
 import re
 import secrets
 import sys
+import threading
 import time
 import traceback
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any, List, Optional, Dict
 from datetime import datetime, timedelta
@@ -25,7 +28,7 @@ import urllib.parse
 from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, status
+from fastapi import Body, FastAPI, HTTPException, BackgroundTasks, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
@@ -54,6 +57,7 @@ from app_database import (
     delete_spotify_connection, count_duplicate_spotify_connections,
     get_or_create_session_user, latest_snapshot_id_for_user,
     find_user_by_display_name, attach_email_to_session_user,
+    bump_user_token_version, delete_user_account, get_user_feedback_events,
     save_generated_playlist, get_user_playlists,
     get_user_playlist_by_id, get_playlist_for_owner,
     rename_or_update_playlist, add_track_to_playlist,
@@ -265,7 +269,14 @@ INSECURE_SESSION_SECRETS = {
 
 
 def _app_environment() -> str:
-    return (os.getenv("SONICDNA_ENV") or os.getenv("APP_ENV") or os.getenv("ENV") or "development").lower()
+    return (
+        os.getenv("SONICDNA_ENV")
+        or os.getenv("APP_ENV")
+        or os.getenv("ENV")
+        or os.getenv("ENVIRONMENT")
+        or os.getenv("NODE_ENV")
+        or "development"
+    ).strip().lower()
 
 
 def _is_production_environment() -> bool:
@@ -553,9 +564,71 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def production_safety_headers(request: Request, call_next):
-    response = await call_next(request)
+class _SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-(scope, key) sliding-window rate limiter."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: Dict[tuple[str, str], deque[float]] = {}
+        self._ops = 0
+
+    def check(self, scope: str, key: str, limit: int, window_seconds: float = 60.0) -> tuple[bool, int]:
+        if limit <= 0:
+            return True, 0
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        bucket_key = (scope, key)
+        with self._lock:
+            self._ops += 1
+            if self._ops % 500 == 0:
+                stale_keys = [
+                    k for k, dq in self._buckets.items()
+                    if not dq or dq[-1] <= cutoff
+                ]
+                for k in stale_keys:
+                    self._buckets.pop(k, None)
+            dq = self._buckets.setdefault(bucket_key, deque())
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(window_seconds - (now - dq[0])) + 1)
+                return False, retry_after
+            dq.append(now)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+            self._ops = 0
+
+
+_rate_limiter = _SlidingWindowRateLimiter()
+_SOCIAL_RECOMPUTE_LOCK = threading.Lock()
+_SOCIAL_RECOMPUTE_LAST_AT: Dict[str, float] = {}
+
+_AUTH_RATE_LIMIT_PATHS = frozenset({
+    "/auth/login",
+    "/auth/register",
+    "/auth/reset-request",
+    "/auth/reset",
+})
+
+
+def _client_ip_for_rate_limit(request: Request) -> str:
+    return (request.client.host if request.client and request.client.host else "unknown").strip()
+
+
+def _configured_rpm(env_name: str, prod_default: int, dev_default: int) -> int:
+    raw = (os.getenv(env_name) or "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return prod_default if _is_production_environment() else dev_default
+
+
+def _apply_safety_headers(request: Request, response: Any) -> Any:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -566,9 +639,72 @@ async def production_safety_headers(request: Request, call_next):
     path = request.url.path
     if path.startswith(("/audio", "/assessment-audio", "/real-audio", "/real-assessment-audio", "/static")):
         response.headers.setdefault("Cache-Control", "public, max-age=86400")
-    elif path.startswith(("/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile", "/playback", "/catalog", "/validation", "/playlists", "/playlist", "/ai", "/recommendations")):
+    elif path.startswith(("/auth", "/user", "/spotify", "/share", "/feedback", "/admin", "/health", "/ready", "/assessment", "/profile", "/playback", "/catalog", "/validation", "/playlists", "/playlist", "/ai", "/recommendations")):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
+
+
+@app.middleware("http")
+async def production_safety_headers(request: Request, call_next):
+    path = request.url.path
+    method = request.method.upper()
+
+    # In-memory per-IP rate limiting for auth and NL discovery endpoints
+    if method == "POST" and path in _AUTH_RATE_LIMIT_PATHS:
+        limit = _configured_rpm("SONICDNA_AUTH_RATE_LIMIT_RPM", prod_default=30, dev_default=300)
+        allowed, retry_after = _rate_limiter.check("auth", f"{path}:{_client_ip_for_rate_limit(request)}", limit)
+        if not allowed:
+            resp = JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Please try again later."},
+                headers={"Retry-After": str(retry_after)},
+            )
+            return _apply_safety_headers(request, resp)
+    elif method == "POST" and path == "/recommendations/nl":
+        limit = _configured_rpm("SONICDNA_NL_RATE_LIMIT_RPM", prod_default=60, dev_default=300)
+        allowed, retry_after = _rate_limiter.check("nl", _client_ip_for_rate_limit(request), limit)
+        if not allowed:
+            resp = JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Please try again later."},
+                headers={"Retry-After": str(retry_after)},
+            )
+            return _apply_safety_headers(request, resp)
+
+    # Cooldown DoS guard for expensive full-table /social/neighbors/{user_id}?recompute=true
+    if method == "GET" and path.startswith("/social/neighbors/"):
+        recompute_val = (request.query_params.get("recompute") or "").strip().lower()
+        if recompute_val in {"1", "true", "yes", "on"} and not _is_valid_admin_request(request):
+            target_uid = path.removeprefix("/social/neighbors/").strip("/")
+            caller_uid = resolve_session_token(_extract_session_token(None, request))
+            if not caller_uid:
+                resp = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required. Provide a valid session token."},
+                )
+                return _apply_safety_headers(request, resp)
+            if str(caller_uid).lower() != target_uid.lower():
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": "Forbidden: session user does not match requested user."},
+                )
+                return _apply_safety_headers(request, resp)
+            cooldown = float(os.getenv("SONICDNA_SOCIAL_RECOMPUTE_COOLDOWN_SECONDS") or "60")
+            now = time.monotonic()
+            with _SOCIAL_RECOMPUTE_LOCK:
+                last_at = _SOCIAL_RECOMPUTE_LAST_AT.get(str(caller_uid).lower())
+                if last_at is not None and cooldown > 0 and (now - last_at) < cooldown:
+                    retry_after = max(1, int(cooldown - (now - last_at)) + 1)
+                    resp = JSONResponse(
+                        status_code=429,
+                        content={"detail": "Neighbor recomputation cooldown active. Please retry later."},
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                    return _apply_safety_headers(request, resp)
+                _SOCIAL_RECOMPUTE_LAST_AT[str(caller_uid).lower()] = now
+
+    response = await call_next(request)
+    return _apply_safety_headers(request, response)
 
 
 # CORS configuration
@@ -831,8 +967,26 @@ def _unb64(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def make_session_token(user_id: str) -> str:
-    payload = _b64(str(user_id).lower().encode("ascii"))
+SESSION_TOKEN_TTL_SECONDS = int(os.getenv("SESSION_TOKEN_TTL_SECONDS") or str(7 * 24 * 3600))
+
+
+def make_session_token(
+    user_id: str,
+    token_version: Optional[int] = None,
+    ttl_seconds: Optional[int] = None,
+) -> str:
+    if token_version is None:
+        user = get_user_by_id(str(user_id))
+        resolved_ver = int(user.get("token_version") or 1) if user else 1
+    else:
+        resolved_ver = int(token_version or 1)
+    ttl = SESSION_TOKEN_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)
+    body = {
+        "uid": str(user_id).lower(),
+        "exp": int(time.time()) + ttl,
+        "ver": resolved_ver,
+    }
+    payload = _b64(json.dumps(body, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
     return f"sd1.{payload}.{_b64(sig)}"
 
@@ -842,13 +996,39 @@ def resolve_session_token(session_token: Optional[str]) -> Optional[str]:
         return None
     try:
         prefix, payload, sig = session_token.split(".", 2)
-        if prefix != "sd1":
+        if prefix != "sd1" or not payload or not sig:
             return None
         expected = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
         if not hmac.compare_digest(_b64(expected), sig):
             return None
-        user_id = _unb64(payload).decode("ascii")
-        return user_id if get_user_by_id(user_id) else None
+        decoded = _unb64(payload).decode("utf-8").strip()
+        if not decoded:
+            return None
+        if decoded.startswith("{"):
+            data = json.loads(decoded)
+            if not isinstance(data, dict):
+                return None
+            uid = str(data.get("uid") or "").strip()
+            exp = data.get("exp")
+            ver = data.get("ver")
+            if not uid:
+                return None
+            if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+                return None
+            if int(exp) <= int(time.time()):
+                return None
+            if isinstance(ver, bool) or not isinstance(ver, int) or ver < 1:
+                return None
+            user = get_user_by_id(uid)
+            if not user or int(user.get("token_version") or 1) != ver:
+                return None
+            return str(user["id"])
+
+        # Legacy raw-UUID token compatibility: revoked once token_version is bumped above 1
+        user = get_user_by_id(decoded)
+        if not user or int(user.get("token_version") or 1) != 1:
+            return None
+        return str(user["id"])
     except Exception:
         return None
 
@@ -864,7 +1044,7 @@ def issue_public_session(user: dict) -> dict:
     source_id = str(user.get("id", "")).replace("-", "").upper()
     profile_code = f"SD-{source_id[:6]}" if source_id else "SD-ANON"
     return {
-        "session_token": make_session_token(user["id"]),
+        "session_token": make_session_token(user["id"], token_version=user.get("token_version")),
         "display_name": user.get("display_name") or "Anonymous Listener",
         "email": user.get("email"),
         "profile_code": profile_code,
@@ -912,12 +1092,13 @@ def _require_authenticated_user(
 
 
 def _require_admin_token(request: Request) -> None:
-    """Verify SONICDNA_ADMIN_TOKEN via X-Admin-Token or Authorization: Bearer when configured or in production."""
+    """Verify SONICDNA_ADMIN_TOKEN via X-Admin-Token or Authorization: Bearer; always fail closed when unset."""
     expected = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
     if not expected:
-        if _is_production_environment():
-            raise HTTPException(status_code=503, detail="Admin token is not configured.")
-        return
+        raise HTTPException(
+            status_code=503,
+            detail="Admin access is disabled: admin token is not configured.",
+        )
     provided = (request.headers.get("x-admin-token") or "").strip()
     if not provided:
         auth_header = request.headers.get("authorization") or ""
@@ -1933,6 +2114,10 @@ def compare_internal(
         raise HTTPException(status_code=409, detail={"error": "missing_snapshot_for_user", "user": "current_user"})
     if not snapshot_b:
         raise HTTPException(status_code=409, detail={"error": "missing_snapshot_for_user", "user": "comparison_user"})
+    if str(snapshot_a.get("user_id") or "") != str(user_a_id):
+        raise HTTPException(status_code=403, detail="Snapshot does not belong to current user.")
+    if str(snapshot_b.get("user_id") or "") != str(user_b_id):
+        raise HTTPException(status_code=403, detail="Snapshot does not belong to comparison user.")
 
     comparison = compatibility_engine.calculate_compatibility(snapshot_a, snapshot_b)
     user_a = get_user_by_id(user_a_id) or {}
@@ -2574,17 +2759,11 @@ def get_adaptive_question(payload: AdaptiveQuestionPayload):
 
 @app.post("/user/login")
 def login_or_register(payload: UserPayload):
-    """Get or create a user by email."""
-    email = (payload.email or "").strip().lower()
-    if not _is_valid_email(email):
-        raise HTTPException(status_code=400, detail="A valid email address is required.")
-    try:
-        user = get_or_create_user(email, payload.display_name)
-        return issue_public_session(user)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=_production_safe_detail("User operation failed", e))
+    """Disabled passwordless email login endpoint."""
+    raise HTTPException(
+        status_code=403,
+        detail="Passwordless email login is disabled. Use /auth/login or /auth/register.",
+    )
 
 
 @app.post("/user/session")
@@ -2597,11 +2776,18 @@ def session_user(payload: SessionUserPayload):
         user_id = resolve_session_token(payload.session_token)
         user = get_or_create_session_user(user_id, payload.display_name)
         if normalized_email:
-            # Always use the resolved user ID to prevent duplicate user creation
+            # Attach email strictly to this session user — never merge into an existing account
             user = attach_email_to_session_user(user["id"], normalized_email, payload.display_name)
         return issue_public_session(user)
     except HTTPException:
         raise
+    except ValueError as e:
+        if str(e) == "email_already_registered":
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in or reset your password.",
+            )
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Session user operation failed", e))
 
@@ -2622,11 +2808,18 @@ def update_user_email(payload: SessionUserPayload, request: Request):
         if not _is_valid_email(normalized_email):
             raise HTTPException(status_code=400, detail="A valid email address is required.")
         
-        # Attach email to the existing session user - never creates duplicate
+        # Attach email to the existing session user - never creates duplicate or merges accounts
         user = attach_email_to_session_user(user_id, normalized_email, payload.display_name)
         return issue_public_session(user)
     except HTTPException:
         raise
+    except ValueError as e:
+        if str(e) == "email_already_registered":
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in or reset your password.",
+            )
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Email update failed", e))
 
@@ -2832,6 +3025,15 @@ class AuthResetPayload(BaseModel):
     new_password: str
 
 
+class SessionOnlyPayload(BaseModel):
+    session_token: Optional[str] = None
+
+
+class DeleteAccountPayload(BaseModel):
+    session_token: Optional[str] = None
+    confirm_password: Optional[str] = None
+
+
 def _get_user_password_hash(user_id: str) -> Optional[str]:
     """Fetch password_hash for a user (None if not set)."""
     try:
@@ -2920,6 +3122,13 @@ def auth_register(payload: AuthRegisterPayload):
         return {**issue_public_session(user), "registered": True}
     except HTTPException:
         raise
+    except ValueError as e:
+        if str(e) == "email_already_registered":
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in or reset your password.",
+            )
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=_production_safe_detail("Registration failed", e))
 
@@ -2966,7 +3175,8 @@ def auth_reset_request(payload: AuthResetRequestPayload):
         db.commit()
 
     reset_url = f"{_frontend_url() or 'http://localhost:5173'}/reset-password?token={token}"
-    display_name = user.get("display_name") or "Listener"
+    display_name = html.escape(user.get("display_name") or "Listener")
+    safe_reset_url = html.escape(reset_url, quote=True)
     try:
         queue_email(
             user_id=user["id"],
@@ -2974,7 +3184,7 @@ def auth_reset_request(payload: AuthResetRequestPayload):
             subject="Reset your SonicDNA password",
             body_html=(
                 f"<p>Hi {display_name},</p>"
-                f"<p>Click <a href=\"{reset_url}\">here</a> to reset your SonicDNA password. "
+                f"<p>Click <a href=\"{safe_reset_url}\">here</a> to reset your SonicDNA password. "
                 "This link expires in 1 hour.</p>"
             ),
             email_type="password_reset",
@@ -2983,11 +3193,10 @@ def auth_reset_request(payload: AuthResetRequestPayload):
     except Exception as exc:
         print(f"[auth.reset.email_warn] {_redact_for_log(exc)}")
 
-    env = _app_environment()
     return {
         "requested": True,
         "message": "If that email exists, a reset link has been sent.",
-        **({"dev_token": token, "dev_reset_url": reset_url} if env != "production" else {}),
+        **({"dev_token": token, "dev_reset_url": reset_url} if not _is_production_environment() else {}),
     }
 
 
@@ -2998,6 +3207,7 @@ def auth_reset(payload: AuthResetPayload):
         raise HTTPException(status_code=400, detail="New password must be at least 8 characters.")
 
     try:
+        new_hash = _hash_password(payload.new_password)
         with SessionLocal() as db:
             entry = db.query(PasswordResetToken).filter(
                 PasswordResetToken.token == payload.token
@@ -3008,7 +3218,11 @@ def auth_reset(payload: AuthResetPayload):
                 raise HTTPException(status_code=400, detail="Reset token has expired.")
 
             user_id = str(entry.user_id)
-            _set_user_password_hash(user_id, _hash_password(payload.new_password))
+            user_row = db.query(User).filter(User.id == user_id).first()
+            if not user_row:
+                raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
+            user_row.password_hash = new_hash
+            user_row.token_version = int(user_row.token_version or 1) + 1
             entry.used_at = datetime.utcnow()
             db.commit()
 
@@ -3021,9 +3235,107 @@ def auth_reset(payload: AuthResetPayload):
 
 
 @app.post("/auth/logout")
-def auth_logout():
-    """Stateless logout helper; clients discard their session_token."""
+def auth_logout(
+    request: Request,
+    payload: Optional[SessionOnlyPayload] = Body(default=None),
+    session_token: Optional[str] = None,
+):
+    """Revoke all active session tokens for the caller by bumping token_version."""
+    token = _extract_session_token(
+        payload.session_token if (payload and payload.session_token) else session_token,
+        request,
+    )
+    user_id = resolve_session_token(token)
+    if user_id:
+        bump_user_token_version(user_id)
     return {"logged_out": True}
+
+
+def _export_user_data(request: Request, session_token: Optional[str] = None) -> JSONResponse:
+    user_id = _require_authenticated_user(session_token, request)
+    user = get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    active_v2 = get_active_profile_version(user_id)
+    sanitized_user = {
+        "id": user["id"],
+        "display_name": user.get("display_name") or "Anonymous Listener",
+        "email": user.get("email"),
+        "archetype": user.get("archetype"),
+        "shadow_archetype": user.get("shadow_archetype"),
+        "created_at": user.get("created_at"),
+        "last_seen": user.get("last_seen"),
+        "is_anonymous": not user.get("email") or str(user.get("email")).endswith("@sonicdna.local"),
+        "has_password": bool(_get_user_password_hash(user_id)),
+    }
+    bundle = {
+        "exported_at": datetime.utcnow().isoformat() + "Z",
+        "user": sanitized_user,
+        "profile_v2": active_v2.get("profile") if active_v2 else None,
+        "snapshots": get_user_timeline(user_id),
+        "playlists": get_user_playlists(user_id),
+        "feedback_events": get_user_feedback_events(user_id),
+        "share_links": get_user_share_links(user_id, include_expired=True),
+    }
+    return JSONResponse(content=bundle, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/auth/export")
+def auth_export(request: Request, session_token: Optional[str] = None):
+    """Export the authenticated user's sanitized SonicDNA data bundle."""
+    return _export_user_data(request, session_token=session_token)
+
+
+@app.get("/user/export")
+def user_export(request: Request, session_token: Optional[str] = None):
+    """Alias for GET /auth/export."""
+    return _export_user_data(request, session_token=session_token)
+
+
+def _delete_authenticated_account(
+    request: Request,
+    payload: Optional[DeleteAccountPayload] = None,
+    session_token: Optional[str] = None,
+) -> dict:
+    token = _extract_session_token(
+        payload.session_token if (payload and payload.session_token) else session_token,
+        request,
+    )
+    user_id = _require_authenticated_user(token, request)
+    stored_hash = _get_user_password_hash(user_id)
+    if stored_hash:
+        confirm_password = payload.confirm_password if payload else None
+        if not confirm_password:
+            raise HTTPException(
+                status_code=400,
+                detail="confirm_password is required to delete a password-protected account.",
+            )
+        if not _verify_password(confirm_password, stored_hash):
+            raise HTTPException(status_code=401, detail="Invalid password.")
+    deleted = delete_user_account(user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {"deleted": True, "user_id": user_id}
+
+
+@app.delete("/auth/me")
+def delete_auth_me(
+    request: Request,
+    payload: Optional[DeleteAccountPayload] = Body(default=None),
+    session_token: Optional[str] = None,
+):
+    """Permanently delete the authenticated user's account and associated data."""
+    return _delete_authenticated_account(request, payload=payload, session_token=session_token)
+
+
+@app.delete("/user/me")
+def delete_user_me(
+    request: Request,
+    payload: Optional[DeleteAccountPayload] = Body(default=None),
+    session_token: Optional[str] = None,
+):
+    """Alias for DELETE /auth/me."""
+    return _delete_authenticated_account(request, payload=payload, session_token=session_token)
 
 
 @app.get("/auth/me")
@@ -3098,8 +3410,8 @@ def compare_users(payload: CompareUsersPayload, request: Request):
     try:
         user_a_id = _require_authenticated_user(payload.session_token, request)
 
-        user_b_id = payload.user_b_id
-        snapshot_b_id = payload.snapshot_b_id
+        user_b_id = None
+        snapshot_b_id = None
 
         if payload.share_code:
             details = get_share_link_details(payload.share_code)
@@ -3112,9 +3424,14 @@ def compare_users(payload: CompareUsersPayload, request: Request):
             if not user_b:
                 raise HTTPException(status_code=404, detail={"error": "user_not_found", "message": "No saved listener found with that display name."})
             user_b_id = user_b["id"]
+        elif payload.user_b_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Direct user_b_id comparison is disabled. Provide a valid share_code or public display_name.",
+            )
 
         if not user_b_id:
-            raise HTTPException(status_code=400, detail="Provide a share code or display name to compare.")
+            raise HTTPException(status_code=400, detail="Provide a valid share_code or public display_name.")
 
         return compare_internal(user_a_id, user_b_id, payload.snapshot_a_id, snapshot_b_id)
         
@@ -3210,6 +3527,11 @@ def complete_share(share_code: str, payload: CompleteShareLinkPayload, backgroun
     try:
         invitee_user_id = _require_authenticated_user(payload.session_token, request)
         invitee_snapshot_id = payload.invitee_snapshot_id or latest_snapshot_or_error(invitee_user_id, "current_user")
+        invitee_snap = get_snapshot_by_id(invitee_snapshot_id)
+        if not invitee_snap:
+            raise HTTPException(status_code=409, detail={"error": "missing_snapshot_for_user", "user": "current_user"})
+        if str(invitee_snap.get("user_id") or "") != str(invitee_user_id):
+            raise HTTPException(status_code=403, detail="Snapshot does not belong to current user.")
         success = complete_share_link(
             share_code,
             invitee_user_id,
@@ -4068,6 +4390,7 @@ class PlaylistPromptGeneratePayload(BaseModel):
     disliked_artists: List[str] = Field(default_factory=list)
     include_extended: bool = True
     save: bool = True
+    use_sonic_dna: bool = True
 
 
 class PlaylistCreatePayload(BaseModel):
@@ -4205,6 +4528,7 @@ def generate_playlist_from_prompt_route(payload: PlaylistPromptGeneratePayload, 
             disliked_artists=payload.disliked_artists,
             include_extended=payload.include_extended,
             save=payload.save,
+            use_sonic_dna=payload.use_sonic_dna,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

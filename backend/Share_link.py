@@ -130,11 +130,16 @@ def complete_share_link(
     invitee_user_id: str,
     invitee_snapshot_id: str,
 ) -> bool:
-    """Mark a share link as completed after friend finishes quiz."""
+    """Mark a pending, non-expired share link as completed after friend finishes quiz."""
+    now = datetime.utcnow()
     with SessionLocal() as db:
         link = (
             db.query(ShareLink)
-            .filter(ShareLink.share_code == share_code, ShareLink.status == "pending")
+            .filter(
+                ShareLink.share_code == share_code,
+                ShareLink.status == "pending",
+                ShareLink.expires_at > now,
+            )
             .first()
         )
         if not link:
@@ -143,7 +148,7 @@ def complete_share_link(
         link.invitee_user_id = invitee_user_id
         link.invitee_snapshot_id = invitee_snapshot_id
         link.status = "completed"
-        link.completed_at = datetime.utcnow()
+        link.completed_at = now
         db.commit()
         return True
 
@@ -170,7 +175,6 @@ def get_user_share_links(user_id: str, include_expired: bool = False) -> List[di
                 "times_accessed": sl.times_accessed or 0,
                 "invitee": {
                     "display_name": invitee_user.display_name if invitee_user else None,
-                    "email": invitee_user.email if invitee_user else None,
                     "archetype": invitee_snap.archetype_name if invitee_snap else None,
                 } if invitee_user else None,
             }))

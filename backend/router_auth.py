@@ -12,8 +12,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import sys
+import time
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request, status
@@ -21,8 +23,10 @@ from fastapi import HTTPException, Request, status
 
 def _is_production_environment() -> bool:
     env = (
-        os.getenv("ENVIRONMENT")
-        or os.getenv("SONICDNA_ENV")
+        os.getenv("SONICDNA_ENV")
+        or os.getenv("APP_ENV")
+        or os.getenv("ENV")
+        or os.getenv("ENVIRONMENT")
         or os.getenv("NODE_ENV")
         or ""
     ).strip().lower()
@@ -86,6 +90,18 @@ def _get_session_secret() -> str:
     return "sonicdna-local-session-secret"
 
 
+def _lookup_user_record(user_id: str) -> tuple[bool, Optional[dict[str, Any]]]:
+    """Return `(db_available, user_dict)`; fail closed on DB errors after import."""
+    try:
+        import app_database  # local import avoids circular dependency
+    except ModuleNotFoundError:
+        return False, None
+    try:
+        return True, app_database.get_user_by_id(user_id)
+    except Exception:
+        return True, None
+
+
 def _verify_signed_token_fallback(token: str) -> Optional[str]:
     secret = _get_session_secret()
     if not secret:
@@ -101,10 +117,55 @@ def _verify_signed_token_fallback(token: str) -> Optional[str]:
         ).digest()
         if not hmac.compare_digest(_b64(expected), sig):
             return None
-        user_id = _unb64(payload).decode("ascii").strip()
-        return user_id or None
+        decoded = _unb64(payload).decode("utf-8").strip()
+        if not decoded:
+            return None
+
+        if decoded.startswith("{"):
+            data = json.loads(decoded)
+            if not isinstance(data, dict):
+                return None
+            uid = str(data.get("uid") or "").strip()
+            exp = data.get("exp")
+            ver = data.get("ver")
+            if not uid:
+                return None
+            if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+                return None
+            if int(exp) <= int(time.time()):
+                return None
+            if isinstance(ver, bool) or not isinstance(ver, int) or ver < 1:
+                return None
+            db_ok, user = _lookup_user_record(uid)
+            if db_ok:
+                if not user:
+                    return None
+                if int(user.get("token_version") or 1) != ver:
+                    return None
+                return str(user["id"])
+            return uid
+
+        # Legacy raw-UUID/seed token compatibility: enforce token_version == 1 when user exists
+        db_ok, user = _lookup_user_record(decoded)
+        if db_ok and user is not None:
+            if int(user.get("token_version") or 1) != 1:
+                return None
+            return str(user["id"])
+        return decoded
     except Exception:
         return None
+
+
+def verify_session_token(token: Optional[str]) -> Optional[str]:
+    """Verify a session token using main.resolve_session_token when loaded, else fallback."""
+    if not token or not token.strip():
+        return None
+    cleaned = token.strip()
+    main_mod = _get_main_module()
+    resolver = getattr(main_mod, "resolve_session_token", None) if main_mod is not None else None
+    if callable(resolver):
+        return resolver(cleaned)
+    return _verify_signed_token_fallback(cleaned)
 
 
 def require_authenticated_user(
@@ -126,13 +187,7 @@ def require_authenticated_user(
             detail="Authentication required. Provide a valid session token.",
         )
 
-    user_id: Optional[str] = None
-    main_mod = _get_main_module()
-    resolver = getattr(main_mod, "resolve_session_token", None) if main_mod is not None else None
-    if callable(resolver):
-        user_id = resolver(token)
-    else:
-        user_id = _verify_signed_token_fallback(token)
+    user_id = verify_session_token(token)
 
     if not user_id:
         raise HTTPException(

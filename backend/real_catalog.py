@@ -20,6 +20,7 @@ import copy
 import json
 import math
 import re
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,28 @@ DEFAULT_REAL_CATALOG_PATH = Path(__file__).resolve().parent / "data" / "real_mus
 DEFAULT_EXTENDED_REAL_CATALOG_PATH = (
     Path(__file__).resolve().parent / "data" / "real_music_catalog_extended.json"
 )
+
+_CATALOG_FILE_CACHE_LOCK = threading.Lock()
+# Maps resolved path string -> (st_mtime_ns, st_size, validated_payload_dict)
+_CATALOG_FILE_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+
+
+def _clone_json_value(val: Any) -> Any:
+    """Fast recursive copy for JSON-like dicts/lists so cache entries remain immutable."""
+    if isinstance(val, dict):
+        return {k: _clone_json_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_clone_json_value(item) for item in val]
+    return val
+
+
+def clear_real_catalog_cache(catalog_path: Optional[Path | str] = None) -> None:
+    """Clear the in-memory real catalog validation cache (all entries or a single path)."""
+    with _CATALOG_FILE_CACHE_LOCK:
+        if catalog_path is None:
+            _CATALOG_FILE_CACHE.clear()
+        else:
+            _CATALOG_FILE_CACHE.pop(str(_resolve_catalog_path(catalog_path).resolve()), None)
 
 
 def _resolve_catalog_path(catalog_path: Optional[Path | str] = None) -> Path:
@@ -217,8 +240,11 @@ def _compute_stats(
 
 
 def _load_single_catalog_file(path: Path) -> Dict[str, Any]:
-    """Load and validate a single catalog JSON file without cross-file merging."""
+    """Load and validate a single catalog JSON file with stat-keyed in-memory caching."""
+    cache_key = str(path.resolve())
     if not path.exists():
+        with _CATALOG_FILE_CACHE_LOCK:
+            _CATALOG_FILE_CACHE.pop(cache_key, None)
         stats = _compute_stats(
             [],
             exists=False,
@@ -237,6 +263,13 @@ def _load_single_catalog_file(path: Path) -> Dict[str, Any]:
             "source_statuses": {},
             "stats": stats,
         }
+
+    st = path.stat()
+    stat_sig = (st.st_mtime_ns, st.st_size)
+    with _CATALOG_FILE_CACHE_LOCK:
+        cached = _CATALOG_FILE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stat_sig[0] and cached[1] == stat_sig[1]:
+            return _clone_json_value(cached[2])
 
     payload = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(payload, list):
@@ -277,7 +310,7 @@ def _load_single_catalog_file(path: Path) -> Dict[str, Any]:
         validation_errors=validation_errors,
         generated_at_utc=generated_at,
     )
-    return {
+    result = {
         "exists": True,
         "catalog_path": str(path),
         "schema_version": schema_ver,
@@ -288,6 +321,17 @@ def _load_single_catalog_file(path: Path) -> Dict[str, Any]:
         "source_statuses": source_statuses,
         "stats": stats,
     }
+    try:
+        post_st = path.stat()
+        with _CATALOG_FILE_CACHE_LOCK:
+            _CATALOG_FILE_CACHE[cache_key] = (
+                post_st.st_mtime_ns,
+                post_st.st_size,
+                _clone_json_value(result),
+            )
+    except OSError:
+        pass
+    return result
 
 
 def load_real_catalog(
@@ -421,6 +465,7 @@ def save_real_catalog(
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    clear_real_catalog_cache(path)
     return payload
 
 

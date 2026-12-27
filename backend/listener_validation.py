@@ -1743,6 +1743,43 @@ def _authorize_participant_delete(
     )
 
 
+def _authorize_validation_write(
+    request: Request,
+    service: ListenerValidationService,
+    participant_id: Optional[str],
+    participant_seed: Optional[str],
+) -> None:
+    """In production, require valid admin credentials or matching participant_seed."""
+    if not router_auth._is_production_environment():
+        return
+
+    if (request.headers.get("x-admin-token") or "").strip():
+        router_auth.require_admin_request(request)
+        return
+
+    seed_candidate = (
+        participant_seed
+        or request.headers.get("x-participant-seed")
+        or ""
+    ).strip()
+    if not seed_candidate:
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            router_auth.require_admin_request(request)
+            return
+        raise HTTPException(
+            status_code=401,
+            detail="participant_seed or admin authorization required in production.",
+        )
+
+    derived_id = service.anonymize_participant_id(seed_candidate)
+    if participant_id is not None and participant_id.strip() and derived_id != participant_id.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: participant_seed does not match participant_id.",
+        )
+
+
 def create_validation_router(
     service: Optional[ListenerValidationService] = None,
 ) -> APIRouter:
@@ -1783,7 +1820,13 @@ def create_validation_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @validation_router.post("/rate-comparison")
-    def rate_comparison(payload: RateComparisonRequest) -> dict[str, Any]:
+    def rate_comparison(payload: RateComparisonRequest, request: Request) -> dict[str, Any]:
+        _authorize_validation_write(
+            request=request,
+            service=active_service,
+            participant_id=payload.participant_id,
+            participant_seed=payload.participant_seed,
+        )
         try:
             return active_service.rate_comparison(payload)
         except PermissionError as exc:
@@ -1792,7 +1835,13 @@ def create_validation_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @validation_router.post("/assessment-complete")
-    def assessment_complete(payload: AssessmentCompleteRequest) -> dict[str, Any]:
+    def assessment_complete(payload: AssessmentCompleteRequest, request: Request) -> dict[str, Any]:
+        _authorize_validation_write(
+            request=request,
+            service=active_service,
+            participant_id=payload.participant_id,
+            participant_seed=payload.participant_seed,
+        )
         try:
             return active_service.complete_assessment(payload)
         except PermissionError as exc:
@@ -1801,7 +1850,9 @@ def create_validation_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @validation_router.get("/participants")
-    def list_participants() -> dict[str, Any]:
+    def list_participants(request: Request) -> dict[str, Any]:
+        if router_auth._is_production_environment():
+            router_auth.require_admin_request(request)
         return active_service.get_participants()
 
     @validation_router.get("/summary")
@@ -1810,8 +1861,11 @@ def create_validation_router(
 
     @validation_router.get("/export")
     def export_validation_data(
+        request: Request,
         format: Literal["json", "csv"] = Query(default="json"),
     ) -> Any:
+        if router_auth._is_production_environment():
+            router_auth.require_admin_request(request)
         if format == "csv":
             csv_body = active_service.export_dataset_csv()
             return Response(
