@@ -11,6 +11,7 @@ pydantic>=2.10.0,<3.0.0
 # Database & ORM (Supabase PostgreSQL via SQLAlchemy 2.0)
 sqlalchemy>=2.0.30,<3.0.0
 psycopg2-binary>=2.9.9,<3.0.0
+alembic>=1.13.0,<2.0.0
 
 # AI & LLM Engine (Google Gemini 2.5 Flash SDK)
 google-genai>=2.0.0,<3.0.0

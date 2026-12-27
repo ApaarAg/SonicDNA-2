@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -149,6 +150,43 @@ def get_database_status() -> dict:
     }
 
 
+def _sanitize_db_error(exc: Exception) -> str:
+    """Return a safe error summary without leaking database URLs or credentials."""
+    msg = str(exc)
+    msg = re.sub(r"[a-zA-Z0-9_+.-]+://[^\s'\"]+", "[REDACTED_DB_URL]", msg)
+    msg = re.sub(r"(?i)(password|passwd|pwd|secret|token)\s*=\s*[^\s,;'\"]+", r"\1=[REDACTED]", msg)
+    if len(msg) > 200:
+        msg = msg[:200] + "..."
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+def check_database_health() -> dict:
+    """Execute a live SELECT 1 probe and return connectivity, dialect, latency_ms, and safe error info."""
+    start = time.perf_counter()
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        return {
+            "status": "ok",
+            "connected": True,
+            "dialect": engine.dialect.name,
+            "fallback_active": DATABASE_IS_FALLBACK,
+            "latency_ms": latency_ms,
+            "error": None,
+        }
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        return {
+            "status": "error",
+            "connected": False,
+            "dialect": getattr(getattr(engine, "dialect", None), "name", DATABASE_DIALECT),
+            "fallback_active": DATABASE_IS_FALLBACK,
+            "latency_ms": latency_ms,
+            "error": _sanitize_db_error(exc),
+        }
+
+
 DATABASE_URL = resolve_database_url()
 
 def _enable_sqlite_foreign_keys(target_engine: Any) -> None:
@@ -187,6 +225,8 @@ def _init_resilient_engine(url: str) -> tuple[Any, str]:
             "pool_size": 10,
             "max_overflow": 20,
             "pool_recycle": 300,
+            "pool_timeout": 15,
+            "connect_args": {"connect_timeout": 10},
         })
         try:
             test_engine = create_engine(url, **kwargs)
