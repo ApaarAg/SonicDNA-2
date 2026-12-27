@@ -138,6 +138,7 @@ jobs:
           SONICDNA_ENV: development
           DISABLE_EMAIL_SCHEDULER: "1"
           SONICDNA_ALLOW_SQLITE_PERSISTENCE: "1"
+          SONICDNA_RUN_LIVE_GEMINI: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
         run: |

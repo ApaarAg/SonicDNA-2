@@ -43,10 +43,21 @@ def _live_api_key() -> str:
     return raw
 
 
-def test_live_gemini_connectivity_and_nl_intent(caplog: pytest.LogCaptureFixture):
+def _require_live_api_key(reason: str) -> str:
     api_key = _live_api_key()
     if not api_key:
-        pytest.skip("GEMINI_API_KEY secret is not configured; live Gemini connectivity skipped honestly")
+        if os.getenv("SONICDNA_RUN_LIVE_GEMINI") == "1":
+            pytest.fail(
+                "SONICDNA_RUN_LIVE_GEMINI=1 is set, but GEMINI_API_KEY secret is empty or placeholder."
+            )
+        pytest.skip(reason)
+    return api_key
+
+
+def test_live_gemini_connectivity_and_nl_intent(caplog: pytest.LogCaptureFixture):
+    api_key = _require_live_api_key(
+        "GEMINI_API_KEY secret is not configured; live Gemini connectivity skipped honestly"
+    )
 
     expected_model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
     adapter = GeminiProviderAdapter(api_key=api_key, model=expected_model)
@@ -90,9 +101,9 @@ def test_live_gemini_connectivity_and_nl_intent(caplog: pytest.LogCaptureFixture
 
 
 def test_live_nl_discovery_deterministic_ranking_and_secret_safety(caplog: pytest.LogCaptureFixture):
-    api_key = _live_api_key()
-    if not api_key:
-        pytest.skip("GEMINI_API_KEY secret is not configured; live NL discovery test skipped honestly")
+    api_key = _require_live_api_key(
+        "GEMINI_API_KEY secret is not configured; live NL discovery test skipped honestly"
+    )
 
     playable_ids = {t["track_id"] for t in get_playable_real_tracks()}
     assert len(playable_ids) >= 500
@@ -150,9 +161,9 @@ def test_live_nl_discovery_deterministic_ranking_and_secret_safety(caplog: pytes
 
 
 def test_live_gemini_error_timeout_and_invalid_auth_safety(caplog: pytest.LogCaptureFixture):
-    api_key = _live_api_key()
-    if not api_key:
-        pytest.skip("GEMINI_API_KEY secret is not configured; live error/timeout safety test skipped honestly")
+    api_key = _require_live_api_key(
+        "GEMINI_API_KEY secret is not configured; live error/timeout safety test skipped honestly"
+    )
 
     bogus_sentinel = "AIzaSyInvalidKeySentinelDoNotLeak0000"
     with caplog.at_level("INFO"):

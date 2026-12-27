@@ -36,13 +36,18 @@ def pytest_configure(config):
     os.environ["DISABLE_EMAIL_SCHEDULER"] = "1"
     os.environ["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
 
+    live_gemini = os.environ.get("SONICDNA_RUN_LIVE_GEMINI") == "1"
     for var in _EXTERNAL_PROVIDER_ENV_VARS:
+        if live_gemini and var == "GEMINI_API_KEY":
+            continue
         os.environ.pop(var, None)
 
     import app_database
 
     # Clear again in case load_dotenv(override=False) populated any from a local .env file
     for var in _EXTERNAL_PROVIDER_ENV_VARS:
+        if live_gemini and var == "GEMINI_API_KEY":
+            continue
         os.environ.pop(var, None)
 
     app_database.migrate_database()
