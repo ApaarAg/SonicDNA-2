@@ -111,3 +111,30 @@
   - Fixed `identity_narratives._reading_to_out` Pydantic v2 serialization, `CompatibilityNarrativeEngine.build` on `None` snapshots, and `leaderboards.LeaderboardService.recalculate` on fresh SQLite (savepoints + dialect-aware upsert + sanitized audit logs); added `backend/test_m8_security_and_defects.py` (`15` tests).
 - **M8 Integration Patch (`backend/main.py`, `backend/test_m8_security_and_defects.py`):**
   - Mounted `listener_validation.router` at `/validation/...`, added `Field(..., ge=0.0, le=1.0)` on `ProfileCorrectPayload.corrected_value` (`from pydantic import BaseModel, Field`), and removed the 2 strict `xfail` marks (`179 passed, 0 failed, 0 xfailed`).
+
+---
+
+## M9 Real Music Catalog, Licensed Audio & Adaptive Listening Reconstruction (`53dfa36` .. `dd32756`)
+
+### Wave 1 — Catalog Acquisition, DSP Feature Extraction, Playback Service & Listener Validation Export
+- **`m9/catalog-acquisition-pipeline` (`9b9eeac`, `2262645` -> merged `f05d2c5`)**
+  - Expanded `backend/catalog_pipeline.py` with `InternetArchiveCatalogAdapter`, `JamendoCatalogAdapter`, `MusicBrainzEnrichmentAdapter` (`metadata_only`, `<= 1 req/sec`), `FreeMusicArchiveStatusAdapter` (`deprecated_api_unavailable`), 6 explicit `AVAILABILITY_STATES`, cross-provider dedup, incremental sync checkpoints, SSRF/redirect IP validation (`validate_remote_url`), query-secret redaction (`sanitize_url_secrets`), path traversal confinement, spaced `-NC`/`-ND` license checks, and explicit zero-byte rejection (`2262645`).
+  - Created `backend/real_catalog.py`, `backend/ingest_catalog.py`, `backend/audit_m9_assets.py`, and `backend/test_m9_catalog_pipeline.py`.
+- **`m9/audio-extraction-and-playback` (`115ae36`, `8636740` -> merged `01de676`)**
+  - Created `backend/audio_feature_extractor.py` (pure-NumPy + `wave` DSP extractor + `-16.0 dBFS` normalizer; explicit `0.0` confidence for `lyrical_importance`, `familiarity_preference`, `cultural_openness`, `language_preference`), `backend/playback_service.py` (6 states, SSRF/traversal/`javascript:`/Spotify/license gates, silent dummy rejection), and `backend/real_assessment_audio.py`.
+  - Acquired and normalized **12 real assessment WAVs** (`real_a01.wav`..`real_a12.wav`) + **24 real catalog preview WAVs** (`real_cat_01.wav`..`real_cat_24.wav`) from verified Internet Archive `CC0-1.0` / `CC-BY-3.0` / `CC-BY-4.0` recordings (`real_music_catalog.json`, `real_assessment_catalog.json`).
+  - Review fixes (`8636740`): closed path traversal & unsafe URI/SSRF/Spotify/license gaps in `PlaybackService`, eliminated stereotyped `region` assignments (`region="unspecified"`, `region_provenance="not_specified_by_source"`), enforced strict 0-confounder + polarity matching in `audit_m9_pair_isolation`, and added 24-bit PCM WAV unpacking.
+- **`m9/listener-validation-export` (`53dfa36`, `1843e4c` -> merged `1843e4c`)**
+  - Extended `backend/listener_validation.py` with SQLite persistence (`PRAGMA foreign_keys = ON`, `ON DELETE CASCADE`), `GET /validation/info`, `GET /validation/participants`, `POST /validation/rate-comparison`, `POST /validation/assessment-complete`, `GET /validation/export?format=json|csv`, and `DELETE /validation/participant/{participant_id}`.
+  - Review fix (`1843e4c`): closed IDOR on `DELETE /validation/participant/{id}` by requiring valid `participant_seed` / `X-Participant-Seed`, matching session token, or `X-Admin-Token` (`401`/`403`) and completing JSONL-to-SQLite replay.
+- **Wave 1 Seam Fix (`20e6c51`):**
+  - Mapped `/real-audio/`, `/real-assessment-audio/`, and `/assessment-audio/` inside `CatalogIngestionPipeline._resolve_audio_path_checked` and aligned `audit_m9_assets.py` for `real_assessment_catalog.json` (`36 verified_real_recording`, `0 unverified_licensing`).
+
+### Wave 2 & Wave 3 — Backend/Recommendation/Frontend Integration & QA Acceptance (`dd32756`)
+- **`m9/frontend-real-music-discovery` (`9aba9a2`, `314972f` -> merged `314972f`):**
+  - Updated `frontend/index.html` to sanitize audio URLs (`safeExternalUrl`, `normalizeLocalAudioUrl`, `isPlayableTrack`), remove legacy `SoundHelix` links, add `audio_source` (`real_music` vs `synthetic_controlled`) selector & attribution badges on A/B cards, upgrade track cards with availability pills, Seek/Play/Pause/Recover `<audio>` bar, `/catalog/real` explorer, separate `#metadata-only-section`, and `#scene-listener-study` consent/export/deletion UI while preserving `390px` mobile sliders & XSS escaping.
+- **`m9/backend-and-recommendations` (`dc5016a`, `2fa6c5d` -> merged `f839852`):**
+  - Updated `backend/adaptive_assessment.py`, `backend/recommendations.py`, and `backend/main.py` to serve `/real-audio` & `/real-assessment-audio`, expose `/catalog/real`, `/playback/resolve`, `/playback/report-error`, `/playback/recover`, `/assessment/state/{id}`, `/recommendations/modes`, prioritize real playable recordings across all 5 modes while tagging legacy metadata honestly as `metadata_only` / `playable=False`.
+  - Review fixes (`2fa6c5d` + `982bb2d`): added `threading.RLock` + per-user error isolation in `PlaybackService`, gated global URL/state mutation on `_require_admin_token`, added `"/validation"` to `Cache-Control: no-store`, prioritized verified real tracks ahead of regional illustrative pools at index 0, rejected empty `audio_source`, and completed `assessment_get_state` step checks.
+- **Wave 3 QA & Dependencies (`dd32756`):**
+  - Added `miniaudio>=1.60,<2.0.0` to `backend/requirements.txt` and created `backend/test_m9_real_catalog_playback.py` (`211 passed` full pytest suite + `4 passed` live E2E suite).

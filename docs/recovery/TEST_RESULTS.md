@@ -1,33 +1,51 @@
-# SonicDNA-2 — M8 Verification & Test Results
+# SonicDNA-2 — M9 Verification & Test Results
 
-**Branch:** `recovery/integration` (`224978e` + `main.py` validation/bounds patch)  
+**Branch:** `recovery/integration` (`dd32756`)  
 **Python Environment:** `C:\Users\apaar\.gemini\antigravity\brain\e29ba54d-4513-4a5a-8bac-c881c4c208d9\scratch\audit_venv\Scripts\python.exe` (Python `3.14.10`, `pytest 8.4.2`)  
 **Live Server:** `uvicorn main:app --host 127.0.0.1 --port 8000` (`DISABLE_EMAIL_SCHEDULER=1`)
 
 ---
 
-## 1. Automated Backend, Security, Catalog, Audio & Listener Validation Suites
+## 1. Automated Backend, Catalog, Playback, Listener Validation & Integration Suites
 
-- **`pytest -q --ignore=test_live_e2e_suite.py`:** **179 passed, 0 failed, 0 xfailed** (54 warnings) in **38.42s** (exit code `0`)
-  - Includes `test_m8_listener_validation.py` (`6`), `test_m8_catalog_and_audio.py` (`8`), `test_m8_security_and_defects.py` (`15`, all `xfail`s resolved by `ProfileCorrectPayload` bounds fix), plus all 150 M0–M7 tests.
-- **`pytest -v test_live_e2e_suite.py` (`http://127.0.0.1:8000`):** **4 passed, 0 failed** in **1.15s**.
-- **Live Endpoint Check:** `GET http://127.0.0.1:8000/validation/summary` -> HTTP **`200`**, `status: "awaiting_real_participants"`, `participant_count: 0`.
-- **Route Uniqueness:** `DUPS: {}`.
-- **Inline JS Syntax (`node --check`):** `PASS frontend/login.html (2 scripts)`, `PASS frontend/index.html (22 scripts)`.
-- **Compose Config:** `docker compose config --quiet` -> exit code **`0`**.
+- **Complete Backend Suite (`pytest --ignore=test_live_e2e_suite.py -q --tb=short`):**
+  - Result: **211 passed, 0 failed, 73 warnings** in **95.88s** (`01:35`), exit code **`0`**.
+  - Covers all M5–M8 tests (`179` baseline) plus new M9 suites:
+    - `test_m8_listener_validation.py` (`11` tests incl. SQLite cascade, comparison/assessment persistence, JSON/CSV export, IDOR-hardened deletion)
+    - `test_m9_catalog_pipeline.py` (`11` tests incl. Internet Archive, Jamendo, MusicBrainz, FMA adapters, SSRF/DNS/redirect blocking, secret redaction, path traversal, license edge cases, zero-byte rejection, 6-class asset audit)
+    - `test_m9_audio_and_playback.py` (`7` tests incl. pure-NumPy DSP no-SciPy check, 24-bit WAV support, 12 real assessment WAVs, honest real/synthetic pair isolation audit, 24 catalog preview WAVs, `PlaybackService` 6-state resolution & security boundaries)
+    - `test_m9_api_integration.py` (Wave 2 routes `/catalog/real`, `/playback/resolve`, `/playback/report-error`, `/playback/recover`, `/assessment/start` real/synthetic modes, `/recommendations/generate` across all 5 discovery modes, `/validation` `no-store` cache headers)
+    - `test_m9_real_catalog_playback.py` (`2` QA tests: end-to-end real assessment -> logout/login persistence -> 5-mode real recommendations -> WAV byte streaming -> `/feedback/signal` suppression; frontend HTML/mobile guardrails)
+- **Live Server E2E Suite (`pytest test_live_e2e_suite.py -v` against `http://127.0.0.1:8000`):**
+  - Result: **4 passed, 0 failed, 1 warning** in **1.33s**, exit code **`0`**.
 
-## 2. Reproducible Audits & Benchmarks
+---
+
+## 2. Static, Syntax, CLI & Configuration Verification
+
+- **Frontend Inline JS (`node --check` on `frontend/index.html`):** **22/22 inline `<script>` blocks passed** (`NODE_CHECK_OK scripts=22`, exit code `0`).
+- **Python Bytecode Compilation (`python -m compileall -q backend`):** `COMPILEALL_EXIT=0`.
+- **Docker Compose Validation (`docker compose config --quiet`):** `DOCKER_COMPOSE_CONFIG_EXIT=0`.
+- **Catalog Ingestion Dry Run (`python backend/ingest_catalog.py --sources json --seed-json backend/data/real_music_catalog.json --verify-audio --dry-run`):** `24` fetched, **`24` accepted (`verified_playable: 24`, `internet_archive: 24`), `0` quarantined**, exit code `0`.
+- **M9 6-Class Asset Audit (`python backend/audit_m9_assets.py`):** `336` classified (`36 verified_real_recording`, `24 original_synthesized_assessment_audio`, `260 illustrative_metadata`, `16 silent_or_invalid_placeholder`, `0 unverified_licensing`, `0 unavailable_recording`), exit code `0`.
+- **Live IA/Jamendo/FMA Adapter Smoke Run (`--sources ia,jamendo,fma --limit 2 --dry-run --verify-audio`):** `internet_archive` returned `2 verified_playable` tracks; `jamendo` reported `credentials_unconfigured`; `fma` reported `deprecated_api_unavailable`.
+
+---
+
+## 3. Baseline M8 Benchmarks Preserved
 
 - **`run_m8_benchmark.py` (5 seeds × 20 noisy listeners, `K=10`):**
   - `baseline_popularity`: P@10 `0.0970±0.010`, NDCG@10 `0.0513±0.004`, Brier `0.8607`, ECE `0.8776`
   - `m6_v1`: P@10 `0.3640±0.014`, NDCG@10 `0.2291±0.007`, Brier `0.5580`, ECE `0.5794`
   - `m7_v2`: P@10 `0.3900±0.025`, NDCG@10 `0.2494±0.027`, Brier `0.5313`, ECE `0.5513`
   - `m8_v3_candidate`: P@10 `0.4330±0.021`, NDCG@10 `0.2705±0.012`, Brier `0.2631`, ECE `0.1396`
-- **`audit_catalog_truth.py`:** `260` audited, `0` duplicates, `0` schema errors, `0` verified real playable recordings (`260` illustrative curated metadata entries referencing 16 identical silent dummy MP3s `cd0f7e9949f84e1f`).
-- **`audit_audio_intelligence.py`:** `24/24` WAV stems pass DSP bounds (`10.0±0.05s`, `-16.0 dBFS`, `24/24` unique SHA-256); `3/12` clean contrast isolation, `9/12` multi-dim confounding.
+- **Listener Validation Store:** `participant_count: 0`, `status: "awaiting_real_participants"` (`synthetic_participants_allowed: false`).
 
-## 3. External / Environment-Gated Checks
+---
+
+## 4. External / Environment-Gated Checks
 
 - **Live Gemini API:** `GEMINI_API_KEY=UNSET` (mocked tests pass; live API unverified).
-- **Docker Build:** Docker Desktop daemon offline locally (`docker compose config` passed).
-- **Live Chrome DevTools Re-Check:** Timed out awaiting Chrome's `"Allow remote debugging?"` prompt (`context deadline exceeded`).
+- **Live Jamendo Catalog Ingestion:** `JAMENDO_CLIENT_ID=UNSET` (mocked adapter tests pass; live tier requires commercial licensing review for production use).
+- **Spotify OAuth & Playlist Export:** `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` `UNSET` (KYB multi-user approval + Feb 2026 endpoint migration pending).
+- **Docker Container Build:** Compose schema validated (`exit 0`); live container image build / production Postgres 16 deployment unexecuted locally.
