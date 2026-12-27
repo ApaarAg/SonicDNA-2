@@ -730,6 +730,7 @@ def test_delete_participant_cascades_sqlite_and_enforces_ownership(
 ):
     client, service, storage_path = _make_test_app(tmp_path)
     monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "test-m9-admin-secret")
+    monkeypatch.setattr(lv.router_auth, "_get_main_module", lambda: None)
     session_secret = lv.router_auth._get_session_secret()
 
     # Bare DELETE with no credentials must return 401

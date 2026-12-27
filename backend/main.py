@@ -4764,8 +4764,12 @@ def recover_playback(payload: PlaybackRecoverPayload, request: Request):
         return out
 
     token = _extract_session_token(payload.session_token, request)
-    if _is_valid_admin_request(request, session_token=token) and payload.new_availability_state is None:
-        playback_service.recover_track(tid, user_id=None)
+    if _is_valid_admin_request(request, session_token=token) and payload.new_availability_state in (None, "verified_playable"):
+        playback_service.recover_track(
+            tid,
+            new_availability_state=payload.new_availability_state,
+            user_id=None,
+        )
     resolution = playback_service.recover_track(tid, user_id=user_id)
     updated_rec = playback_service.get_record(tid) or existing_rec
     out = _enrich_resolution_response(resolution, updated_rec)
