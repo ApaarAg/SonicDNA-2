@@ -143,6 +143,29 @@ class SpotifyOAuthService:
     def configured(self) -> bool:
         return bool(self.client_id and self.client_secret and self.redirect_uri)
 
+    def missing_env_vars(self) -> List[str]:
+        """Return missing Spotify OAuth environment variable names (never values)."""
+        missing: List[str] = []
+        if not self.client_id:
+            missing.append("SPOTIFY_CLIENT_ID")
+        if not self.client_secret:
+            missing.append("SPOTIFY_CLIENT_SECRET")
+        if not self.redirect_uri:
+            missing.append("SPOTIFY_REDIRECT_URI")
+        return missing
+
+    def validate_redirect_uri(self) -> dict:
+        """Validate redirect_uri structure/scheme without exposing secrets."""
+        uri = (self.redirect_uri or "").strip()
+        if not uri:
+            return {"configured": False, "valid": False, "reason": "missing_redirect_uri"}
+        parsed = urlparse(uri)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return {"configured": True, "valid": False, "reason": "invalid_scheme_or_host"}
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1"}:
+            return {"configured": True, "valid": False, "reason": "non_localhost_http"}
+        return {"configured": True, "valid": True, "reason": "ok"}
+
     def make_state(self, session_token: Optional[str] = None, return_to: Optional[str] = None) -> str:
         # Generate PKCE code verifier (random 64-character string)
         code_verifier = secrets.token_urlsafe(64)
@@ -190,6 +213,8 @@ class SpotifyOAuthService:
     def exchange_code(self, code: str, state: str) -> dict:
         payload = self.parse_state(state)
         code_verifier = payload.get("cv") if payload else ""
+        if not payload or not code_verifier:
+            raise ValueError("Invalid or expired Spotify OAuth state.")
         
         response = requests.post(
             f"{SPOTIFY_ACCOUNTS_URL}/api/token",
@@ -251,8 +276,11 @@ class SpotifyOAuthService:
 
     def get_current_user(self, access_token: str) -> dict:
         user = self._get(access_token, "me")
+        user_id = _clean_text(user.get("id"), 255)
+        if not user_id:
+            raise RuntimeError("Spotify user profile missing id")
         return {
-            "id": _clean_text(user.get("id"), 255),
+            "id": user_id,
             "display_name": _clean_text(user.get("display_name"), 255),
             "email": _clean_text(user.get("email"), 255) or None,
         }
