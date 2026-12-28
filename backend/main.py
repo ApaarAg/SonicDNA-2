@@ -7387,6 +7387,238 @@ def get_ytmusic_artist_info(browse_id: str):
             }
 
 
+_VALID_DISCOVERY_FEED_MODES = frozenset(
+    {"for_you", "trending", "classics", "similar", "instrumentals", "independent"}
+)
+
+
+def _resolve_optional_user_id(session_token: Optional[str], request: Request) -> Optional[str]:
+    """Best-effort optional user_id resolution without failing unauthenticated discovery."""
+    try:
+        tok = _extract_session_token(session_token, request)
+        if not tok:
+            return None
+        with SessionLocal() as db_session:
+            row = db_session.query(UserSession).filter(UserSession.session_token == tok).first()
+            return str(row.user_id) if row and getattr(row, "user_id", None) else None
+    except Exception:
+        return None
+
+
+def _get_recommendations_module():
+    rec_mod = sys.modules.get("recommendations")
+    if rec_mod is None:
+        try:
+            import recommendations as rec_mod  # type: ignore
+        except Exception:
+            rec_mod = None
+    return rec_mod
+
+
+@app.get("/music/trending")
+def get_music_trending(
+    region: str = Query(default="IN", min_length=2, max_length=4),
+    limit: int = Query(default=20, ge=1, le=50),
+    session_token: Optional[str] = None,
+):
+    """Return trending tracks for `region` via music_providers with safe charts fallback."""
+    clean_region = str(region or "IN").strip().upper()
+    with _latency_span("music_discovery", "trending"):
+        try:
+            fn = getattr(music_providers, "get_trending_tracks", None) if music_providers is not None else None
+            if not callable(fn):
+                router = _get_music_provider_router()
+                fn = getattr(router, "get_trending_tracks", None) if router is not None else None
+            if callable(fn):
+                res = fn(region=clean_region, limit=limit)
+                raw_list = (
+                    res.get("tracks") or res.get("results") or []
+                    if isinstance(res, dict)
+                    else list(res or [])
+                )
+                tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+                extra = {
+                    k: v
+                    for k, v in (res.items() if isinstance(res, dict) else ())
+                    if k not in ("tracks", "results", "region", "count", "available", "degraded")
+                }
+                return {
+                    "region": clean_region,
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "available": True,
+                    "degraded": False,
+                    **extra,
+                }
+        except Exception:
+            pass
+
+        # Safe fallback to /providers/charts
+        try:
+            charts = get_provider_charts(country=clean_region)
+            if isinstance(charts, dict):
+                raw_charts = charts.get("tracks") or charts.get("charts") or []
+                tracks = _deduplicate_provider_tracks(raw_charts, limit=limit)
+                avail = bool(charts.get("available"))
+                return {
+                    "region": clean_region,
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "available": avail,
+                    "degraded": bool(charts.get("degraded", not avail)),
+                }
+        except Exception:
+            pass
+
+        return {
+            "region": clean_region,
+            "tracks": [],
+            "count": 0,
+            "available": False,
+            "degraded": True,
+        }
+
+
+@app.get("/music/classics")
+def get_music_classics(
+    language: Optional[str] = None,
+    genre: Optional[str] = None,
+    artist: Optional[str] = None,
+    era: Optional[str] = None,
+    limit: int = Query(default=20, ge=1, le=50),
+    session_token: Optional[str] = None,
+):
+    """Return classic tracks filtered by language, genre, artist, or era with safe fallback."""
+    filters = {
+        "language": language.strip() if isinstance(language, str) and language.strip() else None,
+        "genre": genre.strip() if isinstance(genre, str) and genre.strip() else None,
+        "artist": artist.strip() if isinstance(artist, str) and artist.strip() else None,
+        "era": era.strip() if isinstance(era, str) and era.strip() else None,
+    }
+    with _latency_span("music_discovery", "classics"):
+        try:
+            rec_mod = _get_recommendations_module()
+            fn = getattr(rec_mod, "discover_classic_tracks", None) if rec_mod is not None else None
+            if callable(fn):
+                res = fn(
+                    language=filters["language"],
+                    genre=filters["genre"],
+                    artist=filters["artist"],
+                    era=filters["era"],
+                    limit=limit,
+                )
+                raw_list = (
+                    res.get("tracks") or res.get("results") or []
+                    if isinstance(res, dict)
+                    else list(res or [])
+                )
+                tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+                extra = {
+                    k: v
+                    for k, v in (res.items() if isinstance(res, dict) else ())
+                    if k not in ("tracks", "results", "count", "filters", "available", "degraded")
+                }
+                return {
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "filters": filters,
+                    "available": True,
+                    "degraded": False,
+                    **extra,
+                }
+        except Exception:
+            pass
+
+        return {
+            "tracks": [],
+            "count": 0,
+            "filters": filters,
+            "available": False,
+            "degraded": True,
+        }
+
+
+@app.get("/music/feed")
+def get_music_feed(
+    request: Request,
+    mode: str = Query(default="for_you"),
+    region: str = Query(default="IN", min_length=2, max_length=4),
+    limit: int = Query(default=12, ge=1, le=50),
+    session_token: Optional[str] = None,
+):
+    """Return unified discovery feed for the requested mode with safe fallback."""
+    clean_mode = str(mode or "for_you").strip().lower()
+    if clean_mode not in _VALID_DISCOVERY_FEED_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid feed mode '{mode}'. Must be one of: {', '.join(sorted(_VALID_DISCOVERY_FEED_MODES))}",
+        )
+    clean_region = str(region or "IN").strip().upper()
+    user_id = _resolve_optional_user_id(session_token, request)
+
+    with _latency_span("music_discovery", f"feed_{clean_mode}"):
+        try:
+            rec_mod = _get_recommendations_module()
+            fn = getattr(rec_mod, "generate_discovery_feed", None) if rec_mod is not None else None
+            if callable(fn):
+                try:
+                    res = fn(mode=clean_mode, region=clean_region, limit=limit, user_id=user_id)
+                except TypeError:
+                    res = fn(mode=clean_mode, region=clean_region, limit=limit)
+                raw_list = (
+                    res.get("tracks") or res.get("results") or []
+                    if isinstance(res, dict)
+                    else list(res or [])
+                )
+                tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+                extra = {
+                    k: v
+                    for k, v in (res.items() if isinstance(res, dict) else ())
+                    if k not in ("mode", "region", "tracks", "results", "count", "available", "degraded")
+                }
+                return {
+                    "mode": clean_mode,
+                    "region": clean_region,
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "available": True,
+                    "degraded": False,
+                    **extra,
+                }
+        except Exception:
+            pass
+
+        if clean_mode == "trending":
+            trending_res = get_music_trending(region=clean_region, limit=limit, session_token=session_token)
+            return {
+                "mode": clean_mode,
+                "region": clean_region,
+                "tracks": trending_res.get("tracks", []),
+                "count": trending_res.get("count", 0),
+                "available": bool(trending_res.get("available")),
+                "degraded": bool(trending_res.get("degraded", True)),
+            }
+        if clean_mode == "classics":
+            classics_res = get_music_classics(limit=limit, session_token=session_token)
+            return {
+                "mode": clean_mode,
+                "region": clean_region,
+                "tracks": classics_res.get("tracks", []),
+                "count": classics_res.get("count", 0),
+                "available": bool(classics_res.get("available")),
+                "degraded": bool(classics_res.get("degraded", True)),
+            }
+
+        return {
+            "mode": clean_mode,
+            "region": clean_region,
+            "tracks": [],
+            "count": 0,
+            "available": False,
+            "degraded": True,
+        }
+
+
 # ════════════════════════════════════════════
 # MAIN ENTRY POINT
 # ════════════════════════════════════════════
