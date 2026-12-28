@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -72,6 +73,29 @@ VALID_QUERY_INTENTS = frozenset({
     "general",
 })
 
+VALID_SONG_CATEGORIES = frozenset({
+    "mainstream_vocal_song",
+    "popular_vocal_song",
+    "classic_vocal_song",
+    "independent_vocal_song",
+    "instrumental_song",
+    "instrumental_beat",
+    "karaoke",
+    "backing_track",
+    "cover",
+    "remix",
+    "live_performance",
+    "unknown",
+})
+
+VALID_POPULARITY_TIERS = frozenset({
+    "currently_trending",
+    "recently_popular",
+    "established_popular",
+    "classic",
+    "standard",
+})
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
@@ -81,6 +105,7 @@ _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 _DEFAULT_TIMEOUT_SEC = 8.0
 _DEFAULT_OEMBED_TTL_SEC = 3600.0
 _YOUTUBE_OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
+_YOUTUBE_DATA_V3_SEARCH_ENDPOINT = "https://www.googleapis.com/youtube/v3/search"
 _JAMENDO_TRACKS_ENDPOINT = "https://api.jamendo.com/v3.0/tracks/"
 
 _NOISE_SUFFIX_RE = re.compile(
@@ -339,6 +364,182 @@ def classify_vocal_status(
     }
 
 
+_KARAOKE_RE = re.compile(r"\b(karaoke|sing[\s-]?along|made\s+famous\s+by)\b", re.IGNORECASE)
+_BACKING_TRACK_RE = re.compile(
+    r"\b(backing\s+track|play[\s-]?along|minus\s+one|drumless|"
+    r"(?:guitar|piano|bass|vocal)\s+backing|without\s+(?:guitar|drums|vocals|bass))\b",
+    re.IGNORECASE,
+)
+_BEAT_RE = re.compile(
+    r"\b(type\s+beat|free\s+beat|trap\s+beat|drill\s+beat|boom\s+bap\s+beat|"
+    r"hip\s*hop\s+beat|rap\s+beat|beat\s+tape|freestyle\s+beat|"
+    r"loop\s+pack|sample\s+pack|drum\s+loop|melody\s+loop)\b",
+    re.IGNORECASE,
+)
+_LOOP_CUE_RE = re.compile(r"[\(\[]\s*loop\s*[\)\]]|\b\d{2,3}\s*bpm\b.*\bloop\b|\bloop\b.*\bprod\.?\s+by\b", re.IGNORECASE)
+_INSTRUMENTAL_GENRE_RE = re.compile(
+    r"\b(classical|jazz|ambient|orchestral|symphony|sonata|concerto|nocturne|"
+    r"etude|prelude|string\s+quartet|piano\s+solo|guitar\s+solo|solo\s+piano|"
+    r"post-?rock|chamber\s+music|instrumental\s+(?:composition|piece|version|track))\b",
+    re.IGNORECASE,
+)
+_REMIX_RE = re.compile(
+    r"\b(remix(?:ed|es)?|rework|vip\s+mix|dub\s+mix|club\s+mix|extended\s+mix|bootleg|mashup)\b",
+    re.IGNORECASE,
+)
+_COVER_RE = re.compile(
+    r"\b(cover|cover\s+version|tribute\s+to|acoustic\s+cover|piano\s+cover|guitar\s+cover)\b",
+    re.IGNORECASE,
+)
+_LIVE_RE = re.compile(
+    r"\b(live|live\s+at|live\s+from|live\s+in|in\s+concert|unplugged|mtv\s+unplugged|tiny\s+desk)\b",
+    re.IGNORECASE,
+)
+_INDIE_CUE_RE = re.compile(
+    r"\b(indie|independent|creative\s+commons|cc-by|underground|unsigned|diy)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_song_category(
+    title: str = "",
+    *,
+    artist: str = "",
+    album: str = "",
+    tags: Optional[Sequence[str]] = None,
+    genre: str = "",
+    vocal_status: Optional[str] = None,
+    recording_version: Optional[str] = None,
+    release_year: Optional[int] = None,
+    chart_position: Optional[int] = None,
+    popularity_score: Optional[float] = None,
+    popularity_tier: Optional[str] = None,
+    provider_id: Optional[str] = None,
+    is_independent: Optional[bool] = None,
+    lyrics: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Classify a track into one of 12 real-song / derivative categories (`VALID_SONG_CATEGORIES`).
+
+    Distinguishes genuine `instrumental_song` (classical/jazz/ambient compositions) from
+    generic `instrumental_beat`, `backing_track`, and `karaoke`. Never assumes a track is
+    instrumental merely because lyrics are absent, and never assumes vocal merely because an
+    artist's name appears in the title.
+    """
+    evidence: List[str] = []
+    title_str = str(title or "").strip()
+    album_str = str(album or "").strip()
+    genre_str = str(genre or "").strip()
+    tag_text = " ".join(str(t or "").strip() for t in (tags or []) if t)
+    # Intentionally exclude `artist` from vocal-cue inference so an artist name never implies vocal.
+    meta_blob = " ".join(p for p in (title_str, album_str, genre_str, tag_text) if p)
+    version = str(recording_version or "").strip().lower()
+    v_status = str(vocal_status or "").strip().lower()
+    p_tier = str(popularity_tier or "").strip().lower()
+    pid = str(provider_id or "").strip().lower()
+
+    if _KARAOKE_RE.search(meta_blob):
+        evidence.append("cue:karaoke")
+        return {"song_category": "karaoke", "category_confidence": 0.95, "category_evidence": evidence}
+
+    if _BACKING_TRACK_RE.search(meta_blob):
+        evidence.append("cue:backing_track")
+        return {"song_category": "backing_track", "category_confidence": 0.93, "category_evidence": evidence}
+
+    if _BEAT_RE.search(meta_blob) or _LOOP_CUE_RE.search(meta_blob):
+        evidence.append("cue:instrumental_beat")
+        return {"song_category": "instrumental_beat", "category_confidence": 0.92, "category_evidence": evidence}
+
+    if version == "remix" or _REMIX_RE.search(meta_blob):
+        evidence.append("version:remix" if version == "remix" else "cue:remix")
+        return {"song_category": "remix", "category_confidence": 0.9, "category_evidence": evidence}
+
+    if version == "cover" or _COVER_RE.search(title_str) or _COVER_RE.search(tag_text):
+        evidence.append("version:cover" if version == "cover" else "cue:cover")
+        return {"song_category": "cover", "category_confidence": 0.88, "category_evidence": evidence}
+
+    if version == "live" or _LIVE_RE.search(title_str) or _LIVE_RE.search(album_str):
+        evidence.append("version:live" if version == "live" else "cue:live_performance")
+        return {"song_category": "live_performance", "category_confidence": 0.88, "category_evidence": evidence}
+
+    # Genuine instrumental song (never inferred solely from absent lyrics)
+    has_instrumental_genre = bool(_INSTRUMENTAL_GENRE_RE.search(meta_blob))
+    if v_status == "instrumental" or version == "instrumental" or has_instrumental_genre:
+        if v_status == "instrumental":
+            evidence.append("vocal_status:instrumental")
+        if version == "instrumental":
+            evidence.append("version:instrumental")
+        if has_instrumental_genre:
+            evidence.append("cue:instrumental_composition")
+        conf = 0.9 if (v_status == "instrumental" or has_instrumental_genre) else 0.78
+        return {"song_category": "instrumental_song", "category_confidence": conf, "category_evidence": evidence}
+
+    # Check explicit/inferred vocal signals (never infer vocal from artist name or title-only artist)
+    lyrics_clean = str(lyrics or "").strip()
+    has_lyrics_text = bool(lyrics_clean and len(lyrics_clean.split()) >= 3)
+    has_vocal_signal = v_status in {"vocal", "minimal_vocal", "mixed"} or has_lyrics_text
+
+    if not has_vocal_signal:
+        return {"song_category": "unknown", "category_confidence": 0.0, "category_evidence": []}
+
+    if v_status in {"vocal", "minimal_vocal", "mixed"}:
+        evidence.append(f"vocal_status:{v_status}")
+    if has_lyrics_text:
+        evidence.append("lyrics:present")
+
+    is_classic = p_tier == "classic" or (
+        release_year is not None and release_year <= 2000 and p_tier != "currently_trending"
+    )
+    if is_classic:
+        evidence.append("tier:classic" if p_tier == "classic" else f"release_year:{release_year}")
+        return {"song_category": "classic_vocal_song", "category_confidence": 0.86, "category_evidence": evidence}
+
+    is_mainstream = (
+        p_tier == "currently_trending"
+        or (chart_position is not None and chart_position <= 40)
+        or (popularity_score is not None and popularity_score >= 0.75)
+    )
+    if is_mainstream:
+        if p_tier == "currently_trending":
+            evidence.append("tier:currently_trending")
+        if chart_position is not None and chart_position <= 40:
+            evidence.append(f"chart_position:{chart_position}")
+        if popularity_score is not None and popularity_score >= 0.75:
+            evidence.append(f"popularity_score:{popularity_score:.2f}")
+        return {"song_category": "mainstream_vocal_song", "category_confidence": 0.88, "category_evidence": evidence}
+
+    is_popular = (
+        p_tier in {"recently_popular", "established_popular"}
+        or (chart_position is not None and chart_position <= 200)
+        or (popularity_score is not None and popularity_score >= 0.45)
+    )
+    if is_popular:
+        if p_tier in {"recently_popular", "established_popular"}:
+            evidence.append(f"tier:{p_tier}")
+        if chart_position is not None and chart_position <= 200:
+            evidence.append(f"chart_position:{chart_position}")
+        if popularity_score is not None and popularity_score >= 0.45:
+            evidence.append(f"popularity_score:{popularity_score:.2f}")
+        return {"song_category": "popular_vocal_song", "category_confidence": 0.82, "category_evidence": evidence}
+
+    indie_signal = (
+        bool(is_independent)
+        or pid in {"jamendo", "local_catalog"}
+        or bool(_INDIE_CUE_RE.search(meta_blob))
+    )
+    if indie_signal:
+        if is_independent:
+            evidence.append("flag:independent")
+        if pid in {"jamendo", "local_catalog"}:
+            evidence.append(f"provider:{pid}")
+        if _INDIE_CUE_RE.search(meta_blob):
+            evidence.append("cue:independent")
+        return {"song_category": "independent_vocal_song", "category_confidence": 0.8, "category_evidence": evidence}
+
+    evidence.append("default_vocal_tier")
+    return {"song_category": "popular_vocal_song", "category_confidence": 0.6, "category_evidence": evidence}
+
+
 def _normalize_text(value: Any) -> str:
     """Normalize artist/track text for cross-provider deduplication."""
     cleaned = _NON_ALNUM_RE.sub(" ", str(value or "").strip().lower())
@@ -445,6 +646,12 @@ class ProviderTrack:
     license_notes: Optional[str] = None
     vocal_confidence: float = 0.0
     recording_version: str = "original"
+    song_category: str = "unknown"
+    category_confidence: float = 0.0
+    release_year: Optional[int] = None
+    chart_position: Optional[int] = None
+    popularity_score: Optional[float] = None
+    popularity_tier: str = "standard"
 
     def __post_init__(self) -> None:
         if self.availability_state not in VALID_AVAILABILITY_STATES:
@@ -455,8 +662,13 @@ class ProviderTrack:
             self.vocal_status = "unknown"
         if self.recording_version not in VALID_RECORDING_VERSIONS:
             self.recording_version = "original"
+        if self.song_category not in VALID_SONG_CATEGORIES:
+            self.song_category = "unknown"
+        if self.popularity_tier not in VALID_POPULARITY_TIERS:
+            self.popularity_tier = "standard"
         self.vocal_confidence = max(0.0, min(1.0, float(self.vocal_confidence or 0.0)))
-        if self.provider_id == "ytmusic_discovery":
+        self.category_confidence = max(0.0, min(1.0, float(self.category_confidence or 0.0)))
+        if self.provider_id in {"ytmusic_discovery", "youtube_data_v3"}:
             self.direct_audio_url = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -625,6 +837,271 @@ class YouTubeEmbedPlaybackAdapter(BaseMusicProvider):
         }
 
 
+def _parse_release_year(value: Any) -> Optional[int]:
+    """Extract a 4-digit release year from an int, date string, or ISO timestamp."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value if 1900 <= value <= 2100 else None
+    text = str(value).strip()
+    match = re.match(r"^(19\d{2}|20\d{2}|2100)", text)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _parse_iso_datetime(value: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime if valid."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+class YouTubeDataV3Provider(BaseMusicProvider):
+    """
+    Official YouTube Data API v3 search provider (`provider_id="youtube_data_v3"`).
+
+    Completely separate from `YTMusicDiscoveryProvider` (`ytmusicapi`).
+    Reads `YOUTUBE_API_KEY` or `YOUTUBE_DATA_API_KEY` from environment variables.
+    Queries `https://www.googleapis.com/youtube/v3/search` with `videoCategoryId="10"`.
+    Never confuses lifetime `viewCount` with current trending momentum.
+    """
+
+    _VALID_ORDERS = frozenset({"relevance", "viewCount", "date"})
+
+    def __init__(
+        self,
+        *,
+        api_key: Optional[str] = None,
+        timeout_sec: float = _DEFAULT_TIMEOUT_SEC,
+        http_client: Optional[httpx.Client] = None,
+        embed_adapter: Optional[YouTubeEmbedPlaybackAdapter] = None,
+        default_region: str = "IN",
+    ) -> None:
+        env_key = (
+            os.getenv("YOUTUBE_API_KEY", "").strip()
+            or os.getenv("YOUTUBE_DATA_API_KEY", "").strip()
+        )
+        self._api_key = (api_key if api_key is not None else env_key).strip()
+        self._timeout_sec = float(timeout_sec)
+        self._http_client = http_client
+        self._embed_adapter = embed_adapter or YouTubeEmbedPlaybackAdapter()
+        self._default_region = str(default_region or "IN").strip().upper() or "IN"
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(
+            provider_id="youtube_data_v3",
+            display_name="YouTube Data API v3",
+            is_official_api=True,
+            configured=bool(self._api_key),
+            search=True,
+            artist_metadata=False,
+            album_metadata=False,
+            track_metadata=True,
+            playback_reference=True,
+            embedded_playback=False,
+            direct_playback=False,
+            playlist_support=False,
+            auth_required=True,
+            license_notes="Official YouTube Data API v3 (music videoCategoryId=10); playback delegated to YouTube Embed.",
+            restrictions=[
+                "requires_youtube_api_key",
+                "no_direct_audio_stream",
+                "viewcount_is_lifetime_not_current_trending",
+            ],
+        )
+
+    @staticmethod
+    def _infer_popularity_tier(
+        *,
+        order: str,
+        published_at: Optional[datetime],
+        release_year: Optional[int],
+    ) -> Tuple[str, Optional[float]]:
+        """
+        Tag popularity tier transparently without confusing lifetime `viewCount`
+        with current trending momentum.
+        """
+        now = datetime.now(timezone.utc)
+        age_days: Optional[float] = None
+        if published_at is not None:
+            age_days = max(0.0, (now - published_at).total_seconds() / 86400.0)
+
+        if release_year is not None and release_year <= 2000:
+            return ("classic", 0.65 if order == "viewCount" else 0.45)
+
+        if order == "viewCount":
+            # Lifetime viewCount is established popularity (or recently popular if < 90d), never currently_trending.
+            if age_days is not None and age_days <= 90.0:
+                return ("recently_popular", 0.7)
+            return ("established_popular", 0.65)
+
+        if order == "date":
+            if age_days is not None and age_days <= 90.0:
+                return ("recently_popular", 0.6)
+            return ("standard", 0.35)
+
+        return ("standard", None)
+
+    def _normalize_v3_item(
+        self,
+        item: Dict[str, Any],
+        *,
+        order: str,
+        verify_embed: bool = False,
+    ) -> Optional[ProviderTrack]:
+        id_block = item.get("id")
+        if isinstance(id_block, dict):
+            video_id = str(id_block.get("videoId") or "").strip()
+        else:
+            video_id = str(id_block or "").strip()
+
+        snippet = item.get("snippet") if isinstance(item.get("snippet"), dict) else {}
+        title = str(snippet.get("title") or "").strip()
+        if not video_id or not title:
+            return None
+
+        artist_name = str(snippet.get("channelTitle") or "Unknown Artist").strip() or "Unknown Artist"
+        published_raw = snippet.get("publishedAt")
+        published_dt = _parse_iso_datetime(published_raw)
+        release_year = _parse_release_year(published_raw)
+        popularity_tier, popularity_score = self._infer_popularity_tier(
+            order=order,
+            published_at=published_dt,
+            release_year=release_year,
+        )
+
+        thumbs = snippet.get("thumbnails") if isinstance(snippet.get("thumbnails"), dict) else {}
+        artwork_url: Optional[str] = None
+        for key in ("high", "medium", "default"):
+            t = thumbs.get(key)
+            if isinstance(t, dict):
+                candidate = str(t.get("url") or "").strip()
+                if _is_valid_http_url(candidate):
+                    artwork_url = candidate
+                    break
+
+        playback = self._embed_adapter.resolve_playback(video_id, verify_embed=verify_embed)
+        vocal_info = classify_vocal_status(title, artist=artist_name)
+        version = detect_recording_version(title)
+        cat_info = classify_song_category(
+            title,
+            artist=artist_name,
+            vocal_status=vocal_info["vocal_status"],
+            recording_version=version,
+            release_year=release_year,
+            popularity_score=popularity_score,
+            popularity_tier=popularity_tier,
+            provider_id="youtube_data_v3",
+        )
+
+        return ProviderTrack(
+            provider_id="youtube_data_v3",
+            external_id=video_id,
+            track_name=title,
+            artist_name=artist_name,
+            album="",
+            duration_sec=None,
+            artwork_url=artwork_url,
+            vocal_status=vocal_info["vocal_status"],
+            vocal_confidence=vocal_info["vocal_confidence"],
+            recording_version=version,
+            song_category=cat_info["song_category"],
+            category_confidence=cat_info["category_confidence"],
+            release_year=release_year,
+            popularity_score=popularity_score,
+            popularity_tier=popularity_tier,
+            language="unknown",
+            availability_state=playback["availability_state"],
+            playback_mode=playback["playback_mode"],
+            embed_url=playback["embed_url"],
+            external_url=playback["external_url"],
+            direct_audio_url=None,
+            license_notes="YouTube Data API v3 metadata; subject to YouTube Terms of Service.",
+        )
+
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        *,
+        order: str = "relevance",
+        published_after: Optional[str] = None,
+        region_code: Optional[str] = None,
+        video_embeddable: str = "true",
+        verify_embed: bool = False,
+        **kwargs: Any,
+    ) -> List[ProviderTrack]:
+        """Search YouTube Data API v3 music videos (`videoCategoryId=10`)."""
+        if not self._api_key or limit <= 0:
+            return []
+
+        q = str(query or "").strip()
+        safe_order = str(order or "relevance").strip()
+        if safe_order not in self._VALID_ORDERS:
+            safe_order = "relevance"
+
+        if not q and safe_order == "relevance":
+            return []
+
+        params: Dict[str, Any] = {
+            "key": self._api_key,
+            "part": "snippet",
+            "type": "video",
+            "videoCategoryId": "10",
+            "maxResults": min(max(1, int(limit)), 50),
+            "order": safe_order,
+            "videoEmbeddable": str(video_embeddable or "true"),
+        }
+        if q:
+            params["q"] = q
+        resolved_region = str(region_code or self._default_region or "").strip().upper()
+        if resolved_region:
+            params["regionCode"] = resolved_region
+        if published_after:
+            params["publishedAfter"] = str(published_after).strip()
+
+        try:
+            if self._http_client is not None:
+                resp = self._http_client.get(
+                    _YOUTUBE_DATA_V3_SEARCH_ENDPOINT,
+                    params=params,
+                    timeout=self._timeout_sec,
+                )
+            else:
+                with httpx.Client(timeout=self._timeout_sec) as client:
+                    resp = client.get(_YOUTUBE_DATA_V3_SEARCH_ENDPOINT, params=params)
+            if resp.status_code != 200:
+                logger.warning(
+                    "YouTube Data v3 search returned status %s for query %r.",
+                    resp.status_code,
+                    q,
+                )
+                return []
+            payload = resp.json()
+        except Exception as exc:
+            logger.warning("YouTube Data v3 search failed for %r: %s", q, _redact_error_text(exc))
+            return []
+
+        results: List[ProviderTrack] = []
+        for item in payload.get("items") or []:
+            if isinstance(item, dict):
+                track = self._normalize_v3_item(item, order=safe_order, verify_embed=verify_embed)
+                if track is not None:
+                    results.append(track)
+            if len(results) >= limit:
+                break
+        return results
+
+
 class LocalCatalogProvider(BaseMusicProvider):
     """Wraps `real_catalog.load_real_catalog` for verified direct-playable audio."""
 
@@ -679,6 +1156,19 @@ class LocalCatalogProvider(BaseMusicProvider):
             explicit_status=rec.get("vocal_status"),
         )
         version = detect_recording_version(track_name, album=album_name, tags=tags)
+        release_year = _parse_release_year(rec.get("release_year") or rec.get("year"))
+        cat_info = classify_song_category(
+            track_name,
+            artist=artist_name,
+            album=album_name,
+            tags=tags,
+            genre=str(rec.get("genre") or ""),
+            vocal_status=vocal_info["vocal_status"],
+            recording_version=version,
+            release_year=release_year,
+            provider_id="local_catalog",
+            is_independent=True,
+        )
 
         return ProviderTrack(
             provider_id="local_catalog",
@@ -691,6 +1181,9 @@ class LocalCatalogProvider(BaseMusicProvider):
             vocal_status=vocal_info["vocal_status"],
             vocal_confidence=vocal_info["vocal_confidence"],
             recording_version=version,
+            song_category=cat_info["song_category"],
+            category_confidence=cat_info["category_confidence"],
+            release_year=release_year,
             language=str(rec.get("language") or "unknown"),
             availability_state=availability_state,
             playback_mode=playback_mode,
@@ -796,6 +1289,9 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         item: Dict[str, Any],
         *,
         verify_embed: bool = False,
+        chart_position: Optional[int] = None,
+        popularity_score: Optional[float] = None,
+        popularity_tier: str = "standard",
     ) -> Optional[ProviderTrack]:
         video_id = str(item.get("videoId") or "").strip()
         title = str(item.get("title") or "").strip()
@@ -808,12 +1304,30 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         )
         artist_name = _extract_artists_str(item)
         album_name = _extract_album_str(item)
+        release_year = _parse_release_year(item.get("year") or item.get("release_year"))
+        resolved_tier = (
+            "classic"
+            if (release_year is not None and release_year <= 2000 and popularity_tier != "currently_trending")
+            else popularity_tier
+        )
         vocal_info = classify_vocal_status(
             title,
             artist=artist_name,
             album=album_name,
         )
         version = detect_recording_version(title, album=album_name)
+        cat_info = classify_song_category(
+            title,
+            artist=artist_name,
+            album=album_name,
+            vocal_status=vocal_info["vocal_status"],
+            recording_version=version,
+            release_year=release_year,
+            chart_position=chart_position,
+            popularity_score=popularity_score,
+            popularity_tier=resolved_tier,
+            provider_id="ytmusic_discovery",
+        )
         return ProviderTrack(
             provider_id="ytmusic_discovery",
             external_id=video_id,
@@ -825,6 +1339,12 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             vocal_status=vocal_info["vocal_status"],
             vocal_confidence=vocal_info["vocal_confidence"],
             recording_version=version,
+            song_category=cat_info["song_category"],
+            category_confidence=cat_info["category_confidence"],
+            release_year=release_year,
+            chart_position=chart_position,
+            popularity_score=popularity_score,
+            popularity_tier=resolved_tier,
             language=self._language or "unknown",
             availability_state=playback["availability_state"],
             playback_mode=playback["playback_mode"],
@@ -922,9 +1442,20 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         for section_key in ("songs", "videos", "trending"):
             section = raw.get(section_key)
             items = section.get("items") if isinstance(section, dict) else None
-            for item in items or []:
+            total_items = len(items) if isinstance(items, list) and items else 20
+            for idx, item in enumerate(items or [], start=1):
                 if isinstance(item, dict):
-                    track = self._normalize_yt_track(item, verify_embed=verify_embed)
+                    raw_rank = item.get("rank")
+                    pos = int(raw_rank) if isinstance(raw_rank, int) and raw_rank > 0 else idx
+                    pop_score = round(max(0.1, 1.0 - (pos - 1) / max(total_items, 20)), 4)
+                    tier = "currently_trending" if section_key in {"songs", "trending"} else "recently_popular"
+                    track = self._normalize_yt_track(
+                        item,
+                        verify_embed=verify_embed,
+                        chart_position=pos,
+                        popularity_score=pop_score,
+                        popularity_tier=tier,
+                    )
                     if track is not None:
                         normalized_tracks.append(track.to_dict())
 
@@ -1047,6 +1578,18 @@ class JamendoProvider(BaseMusicProvider):
         )
         version = detect_recording_version(track_name, album=album_name, tags=raw_tags)
         lang = str(musicinfo.get("lang") or "").strip() or "unknown"
+        release_year = _parse_release_year(item.get("releasedate"))
+        cat_info = classify_song_category(
+            track_name,
+            artist=artist_name,
+            album=album_name,
+            tags=raw_tags,
+            vocal_status=vocal_info["vocal_status"],
+            recording_version=version,
+            release_year=release_year,
+            provider_id="jamendo",
+            is_independent=True,
+        )
 
         raw_art = str(item.get("album_image") or item.get("image") or "").strip()
         artwork_url = raw_art if _is_valid_http_url(raw_art) else None
@@ -1062,6 +1605,9 @@ class JamendoProvider(BaseMusicProvider):
             vocal_status=vocal_info["vocal_status"],
             vocal_confidence=vocal_info["vocal_confidence"],
             recording_version=version,
+            song_category=cat_info["song_category"],
+            category_confidence=cat_info["category_confidence"],
+            release_year=release_year,
             language=lang,
             availability_state=availability_state,
             playback_mode=playback_mode,
@@ -1147,6 +1693,7 @@ class ProviderRegistry:
             "local_catalog": 3,
             "jamendo": 2,
             "ytmusic_discovery": 1,
+            "youtube_data_v3": 1,
         }.get(track.provider_id, 0)
         availability_rank = {
             "verified_playable": 3,
@@ -1204,7 +1751,11 @@ class ProviderRegistry:
                 version=track.recording_version,
                 duration_sec=track.duration_sec,
             )
-            vid = track.external_id.strip() if track.provider_id == "ytmusic_discovery" else ""
+            vid = (
+                track.external_id.strip()
+                if track.provider_id in {"ytmusic_discovery", "youtube_data_v3"}
+                else ""
+            )
 
             if vid and vid in seen_video_ids:
                 continue
@@ -1672,6 +2223,7 @@ def get_default_registry() -> ProviderRegistry:
             _DEFAULT_REGISTRY = ProviderRegistry([
                 LocalCatalogProvider(),
                 YTMusicDiscoveryProvider(embed_adapter=embed_adapter),
+                YouTubeDataV3Provider(embed_adapter=embed_adapter),
                 embed_adapter,
                 JamendoProvider(),
             ])
@@ -1685,3 +2237,157 @@ def get_default_router() -> AdaptiveQueryRouter:
         if _DEFAULT_ROUTER is None:
             _DEFAULT_ROUTER = AdaptiveQueryRouter(registry=get_default_registry())
         return _DEFAULT_ROUTER
+
+
+def _compute_trending_score(track_dict: Dict[str, Any]) -> float:
+    """
+    Compute a transparent `trending_score` in [0.0, 1.0] without fabricating
+    historical momentum. Uses observed chart rank, popularity tier, and real-song signal.
+    """
+    tier = str(track_dict.get("popularity_tier") or "standard")
+    chart_pos = track_dict.get("chart_position")
+    pop_score = track_dict.get("popularity_score")
+    pop_val = float(pop_score) if pop_score is not None else 0.4
+
+    chart_component = 0.0
+    if isinstance(chart_pos, int) and chart_pos > 0:
+        chart_component = max(0.0, 1.0 - (chart_pos - 1) / 50.0)
+
+    if tier == "currently_trending":
+        base = 0.55 + 0.45 * (chart_component if chart_pos else pop_val)
+    elif tier == "recently_popular":
+        base = 0.45 + 0.25 * pop_val
+    elif tier == "established_popular":
+        base = 0.35 + 0.25 * pop_val
+    elif tier == "classic":
+        base = 0.25 + 0.20 * pop_val
+    else:
+        base = 0.20 + 0.20 * pop_val
+
+    category = str(track_dict.get("song_category") or "unknown")
+    if category in {
+        "mainstream_vocal_song",
+        "popular_vocal_song",
+        "classic_vocal_song",
+        "independent_vocal_song",
+        "instrumental_song",
+    }:
+        base += 0.05
+    elif category in {"karaoke", "backing_track", "instrumental_beat"}:
+        base -= 0.25
+
+    return round(max(0.0, min(1.0, base)), 4)
+
+
+def get_trending_tracks(
+    region: str = "IN",
+    limit: int = 20,
+    router: Optional[AdaptiveQueryRouter] = None,
+) -> Dict[str, Any]:
+    """
+    Fetch regional trending and popular tracks without fabricating historical momentum.
+
+    Uses `YTMusicDiscoveryProvider.get_charts(country=region)` (default `"IN"`) plus
+    optional `YouTubeDataV3Provider` recent/popular signals when configured, and
+    separates `currently_trending`, `recently_popular`, `established_popular`, and `classic`.
+    """
+    active_router = router or get_default_router()
+    registry = active_router.registry
+    safe_region = str(region or "IN").strip().upper() or "IN"
+    safe_limit = max(1, int(limit))
+
+    raw_items: List[Dict[str, Any]] = []
+    sources_used: List[str] = []
+
+    ytmusic = registry.get_provider("ytmusic_discovery")
+    if isinstance(ytmusic, YTMusicDiscoveryProvider):
+        try:
+            charts = ytmusic.get_charts(country=safe_region)
+            chart_tracks = charts.get("tracks") or []
+            if chart_tracks:
+                sources_used.append("ytmusic_discovery")
+                raw_items.extend(chart_tracks)
+        except Exception as exc:
+            logger.warning("get_trending_tracks ytmusic_discovery failed for %r: %s", safe_region, exc)
+
+    yt_v3 = registry.get_provider("youtube_data_v3")
+    if isinstance(yt_v3, YouTubeDataV3Provider) and yt_v3.capabilities.configured:
+        v3_added = False
+        for order_mode in ("date", "viewCount"):
+            try:
+                v3_tracks = yt_v3.search(
+                    "music",
+                    limit=min(safe_limit, 15),
+                    order=order_mode,
+                    region_code=safe_region,
+                )
+                for t in v3_tracks:
+                    raw_items.append(t.to_dict())
+                    v3_added = True
+            except Exception as exc:
+                logger.warning("get_trending_tracks youtube_data_v3 (%s) failed: %s", order_mode, exc)
+        if v3_added:
+            sources_used.append("youtube_data_v3")
+
+    # Graceful fallback to local catalog if external trending sources returned nothing
+    if not raw_items:
+        local_provider = registry.get_provider("local_catalog")
+        if local_provider is not None:
+            try:
+                for t in local_provider.search("a", limit=safe_limit):
+                    d = t.to_dict()
+                    d["popularity_tier"] = "standard"
+                    raw_items.append(d)
+                if raw_items:
+                    sources_used.append("local_catalog")
+            except Exception as exc:
+                logger.warning("get_trending_tracks local_catalog fallback failed: %s", exc)
+
+    # Compute transparent trending_score and deduplicate preserving highest-ranked entry
+    scored: List[Dict[str, Any]] = []
+    for item in raw_items:
+        entry = dict(item)
+        entry["trending_score"] = _compute_trending_score(entry)
+        scored.append(entry)
+
+    scored.sort(key=lambda d: float(d.get("trending_score") or 0.0), reverse=True)
+
+    deduped: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_identities: set[Tuple[str, str, str]] = set()
+    for entry in scored:
+        ext_id = str(entry.get("external_id") or "").strip()
+        if ext_id and ext_id in seen_ids:
+            continue
+        ident = normalize_recording_identity(
+            str(entry.get("artist_name") or ""),
+            str(entry.get("track_name") or ""),
+            version=entry.get("recording_version"),
+        )
+        if (ident[0] or ident[1]) and ident in seen_identities:
+            continue
+        if ext_id:
+            seen_ids.add(ext_id)
+        if ident[0] or ident[1]:
+            seen_identities.add(ident)
+        deduped.append(entry)
+
+    limited = deduped[:safe_limit]
+    buckets: Dict[str, List[Dict[str, Any]]] = {
+        "currently_trending": [],
+        "recently_popular": [],
+        "established_popular": [],
+        "classic": [],
+    }
+    for entry in limited:
+        tier = str(entry.get("popularity_tier") or "standard")
+        if tier in buckets:
+            buckets[tier].append(entry)
+
+    return {
+        "region": safe_region,
+        "tracks": limited,
+        "buckets": buckets,
+        "sources": sources_used,
+        "total": len(limited),
+    }
