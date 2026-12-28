@@ -627,11 +627,12 @@
     transition: transform 0.85s cubic-bezier(0.25, 1, 0.3, 1);
   }
   .city-node {
+    transform-box: fill-box;
     transform-origin: center;
     transition: transform 0.35s cubic-bezier(0.25, 1, 0.3, 1);
   }
   .city-node:hover {
-    transform: scale(1.3);
+    transform: scale(1.25);
   }
   .city-node:hover .city-dot {
     fill: #FFFFFF !important;
@@ -771,7 +772,7 @@
           <span id="header-music-dot" class="w-1.5 h-1.5 rounded-full bg-white/35"></span>
           <span id="header-music-label">No Music Link</span>
         </span>
-        <span id="header-user-name" class="text-white/85 font-medium max-w-[90px] truncate">Guest</span>
+        <span id="header-user-name" class="text-white/85 font-medium max-w-[90px] truncate">Not Signed In</span>
         <a id="header-auth-link" href="login.html" class="mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap shrink-0">Sign In</a>
         <button id="btn-account-settings" type="button" aria-label="Open account settings and privacy controls" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-indigo-300 hover:text-white transition px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.14] whitespace-nowrap shrink-0">Account</button>
         <button id="btn-signout" type="button" class="hidden mono text-[10px] tracking-[0.15em] uppercase text-white/50 hover:text-rose-300 transition pl-2 border-l border-white/15 whitespace-nowrap shrink-0">Sign Out</button>
@@ -1459,8 +1460,6 @@ One genome."></h2>
         coveredDimensions: [],
         activeQuestion: null,
         spotifyConnected: false,
-        demoMode: false,
-        demoPreset: 'nocturnal_ambient',
         spotifyProfile: null,
         oauthConfigured: null,
         clipSessionKey: '',
@@ -1625,12 +1624,11 @@ One genome."></h2>
         }
       }
 
-      // Check if Spotify (live or demo) is already connected
+      // Check if Spotify is already connected
       async function checkSpotifyStatus() {
         const token = localStorage.getItem('sonic_session');
         if (!token) {
           window.journeyState.spotifyConnected = false;
-          window.journeyState.demoMode = false;
           window.journeyState.spotifyProfile = null;
           if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
           return;
@@ -1638,13 +1636,9 @@ One genome."></h2>
         try {
           const res = await apiCall('GET', `/spotify/status?session_token=${encodeURIComponent(token)}`);
           window.journeyState.spotifyConnected = Boolean(res && res.connected);
-          window.journeyState.demoMode = Boolean(res && res.connected && res.demo_mode);
           window.journeyState.spotifyProfile = res && res.connected ? res : null;
-          if (res && res.preset) window.journeyState.demoPreset = res.preset;
           if (window.sonicState) {
             window.sonicState.spotifyConnected = window.journeyState.spotifyConnected;
-            window.sonicState.demoMode = window.journeyState.demoMode;
-            window.sonicState.demoPreset = window.journeyState.demoPreset;
           }
           if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
           if (window.journeyState.step === 'spotify') {
@@ -1664,7 +1658,6 @@ One genome."></h2>
           if (spotifyParam === 'connected') {
             showToast('Spotify connected successfully!');
             window.journeyState.spotifyConnected = true;
-            window.journeyState.demoMode = false;
             window.journeyState.step = 'spotify';
           } else {
             showToast('Spotify connection failed.');
@@ -2702,13 +2695,6 @@ One genome."></h2>
         });
       }
 
-      const DEMO_PRESETS = [
-        { id: 'nocturnal_ambient', label: 'Nocturnal Ambient', desc: 'Late-night textures, low-lit synth & quiet piano' },
-        { id: 'high_voltage', label: 'High Voltage', desc: 'Driving electronic, kinetic rock & high BPM pulse' },
-        { id: 'indie_acoustic', label: 'Indie Acoustic', desc: 'Warm strings, lyrical introspection & organic folk' },
-        { id: 'global_rhythm', label: 'Global Rhythm', desc: 'Afrobeats, Latin crossover & polyrhythmic groove' },
-      ];
-
       function renderStep() {
         updateLeftPanel();
         updateReadout();
@@ -2747,25 +2733,21 @@ One genome."></h2>
             const artists = Array.isArray(prof.top_artists) ? prof.top_artists : [];
             const genres = Array.isArray(prof.top_genres) ? prof.top_genres : [];
             const tracks = Array.isArray(prof.top_tracks) ? prof.top_tracks : (Array.isArray(prof.sample_tracks) ? prof.sample_tracks : (Array.isArray(prof.tracks) ? prof.tracks : []));
-            const isDemo = Boolean(state.demoMode || prof.demo_mode);
-            const presetInfo = DEMO_PRESETS.find(p => p.id === (prof.preset || state.demoPreset));
 
             stage.innerHTML = `
               <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
                 <div>
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <span class="mono text-[10px] tracking-[0.3em] text-white/45">STEP 01 // LISTENING ARCHIVE</span>
-                    <span class="mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border ${isDemo ? 'border-violet-400/40 bg-violet-500/15 text-violet-200' : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'}">
-                      ${isDemo ? 'DEMO MODE · SAMPLE LISTENING HISTORY' : 'SPOTIFY LIVE · CONNECTED'}
+                    <span class="mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-200">
+                      SPOTIFY LIVE · CONNECTED
                     </span>
                   </div>
                   <h3 class="display text-3xl md:text-4xl font-light leading-[1.08]">
-                    ${isDemo ? esc(presetInfo ? presetInfo.label : 'Demo Listening Profile') : 'Spotify Archive Synced.'}
+                    Spotify Archive Synced.
                   </h3>
                   <p class="mt-2 text-xs md:text-sm text-white/55 max-w-xl leading-relaxed">
-                    ${isDemo
-                      ? 'Demo showcase connected (simulated sample data) for preview showcase &amp; playlist export only. It never drives your Sonic DNA preferences.'
-                      : 'Spotify connected for optional preview showcase &amp; playlist export only. Your Sonic DNA is built purely from your adaptive listening assessment.'}
+                    Spotify connected for optional playlist export &amp; listening context. Your Sonic DNA is built purely from your adaptive listening assessment.
                   </p>
 
                   <div class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2801,7 +2783,7 @@ One genome."></h2>
 
                 <div class="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
                   <button id="btn-spotify-disconnect" type="button" class="inline-flex items-center gap-2 rounded-full border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-200 hover:bg-rose-500/20 transition">
-                    Disconnect ${isDemo ? 'Demo Profile' : 'Spotify'}
+                    Disconnect Spotify
                   </button>
                   <button id="btn-spotify-continue" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-2.5 text-sm font-medium hover:bg-white/95 transition">
                     <span class="label">Continue to Region →</span>
@@ -2823,11 +2805,9 @@ One genome."></h2>
                   await apiCall('POST', '/spotify/disconnect', { session_token: token });
                 }
                 state.spotifyConnected = false;
-                state.demoMode = false;
                 state.spotifyProfile = null;
                 if (window.sonicState) {
                   window.sonicState.spotifyConnected = false;
-                  window.sonicState.demoMode = false;
                 }
                 if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
                 showToast('Music source disconnected.');
@@ -2847,18 +2827,18 @@ One genome."></h2>
             <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
               <div>
                 <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3">STEP 01 // SYNC ARCHIVE</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Choose a Music Source.</h3>
+                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Connect Your Music.</h3>
                 <p class="mt-3 text-sm text-white/55 max-w-xl leading-relaxed">
-                  Optional preview showcase &amp; playlist export only — Spotify or Demo history never drives your Sonic DNA preferences. Your profile is built purely from your adaptive listening calibration.
+                  Link your Spotify account for optional playlist export, or continue directly into independent listening calibration. Your Sonic DNA is built purely from your real-time audio clip choices.
                 </p>
               </div>
 
               <!-- Path 1: Live Spotify OAuth -->
-              <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <div class="mono text-[9px] tracking-[0.25em] text-white/45">PATH 01 · LIVE SPOTIFY OAUTH</div>
                   <div id="spotify-step-cap-msg" class="text-xs text-white/60 mt-1">
-                    ${!oauthKnown ? 'Checking server Spotify OAuth configuration…' : (oauthReady ? 'Connect your live Spotify account to import top tracks &amp; genres.' : 'Live Spotify OAuth unavailable (no server keys)')}
+                    ${!oauthKnown ? 'Checking server Spotify OAuth configuration…' : (oauthReady ? 'Connect your live Spotify account to enable playlist export.' : 'Spotify sign-in is unavailable until server OAuth keys are configured.')}
                   </div>
                 </div>
                 <button id="btn-spotify-connect" type="button" ${oauthKnown && !oauthReady ? 'disabled' : ''} class="shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition ${oauthKnown && !oauthReady ? 'border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60' : 'bg-[#1DB954] text-ink hover:bg-[#1ed760]'}">
@@ -2867,35 +2847,11 @@ One genome."></h2>
                 </button>
               </div>
 
-              <!-- Path 2: Explicit Demo Mode -->
-              <div class="rounded-2xl border border-violet-400/25 bg-violet-500/[0.06] p-4 space-y-3">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="mono text-[9px] tracking-[0.25em] text-violet-200">PATH 02 · DEMO MODE · SAMPLE LISTENING HISTORY</span>
-                  <span class="mono text-[9px] tracking-[0.15em] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-200">SIMULATED DATA</span>
-                </div>
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" id="demo-preset-grid">
-                  ${DEMO_PRESETS.map(p => {
-                    const active = state.demoPreset === p.id;
-                    return `
-                      <button type="button" class="demo-preset-btn text-left p-2.5 rounded-xl border transition ${active ? 'border-violet-300 bg-violet-500/20 text-white' : 'border-white/10 bg-white/[0.02] text-white/65 hover:border-white/25'}" data-preset="${p.id}">
-                        <div class="text-xs font-medium leading-tight">${esc(p.label)}</div>
-                        <div class="text-[10px] text-white/45 mt-1 leading-snug">${esc(p.desc)}</div>
-                      </button>
-                    `;
-                  }).join('')}
-                </div>
-                <div class="flex justify-end">
-                  <button id="btn-demo-connect" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-violet-500 text-white px-5 py-2 text-xs font-medium hover:bg-violet-400 transition">
-                    <span>Try Demo Listening Profile</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Path 3: Continue without music profile -->
-              <div class="flex items-center justify-between pt-2 border-t border-white/10">
-                <span class="mono text-[9px] tracking-[0.2em] text-white/40">PATH 03 · AUDIO CLIPS &amp; INTERVIEW ONLY</span>
+              <!-- Path 2: Independent Listening Calibration -->
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/10">
+                <span class="mono text-[9px] tracking-[0.2em] text-white/45">PATH 02 · INDEPENDENT LISTENING CALIBRATION</span>
                 <button id="btn-spotify-bypass" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 py-2.5 text-xs hover:bg-white/[0.08] transition">
-                  <span class="label">Continue without Music Profile</span>
+                  <span class="label">Continue without Spotify</span>
                 </button>
               </div>
             </div>
@@ -2910,17 +2866,17 @@ One genome."></h2>
             if (ready) {
               btn.disabled = false;
               btn.className = 'shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition bg-[#1DB954] text-ink hover:bg-[#1ed760]';
-              msg.textContent = 'Connect your live Spotify account to import top tracks & genres.';
+              msg.textContent = 'Connect your live Spotify account to enable playlist export.';
             } else {
               btn.disabled = true;
               btn.className = 'shrink-0 inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60';
-              msg.textContent = 'Live Spotify OAuth unavailable (no server keys)';
+              msg.textContent = 'Spotify sign-in is unavailable until server OAuth keys are configured.';
             }
           });
 
           document.getElementById('btn-spotify-connect').addEventListener('click', async () => {
             if (!state.oauthConfigured) {
-              showToast('Live Spotify OAuth unavailable (no server keys). Try Demo Mode instead.');
+              showToast('Spotify sign-in is unavailable until server OAuth keys are configured.');
               return;
             }
             const btn = document.getElementById('btn-spotify-connect');
@@ -2933,50 +2889,6 @@ One genome."></h2>
             } catch (e) {
               if (btn) btn.disabled = false;
               showToast('Could not start Spotify connection.');
-            }
-          });
-
-          document.querySelectorAll('.demo-preset-btn').forEach(pBtn => {
-            pBtn.addEventListener('click', () => {
-              state.demoPreset = pBtn.dataset.preset;
-              document.querySelectorAll('.demo-preset-btn').forEach(x => {
-                const isAct = x.dataset.preset === state.demoPreset;
-                x.classList.toggle('border-violet-300', isAct);
-                x.classList.toggle('bg-violet-500/20', isAct);
-                x.classList.toggle('text-white', isAct);
-                x.classList.toggle('border-white/10', !isAct);
-                x.classList.toggle('bg-white/[0.02]', !isAct);
-                x.classList.toggle('text-white/65', !isAct);
-              });
-            });
-          });
-
-          document.getElementById('btn-demo-connect').addEventListener('click', async () => {
-            const btn = document.getElementById('btn-demo-connect');
-            const orig = btn.innerHTML;
-            btn.disabled = true;
-            btn.innerHTML = '<span>Loading Demo Profile…</span>';
-            try {
-              const token = await ensureSessionToken();
-              const res = await apiCall('POST', '/spotify/demo/connect', {
-                session_token: token,
-                preset: state.demoPreset || 'nocturnal_ambient',
-              });
-              state.spotifyConnected = true;
-              state.demoMode = true;
-              state.spotifyProfile = res;
-              if (window.sonicState) {
-                window.sonicState.spotifyConnected = true;
-                window.sonicState.demoMode = true;
-                window.sonicState.demoPreset = state.demoPreset;
-              }
-              if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
-              showToast('Demo listening profile connected (simulated data).');
-              renderStep();
-            } catch (e) {
-              showToast(e.message || 'Could not connect demo profile.');
-              btn.disabled = false;
-              btn.innerHTML = orig;
             }
           });
 
