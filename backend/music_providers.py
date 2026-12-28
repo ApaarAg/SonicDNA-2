@@ -2746,3 +2746,101 @@ def discover_hidden_gems_candidates(
         "sources": sources_used,
         "total": len(deduped),
     }
+
+
+def build_multi_facet_search_queries(
+    query: str = "",
+    *,
+    facets: Optional[Dict[str, Any]] = None,
+    mood: Optional[str] = None,
+    situation: Optional[str] = None,
+    instruments: Sequence[str] = (),
+    language: Optional[str] = None,
+    era: Optional[str] = None,
+    seed_artists: Sequence[str] = (),
+    tempo_preference: Optional[str] = None,
+    energy_preference: Optional[str] = None,
+    vocal_preference: Optional[str] = None,
+    max_queries: int = 4,
+) -> List[str]:
+    """
+    Deterministically build a bounded, deduplicated list of provider search
+    queries from multi-facet natural-language constraints (mood, situation,
+    instruments, language, era, seed_artists, tempo/energy, vocal preference).
+    """
+    f_map = dict(facets or {})
+    eff_mood = str(mood or f_map.get("mood") or "").strip()
+    eff_situation = str(situation or f_map.get("situation") or "").replace("_", " ").strip()
+    eff_instruments = [
+        str(i).strip() for i in (instruments or f_map.get("instruments") or ()) if str(i).strip()
+    ]
+    eff_language = str(language or f_map.get("language") or "").strip()
+    eff_era = str(era or f_map.get("era") or "").strip()
+    eff_artists = [
+        str(a).strip() for a in (seed_artists or f_map.get("seed_artists") or ()) if str(a).strip()
+    ]
+    eff_tempo = str(tempo_preference or f_map.get("tempo_preference") or "").strip()
+    eff_energy = str(energy_preference or f_map.get("energy_preference") or "").strip()
+    eff_vocal = str(vocal_preference or f_map.get("vocal_preference") or "").strip().lower()
+
+    cap = max(1, min(8, int(max_queries or 4)))
+    candidates: List[str] = []
+
+    def _join(parts: Sequence[str]) -> str:
+        return _WHITESPACE_RE.sub(" ", " ".join(p for p in parts if p)).strip()
+
+    vocal_suffix = "instrumental" if eff_vocal == "instrumental" else "songs"
+
+    # 1. Core multi-facet query (language + era + mood + instruments + vocal_suffix)
+    core_parts = [
+        eff_mood,
+        eff_era,
+        eff_language if eff_language.lower() != "instrumental" else "",
+        eff_instruments[0] if eff_instruments else "",
+        vocal_suffix,
+    ]
+    core_q = _join(core_parts)
+    if core_q and core_q.lower() != vocal_suffix:
+        candidates.append(core_q)
+
+    # 2. Seed-artist anchored query
+    if eff_artists:
+        art_q = _join([
+            eff_artists[0],
+            eff_mood,
+            eff_language if eff_language.lower() != "instrumental" else "",
+            eff_instruments[0] if eff_instruments else "",
+            vocal_suffix,
+        ])
+        if art_q:
+            candidates.append(art_q)
+
+    # 3. Situation / tempo / instruments query
+    if eff_situation or len(eff_instruments) > 1 or eff_tempo or eff_energy:
+        tempo_word = f"{eff_tempo} tempo" if eff_tempo in {"slow", "fast"} else ""
+        energy_word = "chill" if eff_energy == "low" else ("energetic" if eff_energy == "high" else "")
+        sit_q = _join([
+            eff_language if eff_language.lower() != "instrumental" else "",
+            " ".join(eff_instruments[:2]),
+            eff_situation,
+            tempo_word or energy_word,
+            vocal_suffix,
+        ])
+        if sit_q and sit_q.lower() != vocal_suffix:
+            candidates.append(sit_q)
+
+    # 4. Raw/sanitized query fallback
+    clean_raw = _WHITESPACE_RE.sub(" ", str(query or "").strip())
+    if clean_raw:
+        candidates.append(clean_raw)
+
+    deduped: List[str] = []
+    seen: set[str] = set()
+    for q in candidates:
+        norm = q.lower()
+        if norm and norm not in seen:
+            seen.add(norm)
+            deduped.append(q)
+        if len(deduped) >= cap:
+            break
+    return deduped

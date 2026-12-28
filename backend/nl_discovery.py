@@ -9,6 +9,7 @@ boundary and never letting Gemini compute numerical scores or invent tracks/URLs
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy.orm import Session
@@ -28,6 +29,7 @@ from recommendations import (
     RecRequest,
     RecommendationService,
     apply_default_ranking_policy,
+    get_unified_intelligence_engine,
     merge_and_score_provider_tracks,
     select_compatible_famous_artists,
 )
@@ -220,20 +222,237 @@ def _extract_provider_tracks_from_result(ext_res: Any) -> List[Any]:
     return []
 
 
+_MOOD_FACET_MAP: Tuple[Tuple[str, str], ...] = (
+    ("melancholic", "melancholic"),
+    ("melancholy", "melancholic"),
+    ("heartbreak", "melancholic"),
+    ("bittersweet", "melancholic"),
+    ("sad", "melancholic"),
+    ("peaceful", "calm"),
+    ("relaxed", "calm"),
+    ("chill", "calm"),
+    ("calm", "calm"),
+    ("energetic", "energetic"),
+    ("workout", "energetic"),
+    ("hype", "energetic"),
+    ("upbeat", "upbeat"),
+    ("party", "upbeat"),
+    ("happy", "happy"),
+    ("joyful", "happy"),
+    ("focused", "focused"),
+    ("focus", "focused"),
+    ("study", "focused"),
+    ("romantic", "romantic"),
+    ("nocturnal", "dark"),
+    ("dark", "dark"),
+    ("dreamy", "calm"),
+)
+
+_SITUATION_FACET_MAP: Tuple[Tuple[str, str], ...] = (
+    ("rain-night", "rain_night"),
+    ("rainy night", "rain_night"),
+    ("rain night", "rain_night"),
+    ("monsoon", "rain_night"),
+    ("rain", "rain_night"),
+    ("late night", "late_night"),
+    ("late-night", "late_night"),
+    ("midnight", "late_night"),
+    ("night drive", "late_night"),
+    ("deep focus", "focus_study"),
+    ("study", "focus_study"),
+    ("coding", "focus_study"),
+    ("workout", "workout"),
+    ("gym", "workout"),
+    ("running", "workout"),
+    ("road trip", "road_trip"),
+    ("morning coffee", "morning_coffee"),
+    ("commute", "commute"),
+    ("party", "party"),
+    ("evening", "chill_evening"),
+)
+
+_INSTRUMENT_LEXICON: Tuple[str, ...] = (
+    "acoustic guitar",
+    "electric guitar",
+    "classical guitar",
+    "bass guitar",
+    "guitar",
+    "grand piano",
+    "piano",
+    "violin",
+    "cello",
+    "sitar",
+    "flute",
+    "bansuri",
+    "saxophone",
+    "trumpet",
+    "drums",
+    "percussion",
+    "synth",
+    "synthesizer",
+    "tabla",
+    "harmonium",
+    "ukulele",
+)
+
+_LANGUAGE_LEXICON: Tuple[Tuple[str, str], ...] = (
+    ("hindi", "Hindi"),
+    ("bollywood", "Hindi"),
+    ("punjabi", "Punjabi"),
+    ("tamil", "Tamil"),
+    ("telugu", "Telugu"),
+    ("malayalam", "Malayalam"),
+    ("kannada", "Kannada"),
+    ("marathi", "Marathi"),
+    ("bengali", "Bengali"),
+    ("english", "English"),
+    ("spanish", "Spanish"),
+    ("japanese", "Japanese"),
+    ("korean", "Korean"),
+    ("french", "French"),
+)
+
+
+def extract_multi_facet_nl_intent(
+    query: str,
+    *,
+    base_intent: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Deterministically extract structured multi-facet constraints from complex
+    natural-language prompts combining moods, situations, instruments,
+    languages, eras, seed artists, tempo, energy, and vocal preferences.
+    Never fabricates scores or tracks.
+    """
+    raw = str(query or "").strip()
+    low = raw.lower()
+    base = dict(base_intent or {})
+
+    # 1. Mood
+    mood = str(base.get("mood") or "").strip().lower() or None
+    if not mood:
+        for kw, canonical in _MOOD_FACET_MAP:
+            if re.search(rf"\b{re.escape(kw)}\b", low):
+                mood = canonical
+                break
+
+    # 2. Situation
+    situation = None
+    for kw, canonical in _SITUATION_FACET_MAP:
+        if kw in low:
+            situation = canonical
+            break
+
+    # 3. Instruments (longest match first, no substring duplicates)
+    instruments: List[str] = []
+    for inst in _INSTRUMENT_LEXICON:
+        if re.search(rf"\b{re.escape(inst)}\b", low):
+            if not any(inst in existing for existing in instruments):
+                instruments.append(inst)
+
+    # 4. Language
+    language = str(base.get("language") or "").strip() or None
+    if not language:
+        for kw, canonical in _LANGUAGE_LEXICON:
+            if re.search(rf"\b{re.escape(kw)}\b", low):
+                language = canonical
+                break
+
+    # 5. Era (e.g. 90s -> 1990s, 1990s -> 1990s, 2000s -> 2000s)
+    era = None
+    m_era_4 = re.search(r"\b(19[5-9]0s|20[0-2]0s)\b", low)
+    if m_era_4:
+        era = m_era_4.group(1)
+    else:
+        m_era_2 = re.search(r"\b([5-9]0s)\b", low)
+        if m_era_2:
+            era = f"19{m_era_2.group(1)}"
+
+    # 6. Seed artists (e.g. "like Arijit Singh", "similar to Radiohead")
+    seed_artists: List[str] = []
+    artist_pattern = re.compile(
+        r"\b(?:like|similar\s+to|sounds\s+like|vibe\s+of|by)\s+"
+        r"([A-Z][a-zA-Z0-9.'-]+(?:\s+[A-Z][a-zA-Z0-9.'-]+){0,3})"
+    )
+    stop_tail = {"with", "for", "and", "in", "on", "at", "songs", "tracks", "music"}
+    for match in artist_pattern.finditer(raw):
+        words = match.group(1).strip().split()
+        cleaned: List[str] = []
+        for w in words:
+            if w.lower() in stop_tail:
+                break
+            cleaned.append(w)
+        cand_artist = " ".join(cleaned).strip(" ,.;:-")
+        if cand_artist and cand_artist not in seed_artists:
+            seed_artists.append(cand_artist)
+
+    # 7. Tempo preference
+    tempo_preference = None
+    if any(kw in low for kw in ("slow tempo", "slow", "downtempo", "laid back", "ballad")):
+        tempo_preference = "slow"
+    elif any(kw in low for kw in ("fast tempo", "fast", "uptempo", "high bpm")):
+        tempo_preference = "fast"
+    elif any(kw in low for kw in ("medium tempo", "mid-tempo", "mid tempo", "moderate tempo")):
+        tempo_preference = "medium"
+
+    # 8. Energy preference
+    energy_preference = None
+    if any(kw in low for kw in ("low energy", "soft", "gentle", "mellow", "quiet", "chill")):
+        energy_preference = "low"
+    elif any(kw in low for kw in ("high energy", "intense", "hype", "powerful", "energetic")):
+        energy_preference = "high"
+    elif any(kw in low for kw in ("medium energy", "moderate energy", "balanced energy")):
+        energy_preference = "medium"
+    elif base.get("energy_target") is not None:
+        et = _clamp01(base.get("energy_target"), 0.5)
+        energy_preference = "low" if et <= 0.38 else ("high" if et >= 0.72 else "medium")
+
+    # 9. Vocal preference
+    vocal_preference = str(base.get("vocal_preference") or "").strip().lower() or "any"
+    if vocal_preference == "any":
+        if any(kw in low for kw in ("instrumental", "no vocals", "without vocals")):
+            vocal_preference = "instrumental"
+        elif any(kw in low for kw in ("minimal vocal", "sparse vocal")):
+            vocal_preference = "minimal_vocal"
+        elif any(kw in low for kw in ("songs", "singing", "vocal", "lyrics")):
+            vocal_preference = "vocal"
+
+    return {
+        "mood": mood,
+        "situation": situation,
+        "instruments": instruments,
+        "language": language,
+        "era": era,
+        "seed_artists": seed_artists,
+        "tempo_preference": tempo_preference,
+        "energy_preference": energy_preference,
+        "vocal_preference": vocal_preference,
+    }
+
+
 def _fetch_external_discovery_tracks(
     query_text: str,
     *,
     vocal_preference: Optional[str] = None,
     mood: Optional[str] = None,
     genres: Sequence[str] = (),
+    facets: Optional[Mapping[str, Any]] = None,
     limit: int = 12,
 ) -> List[Any]:
     """
-    Prefer `music_providers.get_default_router().search(...)` when available,
+    Prefer `music_providers.get_default_router().search(...)` when available
+    (expanding complex multi-facet prompts via `build_multi_facet_search_queries`),
     falling back safely to `get_default_registry().search_all(...)`.
     """
     if music_providers is None:
         return []
+
+    queries: List[str] = [query_text]
+    q_builder = getattr(music_providers, "build_multi_facet_search_queries", None)
+    if callable(q_builder) and facets:
+        built = q_builder(query_text, facets=facets, max_queries=3)
+        if built:
+            queries = list(built)
 
     router_getter = getattr(music_providers, "get_default_router", None)
     if callable(router_getter):
@@ -241,19 +460,22 @@ def _fetch_external_discovery_tracks(
             router = router_getter()
             search_fn = getattr(router, "search", None)
             if callable(search_fn):
-                try:
-                    ext_res = search_fn(
-                        query_text,
-                        vocal_preference=vocal_preference,
-                        mood=mood,
-                        genres=list(genres or ()),
-                        limit=limit,
-                    )
-                except TypeError:
-                    ext_res = search_fn(query_text, limit=limit)
-                tracks = _extract_provider_tracks_from_result(ext_res)
-                if tracks:
-                    return tracks
+                collected: List[Any] = []
+                per_q_limit = max(4, limit // max(1, len(queries))) if len(queries) > 1 else limit
+                for q_item in queries:
+                    try:
+                        ext_res = search_fn(
+                            q_item,
+                            vocal_preference=vocal_preference,
+                            mood=mood,
+                            genres=list(genres or ()),
+                            limit=per_q_limit,
+                        )
+                    except TypeError:
+                        ext_res = search_fn(q_item, limit=per_q_limit)
+                    collected.extend(_extract_provider_tracks_from_result(ext_res))
+                if collected:
+                    return collected
         except Exception:
             pass
 
@@ -268,14 +490,14 @@ def _fetch_external_discovery_tracks(
 
     if hasattr(registry, "search_all") and callable(registry.search_all):
         ext_res = registry.search_all(
-            query_text,
+            queries[0],
             provider_ids=["ytmusic_discovery"],
             limit=limit,
         )
         return _extract_provider_tracks_from_result(ext_res)
     if hasattr(registry, "search") and callable(registry.search):
         ext_res = registry.search(
-            query_text,
+            queries[0],
             provider="ytmusic_discovery",
             limit=limit,
         )
@@ -315,6 +537,12 @@ def run_nl_discovery(
     profile_summary, profile_16d, _ = _load_safe_profile_context(user_id)
     intent_model = gemini_service.parse_nl_music_request(raw_query, profile_summary=profile_summary)
     intent_dict = intent_model.model_dump()
+    facets = extract_multi_facet_nl_intent(raw_query, base_intent=intent_dict)
+    intent_dict["facets"] = facets
+    if not intent_dict.get("mood") and facets.get("mood"):
+        intent_dict["mood"] = facets["mood"]
+    if not intent_dict.get("language") and facets.get("language"):
+        intent_dict["language"] = facets["language"]
     sanitized_focus = (intent_model.sanitized_focus or raw_query).strip()
 
     raw_q_low = raw_query.lower()
@@ -333,7 +561,11 @@ def run_nl_discovery(
             "instrumental beat",
         )
     )
-    eff_vocal_pref = str(intent_model.vocal_preference or "any").strip().lower() or "any"
+    eff_vocal_pref = str(
+        intent_model.vocal_preference
+        if intent_model.vocal_preference and intent_model.vocal_preference != "any"
+        else (facets.get("vocal_preference") or "any")
+    ).strip().lower() or "any"
     if eff_vocal_pref == "instrumental":
         eff_song_type_pref = "instrumental"
     elif eff_vocal_pref in {"mixed", "both"}:
@@ -351,10 +583,16 @@ def run_nl_discovery(
     exploration_ratio = 0.35 if fam_mode == "unfamiliar" else (0.05 if fam_mode == "familiar" else 0.15)
     context_tag = _ACTIVITY_TO_CONTEXT_TAG.get(intent_model.activity or "")
 
+    eff_mood = intent_model.mood or facets.get("mood")
+    eff_language = intent_model.language or facets.get("language")
+    eff_energy_target = intent_model.energy_target
+    if eff_energy_target is None and facets.get("energy_preference"):
+        eff_energy_target = {"low": 0.28, "medium": 0.55, "high": 0.84}.get(facets["energy_preference"])
+
     rec_req = RecRequest(
         user_id=user_id,
         session_token=session_token,
-        mood=intent_model.mood,
+        mood=eff_mood,
         intent=legacy_intent,
         mode=intent_model.discovery_mode,
         context_tag=context_tag,
@@ -366,9 +604,9 @@ def run_nl_discovery(
         use_cache=False,
         include_extended=include_extended,
         genres=list(intent_model.genres or ()),
-        language=intent_model.language,
-        vocal_preference=intent_model.vocal_preference,
-        energy_target=intent_model.energy_target,
+        language=eff_language,
+        vocal_preference=eff_vocal_pref,
+        energy_target=eff_energy_target,
         custom_dimensions=dict(intent_model.target_dimensions or {}),
         strict_real_only=True,
         skip_ai_explanations=True,
@@ -384,9 +622,10 @@ def run_nl_discovery(
         try:
             raw_ext_tracks = _fetch_external_discovery_tracks(
                 sanitized_focus,
-                vocal_preference=intent_model.vocal_preference,
-                mood=intent_model.mood,
+                vocal_preference=eff_vocal_pref,
+                mood=eff_mood,
                 genres=list(intent_model.genres or ()),
+                facets=facets,
                 limit=max(capped_limit, 12),
             )
         except Exception:
@@ -397,6 +636,38 @@ def run_nl_discovery(
             if isinstance(profile_16d, Mapping) and isinstance(profile_16d.get("dimensions"), Mapping)
             else (profile_summary.get("dimensions") if isinstance(profile_summary, Mapping) else None)
         )
+
+        # M11.6: Also query UnifiedMusicIntelligenceEngine with extracted facets
+        # so multi-facet prompts (mood, situation, instruments, era, seed_artists,
+        # tempo/energy) get unified scoring & breakdown when external discovery is on.
+        try:
+            engine = get_unified_intelligence_engine()
+            eng_mode = "instrumentals" if eff_song_type_pref == "instrumental" else (
+                "classics" if facets.get("era") in {"1970s", "1980s", "1990s", "2000s"} else "for_you"
+            )
+            eng_res = engine.recommend(
+                mode=eng_mode,
+                user_id=user_id,
+                profile_dims=prof_dims,
+                seed_artists=list(facets.get("seed_artists") or ()),
+                preferred_genres=list(intent_model.genres or ()),
+                language=eff_language,
+                era=facets.get("era") or "all",
+                mood=eff_mood,
+                vocal_preference=eff_vocal_pref,
+                energy_target=eff_energy_target,
+                facets=facets,
+                exploration_ratio=exploration_ratio,
+                disliked_tracks=list(disliked_tracks or ()),
+                disliked_artists=list(disliked_artists or ()),
+                limit=capped_limit,
+                include_external=False,
+                allow_beats_and_backing=allow_beats,
+            )
+            for et in (eng_res.get("tracks") or ()):
+                raw_ext_tracks.append(et)
+        except Exception:
+            pass
 
         # M11.5: Enrich non-instrumental NL discovery with personalized
         # latest_release and hidden_gem signals from compatible famous artists
@@ -548,6 +819,7 @@ def run_nl_discovery(
     return {
         "query": sanitized_focus if intent_model.prompt_injection_detected else raw_query,
         "intent": intent_dict,
+        "facets": facets,
         "discovery_mode": rec_result.get("mode") or intent_model.discovery_mode,
         "narrative": narrative_text,
         "ai_narrative": narrative_text,
