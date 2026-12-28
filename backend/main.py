@@ -96,6 +96,11 @@ from assessment_audio import load_assessment_catalog as load_audio_catalog
 from gemini_adapter import GeminiProviderAdapter, SonicDnaExplanationResponse
 from playback_service import PlaybackService
 from real_catalog import get_real_catalog_stats, load_real_catalog
+
+try:
+    import music_providers
+except ImportError:
+    music_providers = None
 from preference_schema import (
     ContradictionRecord,
     DIMENSION_METADATA,
@@ -3968,6 +3973,7 @@ class NLDiscoveryPayload(BaseModel):
     session_token: Optional[str] = None
     query: str
     include_extended: bool = True
+    include_external_discovery: bool = False
     limit: int = Field(default=12, ge=1, le=50)
     disliked_tracks: List[str] = Field(default_factory=list)
     disliked_artists: List[str] = Field(default_factory=list)
@@ -3999,6 +4005,7 @@ def nl_discovery_recommendations(payload: NLDiscoveryPayload, request: Request):
                 session_token=_extract_session_token(payload.session_token, request),
                 query=clean_query,
                 include_extended=payload.include_extended,
+                include_external_discovery=payload.include_external_discovery,
                 limit=payload.limit,
                 disliked_tracks=payload.disliked_tracks,
                 disliked_artists=payload.disliked_artists,
@@ -5889,6 +5896,9 @@ def _enrich_resolution_response(resolution: Any, record: Optional[Dict[str, Any]
     rec = record or {}
     res_dict["license_url"] = None if is_quarantined else rec.get("license_url")
     res_dict["source_url"] = None if is_quarantined else rec.get("source_url")
+    if is_quarantined:
+        res_dict["embed_url"] = None
+        res_dict["external_url"] = None
     return {
         "resolution": res_dict,
         **res_dict,
@@ -6650,6 +6660,254 @@ def feedback_signal(payload: FeedbackSignalPayload, request: Request):
         )
         response_payload["profile_version"] = effective_version
     return response_payload
+
+
+# ════════════════════════════════════════════
+# M11.2 EXTERNAL MUSIC PROVIDERS ENDPOINTS
+# ════════════════════════════════════════════
+
+def _get_music_provider_registry():
+    if music_providers is None:
+        return None
+    getter = getattr(music_providers, "get_provider_registry", None)
+    if callable(getter):
+        return getter()
+    cls = getattr(music_providers, "ProviderRegistry", None)
+    if callable(cls):
+        return cls()
+    return None
+
+
+def _coerce_provider_item(item: Any) -> Optional[Dict[str, Any]]:
+    if item is None:
+        return None
+    if isinstance(item, dict):
+        return dict(item)
+    if hasattr(item, "model_dump") and callable(item.model_dump):
+        return dict(item.model_dump())
+    if hasattr(item, "to_dict") and callable(item.to_dict):
+        return dict(item.to_dict())
+    if hasattr(item, "__dict__"):
+        return dict(vars(item))
+    return None
+
+
+def _deduplicate_provider_tracks(raw_items: Sequence[Any], limit: int = 12) -> List[Dict[str, Any]]:
+    seen_ids: set[str] = set()
+    seen_names: set[tuple[str, str]] = set()
+    out: List[Dict[str, Any]] = []
+    for item in raw_items or ():
+        rec = _coerce_provider_item(item)
+        if not rec:
+            continue
+        blob = " ".join(
+            str(rec.get(k) or "")
+            for k in ("provider", "source_id", "track_id", "external_url", "embed_url", "playback_url")
+        ).lower()
+        if "spotify" in blob:
+            continue
+        tid = str(rec.get("track_id") or rec.get("id") or rec.get("video_id") or "").strip().lower()
+        tname = str(rec.get("track_name") or rec.get("title") or rec.get("name") or "").strip()
+        aname = str(rec.get("artist_name") or rec.get("artist") or "").strip()
+        if not tname:
+            continue
+        name_key = (aname.lower(), tname.lower())
+        if (tid and tid in seen_ids) or name_key in seen_names:
+            continue
+        if tid:
+            seen_ids.add(tid)
+        seen_names.add(name_key)
+        out.append(rec)
+        if len(out) >= limit:
+            break
+    return out
+
+
+@app.get("/providers/capabilities")
+def get_provider_capabilities():
+    """Return provider capabilities from ProviderRegistry with graceful degradation."""
+    with _latency_span("providers_api", "capabilities"):
+        try:
+            registry = _get_music_provider_registry()
+            if registry is None or not hasattr(registry, "list_capabilities"):
+                return {
+                    "providers": [],
+                    "available": False,
+                    "degraded": True,
+                    "reason": "music_providers_unavailable",
+                }
+            caps = registry.list_capabilities()
+            if isinstance(caps, dict):
+                return {"available": True, "degraded": False, **caps}
+            return {"providers": list(caps or []), "available": True, "degraded": False}
+        except Exception:
+            return {
+                "providers": [],
+                "available": False,
+                "degraded": True,
+                "reason": "provider_capabilities_unavailable",
+            }
+
+
+@app.get("/providers/search")
+def search_music_providers(
+    q: str = Query(..., min_length=1),
+    provider: str = Query(default="all"),
+    limit: int = Query(default=12, ge=1, le=50),
+    verify_embed: bool = Query(default=False),
+):
+    """Search external music providers and return normalized, deduplicated results."""
+    clean_q = str(q or "").strip()
+    if not clean_q:
+        raise HTTPException(status_code=400, detail="q must be non-empty.")
+
+    with _latency_span("providers_api", "search"):
+        try:
+            registry = _get_music_provider_registry()
+            if registry is None or not hasattr(registry, "search"):
+                return {
+                    "query": clean_q,
+                    "provider": provider,
+                    "count": 0,
+                    "tracks": [],
+                    "available": False,
+                    "degraded": True,
+                }
+            try:
+                raw_res = registry.search(clean_q, provider=provider, limit=limit, verify_embed=verify_embed)
+            except TypeError:
+                raw_res = registry.search(clean_q, provider=provider, limit=limit)
+            raw_list = (
+                raw_res.get("tracks") or raw_res.get("results") or []
+                if isinstance(raw_res, dict)
+                else list(raw_res or [])
+            )
+            tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+            return {
+                "query": clean_q,
+                "provider": provider,
+                "count": len(tracks),
+                "tracks": tracks,
+                "available": True,
+                "degraded": False,
+            }
+        except Exception:
+            return {
+                "query": clean_q,
+                "provider": provider,
+                "count": 0,
+                "tracks": [],
+                "available": False,
+                "degraded": True,
+            }
+
+
+@app.get("/providers/charts")
+def get_provider_charts(country: str = Query(default="ZZ", min_length=2, max_length=4)):
+    """Return YTMusic charts with safe fallback."""
+    clean_country = str(country or "ZZ").strip().upper()
+    with _latency_span("providers_api", "charts"):
+        try:
+            registry = _get_music_provider_registry()
+            fn = getattr(registry, "get_charts", None) if registry is not None else None
+            if fn is None and music_providers is not None:
+                fn = getattr(music_providers, "get_ytmusic_charts", None)
+            if not callable(fn):
+                return {"country": clean_country, "charts": [], "tracks": [], "available": False, "degraded": True}
+            res = fn(country=clean_country)
+            if isinstance(res, dict):
+                return {"country": clean_country, "available": True, "degraded": False, **res}
+            return {"country": clean_country, "tracks": list(res or []), "available": True, "degraded": False}
+        except Exception:
+            return {"country": clean_country, "charts": [], "tracks": [], "available": False, "degraded": True}
+
+
+@app.get("/providers/moods")
+def get_provider_moods():
+    """Return YTMusic mood/genre categories with safe fallback."""
+    with _latency_span("providers_api", "moods"):
+        try:
+            registry = _get_music_provider_registry()
+            fn = getattr(registry, "get_moods", None) if registry is not None else None
+            if fn is None and music_providers is not None:
+                fn = getattr(music_providers, "get_ytmusic_moods", None)
+            if not callable(fn):
+                return {"categories": [], "moods": [], "available": False, "degraded": True}
+            res = fn()
+            if isinstance(res, dict):
+                return {"available": True, "degraded": False, **res}
+            return {"categories": list(res or []), "available": True, "degraded": False}
+        except Exception:
+            return {"categories": [], "moods": [], "available": False, "degraded": True}
+
+
+@app.get("/providers/ytmusic/similar/{video_id}")
+def get_ytmusic_similar_tracks(video_id: str, limit: int = Query(default=10, ge=1, le=50)):
+    """Return related YTMusic tracks for `video_id` with safe fallback."""
+    clean_id = str(video_id or "").strip()
+    with _latency_span("providers_api", "ytmusic_similar"):
+        try:
+            registry = _get_music_provider_registry()
+            fn = getattr(registry, "get_similar", None) if registry is not None else None
+            if fn is None and music_providers is not None:
+                fn = getattr(music_providers, "get_ytmusic_similar", None)
+            if not callable(fn):
+                return {"video_id": clean_id, "tracks": [], "count": 0, "available": False, "degraded": True}
+            res = fn(clean_id, limit=limit)
+            raw_list = (
+                res.get("tracks") or res.get("results") or []
+                if isinstance(res, dict)
+                else list(res or [])
+            )
+            tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+            return {
+                "video_id": clean_id,
+                "tracks": tracks,
+                "count": len(tracks),
+                "available": True,
+                "degraded": False,
+            }
+        except Exception:
+            return {"video_id": clean_id, "tracks": [], "count": 0, "available": False, "degraded": True}
+
+
+@app.get("/providers/ytmusic/artist/{browse_id}")
+def get_ytmusic_artist_info(browse_id: str):
+    """Return YTMusic artist metadata & discography for `browse_id` with safe fallback."""
+    clean_id = str(browse_id or "").strip()
+    with _latency_span("providers_api", "ytmusic_artist"):
+        try:
+            registry = _get_music_provider_registry()
+            fn = getattr(registry, "get_artist", None) if registry is not None else None
+            if fn is None and music_providers is not None:
+                fn = getattr(music_providers, "get_ytmusic_artist", None)
+            if not callable(fn):
+                return {
+                    "browse_id": clean_id,
+                    "artist": None,
+                    "tracks": [],
+                    "albums": [],
+                    "available": False,
+                    "degraded": True,
+                }
+            res = fn(clean_id)
+            if isinstance(res, dict):
+                return {"browse_id": clean_id, "available": True, "degraded": False, **res}
+            return {
+                "browse_id": clean_id,
+                "artist": res,
+                "available": True,
+                "degraded": False,
+            }
+        except Exception:
+            return {
+                "browse_id": clean_id,
+                "artist": None,
+                "tracks": [],
+                "albums": [],
+                "available": False,
+                "degraded": True,
+            }
 
 
 # ════════════════════════════════════════════

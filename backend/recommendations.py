@@ -2748,3 +2748,263 @@ def clear_rec_cache(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to clear recommendation cache.",
         )
+
+
+_INST_KEYWORDS = (
+    "instrumental",
+    "karaoke",
+    "no vocal",
+    "no vocals",
+    "piano solo",
+    "guitar solo",
+    "ambient",
+    "lofi beat",
+    "lo-fi beat",
+    "beats to study",
+    "study beats",
+    "backing track",
+)
+
+
+def _coerce_provider_dict(item: Any) -> Optional[Dict[str, Any]]:
+    if item is None:
+        return None
+    if isinstance(item, Mapping):
+        return dict(item)
+    if hasattr(item, "model_dump") and callable(item.model_dump):
+        return dict(item.model_dump())
+    if hasattr(item, "to_dict") and callable(item.to_dict):
+        return dict(item.to_dict())
+    if hasattr(item, "__dict__"):
+        return dict(vars(item))
+    return None
+
+
+def _is_spotify_contaminated_provider_track(raw: Mapping[str, Any]) -> bool:
+    for key in (
+        "provider",
+        "source_id",
+        "provenance",
+        "track_id",
+        "id",
+        "external_url",
+        "embed_url",
+        "playback_url",
+        "audio_url",
+        "source_url",
+        "spotify_id",
+        "spotify_uri",
+        "spotify_url",
+    ):
+        val = raw.get(key)
+        if val is not None and "spotify" in str(val).lower():
+            return True
+    return False
+
+
+def _normalize_profile_dims_map(profile_dims: Optional[Mapping[str, Any]]) -> Dict[str, float]:
+    raw = profile_dims or {}
+    if isinstance(raw.get("dimensions"), Mapping):
+        raw = raw["dimensions"]
+    out: Dict[str, float] = {}
+    for dim in DIMENSION_NAMES:
+        entry = raw.get(dim)
+        if isinstance(entry, Mapping):
+            out[dim] = _clamp01(entry.get("value", 0.5))
+        else:
+            out[dim] = _clamp01(entry, 0.5)
+    return out
+
+
+def _classify_provider_vocal_status(
+    raw: Mapping[str, Any],
+    dims_16d: Mapping[str, float],
+) -> str:
+    explicit = str(raw.get("vocal_status") or "").strip().lower()
+    if explicit in {"instrumental", "vocal", "mixed"}:
+        return explicit
+
+    lang = str(raw.get("language") or "").strip().lower()
+    if lang == "instrumental":
+        return "instrumental"
+
+    text_blob = " ".join([
+        str(raw.get("track_name") or raw.get("title") or raw.get("name") or ""),
+        str(raw.get("genre") or ""),
+        str(raw.get("subgenre") or ""),
+        " ".join(str(t) for t in (raw.get("mood_tags") or [])),
+    ]).lower()
+    if any(kw in text_blob for kw in _INST_KEYWORDS):
+        return "instrumental"
+
+    vvi = _clamp01(dims_16d.get("vocal_vs_instrumental", 0.5))
+    if vvi <= 0.32:
+        return "instrumental"
+    if vvi <= 0.50:
+        return "mixed"
+    return "vocal"
+
+
+def merge_and_score_provider_tracks(
+    provider_tracks: Sequence[Any],
+    profile_dims: Optional[Mapping[str, Any]],
+    vocal_preference: Optional[str] = None,
+    limit: int = 12,
+) -> List[Dict[str, Any]]:
+    """
+    Normalize external discovery tracks (`ProviderTrack` dicts) through SonicDNA's
+    deduplication, vocal/instrumental classification, 16D affinity scoring, and
+    diversity pipeline while preserving `availability_state`, `playback_mode`,
+    `embed_url`, and `external_url`.
+    """
+    capped_limit = max(1, min(50, int(limit or 12)))
+    norm_profile = _normalize_profile_dims_map(profile_dims)
+    req_vocal = str(vocal_preference or "").strip().lower() or None
+
+    dedup_by_id: Dict[str, Dict[str, Any]] = {}
+    dedup_by_name: Dict[Tuple[str, str], str] = {}
+
+    for item in provider_tracks or ():
+        raw = _coerce_provider_dict(item)
+        if not raw or _is_spotify_contaminated_provider_track(raw):
+            continue
+
+        track_name = str(raw.get("track_name") or raw.get("title") or raw.get("name") or "").strip()
+        artist_name = str(raw.get("artist_name") or raw.get("artist") or "Unknown Artist").strip()
+        if not track_name:
+            continue
+
+        provider_name = str(raw.get("provider") or raw.get("source_id") or "external_discovery").strip()
+        video_id = str(raw.get("video_id") or "").strip()
+        track_id = str(
+            raw.get("track_id")
+            or raw.get("id")
+            or (f"{provider_name}:{video_id}" if video_id else f"{provider_name}:{hashlib.sha1(f'{artist_name}:{track_name}'.encode('utf-8')).hexdigest()[:12]}")
+        ).strip()
+
+        raw_dims = raw.get("dimensions_16d") or raw.get("dimensions")
+        if isinstance(raw_dims, Mapping) and raw_dims:
+            dims_16d = {dim: _clamp01(raw_dims.get(dim, 0.5)) for dim in DIMENSION_NAMES}
+        else:
+            feats = dict(raw.get("audio_features") or raw.get("track_features") or {})
+            if "energy" not in feats and raw.get("energy") is not None:
+                feats["energy"] = raw.get("energy")
+            if "valence" not in feats and raw.get("valence") is not None:
+                feats["valence"] = raw.get("valence")
+            if "tempo" not in feats and raw.get("tempo_bpm") is not None:
+                feats["tempo"] = raw.get("tempo_bpm")
+            dims_16d = normalize_track_features_to_16d(feats)
+
+        vocal_status = _classify_provider_vocal_status(raw, dims_16d)
+        if vocal_status == "instrumental" and dims_16d.get("vocal_vs_instrumental", 0.5) > 0.32:
+            dims_16d["vocal_vs_instrumental"] = 0.18
+        elif vocal_status == "vocal" and dims_16d.get("vocal_vs_instrumental", 0.5) < 0.55:
+            dims_16d["vocal_vs_instrumental"] = 0.72
+
+        embed_url = str(raw.get("embed_url") or "").strip() or None
+        external_url = str(raw.get("external_url") or raw.get("source_url") or "").strip() or None
+        playback_mode = str(raw.get("playback_mode") or "").strip() or (
+            "youtube_embed" if embed_url else "external_handoff"
+        )
+        avail_state = str(raw.get("availability_state") or "").strip() or (
+            "verified_playable" if playback_mode == "youtube_embed" and embed_url else "metadata_only"
+        )
+        is_playable = bool(
+            raw.get("playable")
+            if raw.get("playable") is not None
+            else (playback_mode == "youtube_embed" and bool(embed_url))
+        )
+
+        # Vocal preference filtering
+        vvi = _clamp01(dims_16d.get("vocal_vs_instrumental", 0.5))
+        if req_vocal == "instrumental" and vocal_status != "instrumental":
+            continue
+        if req_vocal == "minimal_vocal" and (vocal_status == "vocal" or vvi > 0.50):
+            continue
+        if req_vocal == "vocal" and vocal_status not in {"vocal", "mixed"}:
+            continue
+
+        sim_16d, dim_matches = RecommendationService._compute_16d_similarity(norm_profile, dims_16d)
+        match_score = RecommendationService._compute_match_score(sim_16d, 0.0)
+        if playback_mode == "youtube_embed" and embed_url:
+            match_score = min(99, match_score + 2)
+
+        normalized = {
+            "id": track_id,
+            "track_id": track_id,
+            "track_name": track_name,
+            "artist_name": artist_name,
+            "genre": str(raw.get("genre") or "indie").strip(),
+            "subgenre": str(raw.get("subgenre") or raw.get("genre") or "indie").strip(),
+            "album": raw.get("album"),
+            "language": str(raw.get("language") or ("Instrumental" if vocal_status == "instrumental" else "Unspecified")),
+            "vocal_status": vocal_status,
+            "mood_tags": list(raw.get("mood_tags") or []),
+            "duration_sec": float(raw["duration_sec"]) if raw.get("duration_sec") is not None else None,
+            "tempo_bpm": int(round(float(raw["tempo_bpm"]))) if raw.get("tempo_bpm") is not None else None,
+            "provider": provider_name,
+            "source_id": str(raw.get("source_id") or provider_name),
+            "provenance": str(raw.get("provenance") or f"{provider_name}_discovery"),
+            "availability_state": avail_state,
+            "playback_mode": playback_mode,
+            "embed_url": embed_url,
+            "external_url": external_url,
+            "playable": is_playable,
+            "playback_url": None,
+            "audio_url": None,
+            "dimensions_16d": dims_16d,
+            "dimensions": dict(dims_16d),
+            "alignment_16d": round(sim_16d, 4),
+            "match_score": int(match_score),
+            "matched_dimensions": [d for d, _ in dim_matches[:3]],
+            "source": "external_discovery",
+        }
+
+        name_key = (artist_name.lower(), track_name.lower())
+        existing_id = dedup_by_id.get(track_id) or (
+            dedup_by_id.get(dedup_by_name[name_key]) if name_key in dedup_by_name else None
+        )
+        if existing_id is not None:
+            new_rank = (1 if playback_mode == "youtube_embed" else 0, normalized["match_score"])
+            old_rank = (1 if existing_id.get("playback_mode") == "youtube_embed" else 0, existing_id.get("match_score", 0))
+            if new_rank <= old_rank:
+                continue
+            old_id = existing_id["track_id"]
+            dedup_by_id.pop(old_id, None)
+
+        dedup_by_id[track_id] = normalized
+        dedup_by_name[name_key] = track_id
+
+    ranked = sorted(
+        dedup_by_id.values(),
+        key=lambda t: (
+            1 if t.get("playback_mode") == "youtube_embed" and t.get("embed_url") else 0,
+            t.get("match_score", 0),
+            t.get("alignment_16d", 0.0),
+        ),
+        reverse=True,
+    )
+
+    # Diversity pass: cap at 2 tracks per artist first, then fill if needed
+    selected: List[Dict[str, Any]] = []
+    selected_ids: Set[str] = set()
+    artist_counts: Dict[str, int] = {}
+
+    for t in ranked:
+        if len(selected) >= capped_limit:
+            break
+        art_key = str(t.get("artist_name") or "").strip().lower()
+        if artist_counts.get(art_key, 0) < 2:
+            selected.append(t)
+            selected_ids.add(t["track_id"])
+            artist_counts[art_key] = artist_counts.get(art_key, 0) + 1
+
+    if len(selected) < capped_limit:
+        for t in ranked:
+            if len(selected) >= capped_limit:
+                break
+            if t["track_id"] not in selected_ids:
+                selected.append(t)
+                selected_ids.add(t["track_id"])
+
+    return selected

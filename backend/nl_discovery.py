@@ -23,7 +23,12 @@ from gemini_service import gemini_service
 from playlist_generator import PlaylistGenerator
 from preference_schema import DIMENSION_NAMES, normalize_track_features_to_16d
 from real_catalog import load_real_catalog
-from recommendations import RecRequest, RecommendationService
+from recommendations import RecRequest, RecommendationService, merge_and_score_provider_tracks
+
+try:
+    import music_providers
+except ImportError:
+    music_providers = None
 
 _ALLOWED_ENERGY_PROGRESSIONS = frozenset({
     "gradual_build",
@@ -208,18 +213,22 @@ def run_nl_discovery(
     limit: int = 12,
     disliked_tracks: Sequence[str] = (),
     disliked_artists: Sequence[str] = (),
+    include_external_discovery: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute Natural-Language Discovery:
       1. Parse sanitized query into structured musical intent via Gemini (no Spotify data).
       2. Run deterministic RecommendationService over verified real catalog tracks.
-      3. Explain ONLY the returned eligible catalog tracks via Gemini and attach status.
+      3. Optionally enrich with external discovery (`ytmusic_discovery`) via
+         `merge_and_score_provider_tracks` when `include_external_discovery=True`.
+      4. Explain ONLY the returned eligible tracks via Gemini and attach status.
     """
     raw_query = str(query or "").strip()
     if not raw_query:
         raise ValueError("query must be non-empty.")
 
-    profile_summary, _, _ = _load_safe_profile_context(user_id)
+    capped_limit = max(1, min(50, int(limit or 12)))
+    profile_summary, profile_16d, _ = _load_safe_profile_context(user_id)
     intent_model = gemini_service.parse_nl_music_request(raw_query, profile_summary=profile_summary)
     intent_dict = intent_model.model_dump()
     sanitized_focus = (intent_model.sanitized_focus or raw_query).strip()
@@ -255,11 +264,78 @@ def run_nl_discovery(
         custom_dimensions=dict(intent_model.target_dimensions or {}),
         strict_real_only=True,
         skip_ai_explanations=True,
-        limit=max(1, min(50, int(limit or 12))),
+        limit=capped_limit,
     )
 
     rec_result = RecommendationService(db).generate(rec_req, allow_neutral_fallback=True)
     selected_tracks = list(rec_result.get("tracks") or [])
+    shortfall_flag = bool(rec_result.get("shortfall", False))
+
+    if include_external_discovery and music_providers is not None:
+        raw_ext_tracks: List[Any] = []
+        try:
+            getter = getattr(music_providers, "get_provider_registry", None)
+            registry = getter() if callable(getter) else (
+                music_providers.ProviderRegistry() if hasattr(music_providers, "ProviderRegistry") else None
+            )
+            if registry is not None and hasattr(registry, "search"):
+                ext_res = registry.search(
+                    sanitized_focus,
+                    provider="ytmusic_discovery",
+                    limit=max(capped_limit, 12),
+                )
+                if isinstance(ext_res, Mapping):
+                    raw_ext_tracks = list(ext_res.get("tracks") or ext_res.get("results") or [])
+                elif isinstance(ext_res, (list, tuple)):
+                    raw_ext_tracks = list(ext_res)
+        except Exception:
+            raw_ext_tracks = []
+
+        if raw_ext_tracks:
+            prof_dims = (
+                profile_16d.get("dimensions")
+                if isinstance(profile_16d, Mapping) and isinstance(profile_16d.get("dimensions"), Mapping)
+                else (profile_summary.get("dimensions") if isinstance(profile_summary, Mapping) else None)
+            )
+            scored_ext = merge_and_score_provider_tracks(
+                raw_ext_tracks,
+                profile_dims=prof_dims,
+                vocal_preference=intent_model.vocal_preference,
+                limit=capped_limit,
+            )
+            seen_ids = {
+                str(t.get("track_id") or t.get("id") or "").strip().lower()
+                for t in selected_tracks
+                if str(t.get("track_id") or t.get("id") or "").strip()
+            }
+            seen_names = {
+                (
+                    str(t.get("artist_name") or t.get("artist") or "").strip().lower(),
+                    str(t.get("track_name") or t.get("name") or "").strip().lower(),
+                )
+                for t in selected_tracks
+            }
+            disliked_t_set = {str(x).strip().lower() for x in (disliked_tracks or ()) if str(x).strip()}
+            disliked_a_set = {str(x).strip().lower() for x in (disliked_artists or ()) if str(x).strip()}
+
+            for ext_t in scored_ext:
+                if len(selected_tracks) >= capped_limit:
+                    break
+                ext_id = str(ext_t.get("track_id") or "").strip().lower()
+                ext_name_key = (
+                    str(ext_t.get("artist_name") or "").strip().lower(),
+                    str(ext_t.get("track_name") or "").strip().lower(),
+                )
+                if ext_id in seen_ids or ext_name_key in seen_names:
+                    continue
+                if ext_id in disliked_t_set or ext_name_key[1] in disliked_t_set or ext_name_key[0] in disliked_a_set:
+                    continue
+                selected_tracks.append(ext_t)
+                seen_ids.add(ext_id)
+                seen_names.add(ext_name_key)
+
+            shortfall_flag = len(selected_tracks) < capped_limit
+
     clean_selected = _project_tracks_for_gemini(selected_tracks)
 
     explanation = gemini_service.explain_nl_recommendations(
@@ -283,7 +359,8 @@ def run_nl_discovery(
         "exploration_theme": explanation.exploration_theme,
         "tracks": selected_tracks,
         "track_count": len(selected_tracks),
-        "shortfall": bool(rec_result.get("shortfall", False)),
+        "shortfall": shortfall_flag,
+        "include_external_discovery": bool(include_external_discovery),
         "gemini_status": gemini_service.get_status(),
         "recommendation_id": rec_result.get("recommendation_id"),
         "archetype": rec_result.get("archetype"),
