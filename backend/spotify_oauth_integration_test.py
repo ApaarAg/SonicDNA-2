@@ -123,6 +123,7 @@ def test_production_environment_validation_blocks_insecure_defaults(monkeypatch)
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SONICDNA_ENV", "production")
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "test-spotify-client-id")
 
     report = main.validate_deployment_environment()
 
@@ -166,11 +167,14 @@ def test_spotify_disconnect_records_latency(monkeypatch):
 
 
 def test_readiness_endpoint_is_deploy_safe_and_omits_secret_values(monkeypatch):
+    from cryptography.fernet import Fernet
+    fernet_key = Fernet.generate_key().decode("utf-8")
     monkeypatch.setenv("SONICDNA_ENV", "production")
     monkeypatch.setenv("SESSION_TOKEN_SECRET", "x" * 48)
+    monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "a" * 32)
     monkeypatch.setenv("SPOTIFY_REDIRECT_URI", "https://api.sonicdna.example/spotify/callback")
     monkeypatch.setenv("SONICDNA_FRONTEND_URL", "https://sonicdna.example")
-    monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", "secret-encryption-key")
+    monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", fernet_key)
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://sonicdna.example")
 
     client = TestClient(main.app)
@@ -181,7 +185,7 @@ def test_readiness_endpoint_is_deploy_safe_and_omits_secret_values(monkeypatch):
     assert response.status_code == 200
     assert body["status"] in {"ready", "degraded"}
     assert body["environment"] == "production"
-    assert "secret-encryption-key" not in text
+    assert fernet_key not in text
     assert "xxxxxxxx" not in text
 
 
