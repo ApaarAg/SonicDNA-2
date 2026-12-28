@@ -4350,15 +4350,24 @@ as you."></h2>
         </div>
       </div>
 
-      <!-- Discovery Feed Mode Tabs (M11.4) -->
-      <div id="discovery-feed-tabs" class="reveal flex flex-wrap items-center gap-2 mb-5" role="tablist" aria-label="Discovery Feed Modes">
-        <span class="mono text-[9px] tracking-[0.22em] text-white/45 uppercase mr-1">Feed</span>
-        <button type="button" role="tab" aria-selected="true" data-feed-mode="for_you" class="discovery-feed-tab active px-3.5 py-1.5 rounded-full text-xs border border-violet-400/50 bg-violet-500/25 text-white transition">For You</button>
-        <button type="button" role="tab" aria-selected="false" data-feed-mode="trending" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Trending</button>
-        <button type="button" role="tab" aria-selected="false" data-feed-mode="classics" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Classics</button>
-        <button type="button" role="tab" aria-selected="false" data-feed-mode="similar" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Similar</button>
-        <button type="button" role="tab" aria-selected="false" data-feed-mode="instrumentals" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Instrumentals</button>
-        <button type="button" role="tab" aria-selected="false" data-feed-mode="independent" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Independent</button>
+      <!-- Discovery Feed Mode Tabs (M11.4) & Unified Intelligence Balance (M11.6) -->
+      <div class="reveal flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div id="discovery-feed-tabs" class="flex flex-wrap items-center gap-2" role="tablist" aria-label="Discovery Feed Modes">
+          <span class="mono text-[9px] tracking-[0.22em] text-white/45 uppercase mr-1">Feed</span>
+          <button type="button" role="tab" aria-selected="true" data-feed-mode="for_you" class="discovery-feed-tab active px-3.5 py-1.5 rounded-full text-xs border border-violet-400/50 bg-violet-500/25 text-white transition">For You</button>
+          <button type="button" role="tab" aria-selected="false" data-feed-mode="trending" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Trending</button>
+          <button type="button" role="tab" aria-selected="false" data-feed-mode="classics" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Classics</button>
+          <button type="button" role="tab" aria-selected="false" data-feed-mode="similar" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Similar</button>
+          <button type="button" role="tab" aria-selected="false" data-feed-mode="instrumentals" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Instrumentals</button>
+          <button type="button" role="tab" aria-selected="false" data-feed-mode="independent" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Independent</button>
+        </div>
+
+        <div class="flex items-center gap-2.5 rounded-full border border-white/12 bg-white/[0.03] px-3.5 py-1.5">
+          <span class="mono text-[9px] tracking-[0.16em] text-indigo-200/80 uppercase">Familiar</span>
+          <input id="intel-exploration-slider" type="range" min="0" max="100" value="35" step="5" aria-label="Familiar vs Discovery balance" class="w-24 sm:w-28 accent-violet-400 cursor-pointer h-1" />
+          <span class="mono text-[9px] tracking-[0.16em] text-pink-200/85 uppercase">Discovery</span>
+          <span id="intel-exploration-label" class="mono text-[9px] tracking-[0.12em] text-violet-200 tabular-nums ml-1">35%</span>
+        </div>
       </div>
 
       <!-- Genre filter chips -->
@@ -9928,9 +9937,33 @@ in the songs."></h2>
       : rawBucket === 'hidden_gem'
         ? { label: 'HIDDEN GEM', cls: 'border-fuchsia-400/45 bg-fuchsia-500/20 text-fuchsia-100' }
         : null;
-    const personalizationReason = (Array.isArray(t.personalization_reasons) && t.personalization_reasons.length > 0 && t.personalization_reasons[0])
-      ? esc(String(t.personalization_reasons[0]))
-      : '';
+    const personalizationReasons = Array.isArray(t.personalization_reasons)
+      ? t.personalization_reasons.filter(Boolean).map(r => esc(String(r)))
+      : [];
+    const personalizationReason = personalizationReasons.length > 0 ? personalizationReasons[0] : '';
+    const intelBreakdownChips = [];
+    if (t.intelligence_breakdown && typeof t.intelligence_breakdown === 'object' && !Array.isArray(t.intelligence_breakdown)) {
+      for (const [k, v] of Object.entries(t.intelligence_breakdown)) {
+        if (v == null || v === false) continue;
+        const label = esc(String(k).replace(/_/g, ' '));
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          const pct = v <= 1 ? Math.round(v * 100) : Math.round(v);
+          intelBreakdownChips.push(`${label} ${pct}%`);
+        } else if (typeof v === 'string' && v.trim()) {
+          intelBreakdownChips.push(`${label}: ${esc(v.trim())}`);
+        }
+        if (intelBreakdownChips.length >= 3) break;
+      }
+    } else if (Array.isArray(t.intelligence_breakdown)) {
+      for (const item of t.intelligence_breakdown.slice(0, 3)) {
+        if (item) intelBreakdownChips.push(esc(String(item)));
+      }
+    }
+    if (intelBreakdownChips.length === 0 && personalizationReasons.length > 0) {
+      for (const r of personalizationReasons.slice(0, 2)) {
+        intelBreakdownChips.push(r);
+      }
+    }
 
     return `
     <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}" data-track-key="${esc(getTrackKey(t))}">
@@ -10033,6 +10066,11 @@ in the songs."></h2>
             </div>
           `)}
 
+          ${intelBreakdownChips.length > 0 ? `
+            <div class="rec-intel-breakdown flex flex-wrap items-center gap-1 pt-0.5">
+              ${intelBreakdownChips.map(chip => `<span class="mono text-[8px] tracking-[0.1em] px-2 py-0.5 rounded-full border border-violet-400/30 bg-violet-500/12 text-violet-100/90">${chip}</span>`).join('')}
+            </div>
+          ` : ''}
           ${personalizationReason ? `<p class="rec-personalization-reason text-[11px] text-violet-200/85 line-clamp-1 leading-snug" title="${personalizationReason}">${personalizationReason}</p>` : ''}
           <p class="text-[11px] text-white/50 line-clamp-2 leading-snug" title="${reason}">${reason}</p>
         </div>
@@ -10467,16 +10505,33 @@ in the songs."></h2>
       });
     }
     sonicState.activeFeedMode = cleanMode;
+    const sliderEl = document.getElementById('intel-exploration-slider');
+    const explorationRatio = sliderEl ? Math.max(0, Math.min(1, Number(sliderEl.value || 35) / 100)) : 0.35;
+    sonicState.explorationRatio = explorationRatio;
     try {
       const token = await ensureSessionTokenSafe().catch(() => null);
       const regionVal = String(sonicState.region_code || sonicState.region || 'IN').slice(0, 2).toUpperCase() || 'IN';
-      const qs = new URLSearchParams({
-        mode: cleanMode,
-        region: regionVal,
-        limit: '12',
-      });
-      if (token) qs.set('session_token', token);
-      const data = await api('GET', `/music/feed?${qs.toString()}`);
+      let data = null;
+      try {
+        data = await api('POST', '/intelligence/recommend', {
+          mode: cleanMode,
+          region: regionVal,
+          exploration_ratio: explorationRatio,
+          limit: 12,
+          session_token: token || undefined,
+        });
+      } catch (_intelErr) {
+        data = null;
+      }
+      if (!data || !Array.isArray(data.tracks)) {
+        const qs = new URLSearchParams({
+          mode: cleanMode,
+          region: regionVal,
+          limit: '12',
+        });
+        if (token) qs.set('session_token', token);
+        data = await api('GET', `/music/feed?${qs.toString()}`);
+      }
       const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
       sonicState.recommendations = tracks;
       if (tracks.length > 0) {
@@ -12373,6 +12428,21 @@ in the songs."></h2>
         loadDiscoveryFeed(btn.dataset.feedMode || 'for_you');
       });
     });
+
+    const intelSliderEl = document.getElementById('intel-exploration-slider');
+    const intelLabelEl = document.getElementById('intel-exploration-label');
+    if (intelSliderEl && !intelSliderEl.dataset.wired) {
+      intelSliderEl.dataset.wired = '1';
+      const syncIntelLabel = () => {
+        if (intelLabelEl) intelLabelEl.textContent = `${Math.round(Number(intelSliderEl.value || 35))}%`;
+      };
+      syncIntelLabel();
+      intelSliderEl.addEventListener('input', syncIntelLabel);
+      intelSliderEl.addEventListener('change', () => {
+        syncIntelLabel();
+        loadDiscoveryFeed(sonicState.activeFeedMode || 'for_you');
+      });
+    }
 
     const ytModalEl = document.getElementById('yt-embed-modal');
     const ytCloseBtn = document.getElementById('yt-embed-close-btn');

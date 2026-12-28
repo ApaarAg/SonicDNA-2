@@ -7270,12 +7270,36 @@ def record_recommendation_feedback(payload: RecommendationFeedbackPayload, reque
             track_features=payload.track_features,
         )
 
+    taste_updated = False
+    try:
+        te_mod = sys.modules.get("taste_evolution")
+        if te_mod is None:
+            import taste_evolution as te_mod  # type: ignore
+        update_fn = getattr(te_mod, "update_evolving_taste_profile", None) if te_mod is not None else None
+        if callable(update_fn):
+            _call_with_supported_kwargs(
+                update_fn,
+                user_id=auth_user_id,
+                signal_kind=sig,
+                signal_type=sig,
+                track_id=payload.track_id,
+                track_name=payload.track_name,
+                artist_name=payload.artist_name,
+                value=payload.value,
+                context_tag=payload.context_tag,
+                track_features=payload.track_features,
+            )
+            taste_updated = True
+    except Exception:
+        taste_updated = False
+
     return {
         "ok": True,
         "recorded": True,
         "user_id": auth_user_id,
         "signal_type": sig,
         "track_id": payload.track_id,
+        "taste_profile_updated": taste_updated,
         "result": result,
     }
 
@@ -7688,6 +7712,385 @@ def get_music_feed(
             "available": False,
             "degraded": True,
         }
+
+
+# ════════════════════════════════════════════
+# M11.6 UNIFIED MUSIC INTELLIGENCE APIS
+# ════════════════════════════════════════════
+
+_YOUTUBE_DISALLOWED_HOSTS = (
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "music.youtube.com",
+    "googlevideo.com",
+)
+
+
+class IntelligenceRecommendPayload(BaseModel):
+    mode: str = "for_you"
+    region: str = "IN"
+    query: Optional[str] = None
+    exploration_ratio: float = Field(default=0.35, ge=0.0, le=1.0)
+    exclude_track_ids: Optional[List[str]] = None
+    seed_track_id: Optional[str] = None
+    limit: int = Field(default=12, ge=1, le=50)
+    session_token: Optional[str] = None
+
+
+class IntelligenceAudioAnalyzePayload(BaseModel):
+    track_path: Optional[str] = None
+    file_path: Optional[str] = None
+    audio_url: Optional[str] = None
+    url: Optional[str] = None
+    track_id: Optional[str] = None
+    license_id: Optional[str] = None
+    source_id: Optional[str] = None
+    session_token: Optional[str] = None
+
+
+def _call_with_supported_kwargs(fn: Any, **kwargs: Any) -> Any:
+    """Invoke `fn` passing only the kwargs it accepts, with positional/minimal fallback."""
+    filtered = {k: v for k, v in kwargs.items() if v is not None}
+    try:
+        sig = inspect.signature(fn)
+        accepts_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in sig.parameters.values()
+        )
+        call_kw = filtered if accepts_var_kw else {k: v for k, v in filtered.items() if k in sig.parameters}
+        return fn(**call_kw)
+    except TypeError:
+        return fn()
+
+
+def _filter_excluded_tracks(tracks: List[Dict[str, Any]], exclude_ids: Sequence[str], limit: int) -> List[Dict[str, Any]]:
+    if not exclude_ids:
+        return tracks[:limit]
+    excl = {str(x).strip() for x in exclude_ids if str(x).strip()}
+    if not excl:
+        return tracks[:limit]
+    out: List[Dict[str, Any]] = []
+    for t in tracks:
+        tid = str(t.get("track_id") or t.get("id") or "").strip()
+        if tid and tid in excl:
+            continue
+        out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _is_youtube_or_unsafe_url(target: str) -> Optional[str]:
+    """Return a rejection reason if `target` is a YouTube URL or unsafe external URL."""
+    raw = str(target or "").strip()
+    if not raw:
+        return "Audio target path or URL is required."
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if any(host == h or host.endswith(f".{h}") for h in _YOUTUBE_DISALLOWED_HOSTS):
+        return "YouTube URLs are never extracted or analyzed for raw audio."
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.startswith("169.254.") or host.startswith("10.") or host.startswith("192.168."):
+        return "Private or loopback URLs are not permitted."
+    return None
+
+
+@app.post("/intelligence/recommend")
+def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: Request):
+    """Unified Music Intelligence recommendation endpoint with safe fallback to discovery feed."""
+    clean_mode = str(payload.mode or "for_you").strip().lower()
+    if clean_mode not in _VALID_DISCOVERY_FEED_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid feed mode '{payload.mode}'. Must be one of: {', '.join(sorted(_VALID_DISCOVERY_FEED_MODES))}",
+        )
+    clean_region = str(payload.region or "IN").strip().upper() or "IN"
+    exploration_ratio = max(0.0, min(1.0, float(payload.exploration_ratio)))
+    exclude_ids = [str(x).strip() for x in (payload.exclude_track_ids or []) if str(x).strip()]
+    user_id = _resolve_optional_user_id(payload.session_token, request)
+    user_ctx = _extract_user_personalization_context(user_id)
+    language = user_ctx["preferred_languages"][0] if user_ctx.get("preferred_languages") else None
+
+    with _latency_span("music_intelligence", f"recommend_{clean_mode}"):
+        rec_mod = _get_recommendations_module()
+        engine = None
+        engine_name = "discovery_feed_fallback"
+        if rec_mod is not None:
+            get_engine_fn = getattr(rec_mod, "get_unified_intelligence_engine", None)
+            if callable(get_engine_fn):
+                try:
+                    engine = _call_with_supported_kwargs(get_engine_fn, user_id=user_id)
+                except Exception:
+                    engine = None
+            if engine is None:
+                engine_cls = getattr(rec_mod, "UnifiedMusicIntelligenceEngine", None)
+                if engine_cls is not None:
+                    try:
+                        engine = engine_cls()
+                    except Exception:
+                        engine = None
+
+        if engine is not None and callable(getattr(engine, "recommend", None)):
+            try:
+                res = _call_with_supported_kwargs(
+                    engine.recommend,
+                    mode=clean_mode,
+                    region=clean_region,
+                    query=payload.query,
+                    exploration_ratio=exploration_ratio,
+                    exclude_track_ids=exclude_ids,
+                    seed_track_id=payload.seed_track_id,
+                    limit=payload.limit,
+                    user_id=user_id,
+                    profile_dims=user_ctx.get("profile_16d"),
+                    language=language,
+                    seed_artists=user_ctx.get("seed_artists"),
+                )
+                raw_list = (
+                    res.get("tracks") or res.get("results") or []
+                    if isinstance(res, dict)
+                    else list(res or [])
+                )
+                deduped = _deduplicate_provider_tracks(raw_list, limit=payload.limit + len(exclude_ids))
+                tracks = _filter_excluded_tracks(deduped, exclude_ids, payload.limit)
+                extra = {
+                    k: v
+                    for k, v in (res.items() if isinstance(res, dict) else ())
+                    if k not in ("mode", "region", "tracks", "results", "count", "available", "degraded", "engine")
+                }
+                return {
+                    "ok": True,
+                    "mode": clean_mode,
+                    "region": clean_region,
+                    "query": payload.query,
+                    "exploration_ratio": exploration_ratio,
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "engine": (res.get("engine") if isinstance(res, dict) and res.get("engine") else "unified_music_intelligence"),
+                    "available": bool(tracks),
+                    "degraded": False,
+                    **extra,
+                }
+            except Exception:
+                pass
+
+        # Safe fallback to generate_discovery_feed / get_music_feed
+        fn = getattr(rec_mod, "generate_discovery_feed", None) if rec_mod is not None else None
+        if callable(fn):
+            try:
+                res = _call_with_supported_kwargs(
+                    fn,
+                    mode=clean_mode,
+                    region=clean_region,
+                    limit=payload.limit + len(exclude_ids),
+                    user_id=user_id,
+                    profile_dims=user_ctx.get("profile_16d"),
+                    language=language,
+                    seed_artists=user_ctx.get("seed_artists"),
+                    query=payload.query,
+                    exploration_ratio=exploration_ratio,
+                    exclude_track_ids=exclude_ids,
+                    seed_track_id=payload.seed_track_id,
+                )
+                raw_list = (
+                    res.get("tracks") or res.get("results") or []
+                    if isinstance(res, dict)
+                    else list(res or [])
+                )
+                deduped = _deduplicate_provider_tracks(raw_list, limit=payload.limit + len(exclude_ids))
+                tracks = _filter_excluded_tracks(deduped, exclude_ids, payload.limit)
+                return {
+                    "ok": True,
+                    "mode": clean_mode,
+                    "region": clean_region,
+                    "query": payload.query,
+                    "exploration_ratio": exploration_ratio,
+                    "tracks": tracks,
+                    "count": len(tracks),
+                    "engine": engine_name,
+                    "available": bool(tracks),
+                    "degraded": not bool(tracks),
+                }
+            except Exception:
+                pass
+
+        feed_res = get_music_feed(
+            request=request,
+            mode=clean_mode,
+            region=clean_region,
+            limit=payload.limit,
+            session_token=payload.session_token,
+        )
+        tracks = _filter_excluded_tracks(list(feed_res.get("tracks") or []), exclude_ids, payload.limit)
+        return {
+            "ok": True,
+            "mode": clean_mode,
+            "region": clean_region,
+            "query": payload.query,
+            "exploration_ratio": exploration_ratio,
+            "tracks": tracks,
+            "count": len(tracks),
+            "engine": engine_name,
+            "available": bool(tracks),
+            "degraded": bool(feed_res.get("degraded", not tracks)),
+        }
+
+
+@app.get("/intelligence/profile")
+def get_intelligence_profile(
+    request: Request,
+    session_token: Optional[str] = None,
+):
+    """Return authenticated user's evolving taste profile with GenomeSnapshot fallback."""
+    user_id = _require_authenticated_user(session_token, request)
+
+    try:
+        te_mod = sys.modules.get("taste_evolution")
+        if te_mod is None:
+            import taste_evolution as te_mod  # type: ignore
+        get_fn = getattr(te_mod, "get_evolving_taste_profile", None) if te_mod is not None else None
+        if callable(get_fn):
+            prof = _call_with_supported_kwargs(get_fn, user_id=user_id)
+            if isinstance(prof, dict) and prof:
+                return {
+                    "ok": True,
+                    "user_id": user_id,
+                    "source": "evolving_taste_profile",
+                    **prof,
+                }
+    except Exception:
+        pass
+
+    user_ctx = _extract_user_personalization_context(user_id)
+    with SessionLocal() as db_session:
+        snap = (
+            db_session.query(GenomeSnapshot)
+            .filter(GenomeSnapshot.user_id == user_id)
+            .order_by(GenomeSnapshot.taken_at.desc())
+            .first()
+        )
+        if snap is not None:
+            archetype_id = snap.archetype_id if snap.archetype_id in ARCHETYPES else 2
+            genome_dict = snap.genome_json if isinstance(snap.genome_json, dict) else {}
+            return {
+                "ok": True,
+                "user_id": user_id,
+                "source": "genome_snapshot",
+                "archetype_id": archetype_id,
+                "archetype": ARCHETYPES[archetype_id]["name"],
+                "region": snap.region or "global_english",
+                "dimensions_16d": user_ctx.get("profile_16d") or genome_dict,
+                "preferred_languages": user_ctx.get("preferred_languages", []),
+                "seed_artists": user_ctx.get("seed_artists", []),
+                "updated_at": snap.taken_at.isoformat() if snap.taken_at else None,
+            }
+
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "source": "default",
+        "dimensions_16d": user_ctx.get("profile_16d") or {},
+        "preferred_languages": user_ctx.get("preferred_languages", []),
+        "seed_artists": user_ctx.get("seed_artists", []),
+        "updated_at": None,
+    }
+
+
+@app.post("/intelligence/audio/analyze")
+def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
+    """Analyze a legitimate local or verified CC-licensed audio track; reject YouTube/external URLs."""
+    target = str(
+        payload.track_path or payload.file_path or payload.audio_url or payload.url or ""
+    ).strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="track_path or audio_url is required.")
+
+    rejection = _is_youtube_or_unsafe_url(target)
+    if rejection:
+        raise HTTPException(status_code=400, detail=rejection)
+
+    parsed = urlparse(target)
+    is_http = (parsed.scheme or "").lower() in ("http", "https")
+
+    try:
+        import audio_feature_extractor as afe_mod  # type: ignore
+    except Exception:
+        afe_mod = None
+
+    analyze_fn = getattr(afe_mod, "analyze_legitimate_audio_track", None) if afe_mod is not None else None
+
+    if is_http:
+        # Only allow verified CC-licensed external URLs when analyze_legitimate_audio_track explicitly handles them;
+        # never fetch arbitrary raw external URLs (zero SSRF).
+        is_verified_cc = bool(payload.license_id and str(payload.license_id).upper().startswith("CC"))
+        if not callable(analyze_fn) or not is_verified_cc:
+            raise HTTPException(
+                status_code=400,
+                detail="Unverified external URLs are rejected; provide a local audio file or verified CC-licensed track.",
+            )
+        try:
+            res = _call_with_supported_kwargs(
+                analyze_fn,
+                track_path=target,
+                audio_url=target,
+                track_id=payload.track_id,
+                license_id=payload.license_id,
+                source_id=payload.source_id,
+            )
+            if isinstance(res, dict) and res.get("verified_audio_analysis") is False:
+                raise HTTPException(status_code=400, detail=res.get("reason") or "Audio analysis not permitted for this source.")
+            return {"ok": True, "verified_audio_analysis": True, **(res if isinstance(res, dict) else {"result": res})}
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # Local file resolution
+    if target.startswith("/real-audio/"):
+        resolved = (BASE_DIR.parent / "frontend" / target.lstrip("/")).resolve()
+    else:
+        resolved = Path(target).resolve()
+
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=400, detail=f"Local audio file not found: {target}")
+
+    if callable(analyze_fn):
+        try:
+            res = _call_with_supported_kwargs(
+                analyze_fn,
+                track_path=str(resolved),
+                file_path=str(resolved),
+                track_id=payload.track_id,
+                license_id=payload.license_id,
+                source_id=payload.source_id,
+            )
+            if isinstance(res, dict) and res.get("verified_audio_analysis") is False:
+                raise HTTPException(status_code=400, detail=res.get("reason") or "Audio analysis not permitted.")
+            return {"ok": True, "verified_audio_analysis": True, **(res if isinstance(res, dict) else {"result": res})}
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    extract_fn = getattr(afe_mod, "extract_audio_features", None) if afe_mod is not None else None
+    if not callable(extract_fn):
+        raise HTTPException(status_code=503, detail="Audio feature extractor is unavailable.")
+
+    try:
+        features = extract_fn(resolved)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not analyze audio file: {exc}")
+
+    return {
+        "ok": True,
+        "verified_audio_analysis": True,
+        "source": "local_audio_dsp",
+        "track_id": payload.track_id,
+        **features,
+    }
 
 
 # ════════════════════════════════════════════
