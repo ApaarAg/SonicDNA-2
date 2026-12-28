@@ -17,6 +17,7 @@ def _set_valid_prod_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "a" * 32)
     monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode("utf-8"))
     monkeypatch.setenv("FRONTEND_URL", "https://app.sonicdna.example.com")
+    monkeypatch.delenv("SONICDNA_FRONTEND_URL", raising=False)
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://app.sonicdna.example.com")
     monkeypatch.delenv("SPOTIFY_CLIENT_ID", raising=False)
     monkeypatch.delenv("SPOTIFY_REDIRECT_URI", raising=False)

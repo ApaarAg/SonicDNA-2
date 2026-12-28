@@ -295,6 +295,7 @@ def test_production_blocks_demo_connect_and_capabilities_reports_setup_without_s
     monkeypatch.setenv("SESSION_TOKEN_SECRET", "prod-test-session-secret-0123456789")
     monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "prod-test-admin-token-0123456789")
     monkeypatch.setenv("FRONTEND_URL", "https://sonic-dna-2.vercel.app")
+    monkeypatch.setenv("SONICDNA_FRONTEND_URL", "https://sonic-dna-2.vercel.app")
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://sonic-dna-2.vercel.app")
     from cryptography.fernet import Fernet
     monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))

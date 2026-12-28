@@ -2722,5 +2722,6 @@
       "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
       "vocal_status": "instrumental"
     }
-  ]
+  ],
+  "region_provenance": "not_specified_by_source"
 }

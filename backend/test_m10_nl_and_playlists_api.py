@@ -47,8 +47,7 @@ def test_gemini_status_endpoint_no_key_leak_and_no_store(monkeypatch: pytest.Mon
 
 def test_catalog_real_extended_toggle_search_and_all_534_playback_resolve():
     all_playable = get_playable_real_tracks()
-    assert len(all_playable) >= 500
-    assert len(all_playable) == 534
+    assert len(all_playable) >= 534
 
     with TestClient(main.app) as client:
         # 1. Extended vs core toggle

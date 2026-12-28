@@ -1829,7 +1829,7 @@ class RecommendationService:
                     ):
                         continue
                 elif req_vocal == "minimal_vocal":
-                    if vs not in {"instrumental", "mixed"} and vvi > 0.50:
+                    if vs == "vocal" or vvi > 0.50:
                         continue
                 elif req_vocal == "vocal":
                     if vs:

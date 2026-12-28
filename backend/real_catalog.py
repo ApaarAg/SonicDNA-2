@@ -471,9 +471,21 @@ def save_real_catalog(
         validation_errors=validation_errors,
         generated_at_utc=generated_at,
     )
+    existing_meta: Dict[str, Any] = {}
+    if path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                for k in ("region_provenance",):
+                    if k in old:
+                        existing_meta[k] = old[k]
+        except Exception:
+            pass
+
     payload = {
         "schema_version": REAL_CATALOG_SCHEMA_VERSION,
         "generated_at_utc": generated_at,
+        **existing_meta,
         "stats": stats,
         "source_statuses": copy.deepcopy(source_statuses or {}),
         "quarantined_summary": copy.deepcopy(quarantined_summary or {}),

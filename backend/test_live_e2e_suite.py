@@ -51,7 +51,9 @@ def test_01_root_and_static_serving():
     status, body, _ = request_raw("GET", "/login.html")
     assert status == 200
     assert "login" in body.lower()
-    assert "guest-btn" in body
+    assert 'id="auth-btn"' in body
+    assert "guest-btn" not in body
+    assert "demo-btn" not in body
 
     # API GET to / with Accept: application/json returns operational JSON
     status, data = request_json("GET", "/", headers={"Accept": "application/json"})
