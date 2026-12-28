@@ -203,6 +203,79 @@ def _filter_catalog_by_vocal_preference(
     return filtered
 
 
+def _extract_provider_tracks_from_result(ext_res: Any) -> List[Any]:
+    if isinstance(ext_res, Mapping):
+        return list(ext_res.get("tracks") or ext_res.get("results") or [])
+    if hasattr(ext_res, "tracks"):
+        return list(getattr(ext_res, "tracks") or [])
+    if isinstance(ext_res, (list, tuple)):
+        return list(ext_res)
+    return []
+
+
+def _fetch_external_discovery_tracks(
+    query_text: str,
+    *,
+    vocal_preference: Optional[str] = None,
+    mood: Optional[str] = None,
+    genres: Sequence[str] = (),
+    limit: int = 12,
+) -> List[Any]:
+    """
+    Prefer `music_providers.get_default_router().search(...)` when available,
+    falling back safely to `get_default_registry().search_all(...)`.
+    """
+    if music_providers is None:
+        return []
+
+    router_getter = getattr(music_providers, "get_default_router", None)
+    if callable(router_getter):
+        try:
+            router = router_getter()
+            search_fn = getattr(router, "search", None)
+            if callable(search_fn):
+                try:
+                    ext_res = search_fn(
+                        query_text,
+                        vocal_preference=vocal_preference,
+                        mood=mood,
+                        genres=list(genres or ()),
+                        limit=limit,
+                    )
+                except TypeError:
+                    ext_res = search_fn(query_text, limit=limit)
+                tracks = _extract_provider_tracks_from_result(ext_res)
+                if tracks:
+                    return tracks
+        except Exception:
+            pass
+
+    getter = getattr(music_providers, "get_default_registry", None) or getattr(
+        music_providers, "get_provider_registry", None
+    )
+    registry = getter() if callable(getter) else (
+        music_providers.ProviderRegistry() if hasattr(music_providers, "ProviderRegistry") else None
+    )
+    if registry is None:
+        return []
+
+    if hasattr(registry, "search_all") and callable(registry.search_all):
+        ext_res = registry.search_all(
+            query_text,
+            provider_ids=["ytmusic_discovery"],
+            limit=limit,
+        )
+        return _extract_provider_tracks_from_result(ext_res)
+    if hasattr(registry, "search") and callable(registry.search):
+        ext_res = registry.search(
+            query_text,
+            provider="ytmusic_discovery",
+            limit=limit,
+        )
+        return _extract_provider_tracks_from_result(ext_res)
+    return []
+
+
 def run_nl_discovery(
     db: Session,
     *,
@@ -274,31 +347,13 @@ def run_nl_discovery(
     if include_external_discovery and music_providers is not None:
         raw_ext_tracks: List[Any] = []
         try:
-            getter = getattr(music_providers, "get_default_registry", None) or getattr(
-                music_providers, "get_provider_registry", None
+            raw_ext_tracks = _fetch_external_discovery_tracks(
+                sanitized_focus,
+                vocal_preference=intent_model.vocal_preference,
+                mood=intent_model.mood,
+                genres=list(intent_model.genres or ()),
+                limit=max(capped_limit, 12),
             )
-            registry = getter() if callable(getter) else (
-                music_providers.ProviderRegistry() if hasattr(music_providers, "ProviderRegistry") else None
-            )
-            if registry is not None:
-                if hasattr(registry, "search_all") and callable(registry.search_all):
-                    ext_res = registry.search_all(
-                        sanitized_focus,
-                        provider_ids=["ytmusic_discovery"],
-                        limit=max(capped_limit, 12),
-                    )
-                elif hasattr(registry, "search") and callable(registry.search):
-                    ext_res = registry.search(
-                        sanitized_focus,
-                        provider="ytmusic_discovery",
-                        limit=max(capped_limit, 12),
-                    )
-                else:
-                    ext_res = []
-                if isinstance(ext_res, Mapping):
-                    raw_ext_tracks = list(ext_res.get("tracks") or ext_res.get("results") or [])
-                elif isinstance(ext_res, (list, tuple)):
-                    raw_ext_tracks = list(ext_res)
         except Exception:
             raw_ext_tracks = []
 
