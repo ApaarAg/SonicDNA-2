@@ -3454,26 +3454,26 @@ One genome."></h2>
   </script>
 
   <!-- ========================= SCENE 3 — MUSIC GENOME ========================= -->
-  <section id="scene-3" class="scene relative min-h-[110svh] flex items-center py-32 overflow-hidden">
+  <section id="scene-3" class="scene relative min-h-[110svh] flex flex-col justify-center py-20 md:py-28 overflow-hidden">
     <div class="scene-fade-top"></div>
 
-    <div class="relative z-10 mx-auto max-w-[1400px] w-full px-6 md:px-10 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+    <div class="relative z-10 mx-auto max-w-[1400px] w-full px-4 sm:px-6 md:px-10 grid grid-cols-1 lg:grid-cols-12 gap-8 md:gap-12 items-center">
 
       <div class="lg:col-span-5 order-2 lg:order-1">
-        <div class="reveal flex items-center gap-3 mb-8">
+        <div class="reveal flex items-center gap-3 mb-6 md:mb-8">
           <span class="mono text-[10px] tracking-[0.35em] text-indigo/90">SCENE III · THE GENOME</span>
         </div>
-        <h2 class="display text-[10vw] md:text-[4.6vw] leading-[0.95] font-light"
+        <h2 class="display text-4xl sm:text-5xl lg:text-6xl xl:text-[4.4vw] leading-[0.98] font-light"
             data-split="Seven strands.
 One signature.
 You."></h2>
-        <p class="reveal reveal-slow mt-8 max-w-md text-white/55 leading-relaxed">
+        <p class="reveal reveal-slow mt-6 md:mt-8 max-w-md text-sm md:text-base text-white/60 leading-relaxed">
           Every song you love contributes seven measurable quantities — the genome beneath your taste.
           When we braid them together, a self-portrait emerges. Yours alone.
         </p>
 
         <!-- Genome traits -->
-        <div id="genome-traits" class="mt-10 grid grid-cols-1 gap-3"></div>
+        <div id="genome-traits" class="mt-8 md:mt-10 grid grid-cols-1 gap-3"></div>
       </div>
 
       <!-- Helix visualisation -->
@@ -3518,14 +3518,14 @@ You."></h2>
     </div>
 
     <!-- M6 16-Dimension Musical Identity Breakdown, Contradictions, Context Splits & Profile Controls -->
-    <div id="sonic-16d-panel" class="relative z-10 mx-auto max-w-[1400px] w-full px-6 md:px-10 mt-16 hidden">
-      <div class="rounded-[28px] border border-white/10 bg-white/[0.02] backdrop-blur-md p-6 md:p-10 space-y-8">
-        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-6">
+    <div id="sonic-16d-panel" class="relative z-10 mx-auto max-w-[1400px] w-full px-4 sm:px-6 md:px-10 mt-12 md:mt-16">
+      <div class="rounded-[28px] border border-white/10 bg-white/[0.02] backdrop-blur-md p-5 sm:p-6 md:p-10 space-y-6 md:space-y-8">
+        <div class="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5 md:pb-6">
           <div>
             <div class="mono text-[10px] tracking-[0.35em] text-indigo/90 mb-2">MULTIDIMENSIONAL PROFILE V2 · 16 AXES</div>
-            <h3 class="serif text-2xl md:text-4xl font-light text-white">16-Dimension Musical Identity</h3>
-            <p class="text-xs md:text-sm text-white/55 mt-1.5 max-w-2xl">
-              Each dimension tracks your posterior estimate, confidence %, uncertainty interval, and the exact evidence behind it.
+            <h3 class="serif text-2xl sm:text-3xl md:text-4xl font-light text-white">16-Dimension Musical Identity</h3>
+            <p class="text-xs md:text-sm text-white/60 mt-1.5 max-w-2xl leading-relaxed">
+              Each dimension tracks your 0–100% posterior score, confidence %, uncertainty interval, and the exact evidence behind it.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2.5">
@@ -3535,6 +3535,19 @@ You."></h2>
           </div>
         </div>
 
+        <!-- Uncalibrated Placeholder State -->
+        <div id="sonic-16d-empty" class="rounded-2xl border border-white/10 bg-white/[0.02] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div class="space-y-1.5 max-w-xl">
+            <div class="mono text-[10px] tracking-[0.25em] text-white/45 uppercase">Awaiting Calibration</div>
+            <p class="text-sm text-white/75 leading-relaxed">
+              Your 16-dimension musical identity, confidence intervals, and contradiction splits will populate here once you complete the listening calibration.
+            </p>
+          </div>
+          <a href="#scene-quiz" class="shrink-0 inline-flex items-center justify-center rounded-full bg-white text-ink px-5 py-2.5 text-xs font-medium hover:bg-white/90 transition">
+            Calibrate Now →
+          </a>
+        </div>
+
         <!-- Collapsible Profile Version History drawer -->
         <div id="profile-versions-drawer" class="hidden rounded-2xl border border-white/10 bg-black/30 p-4 space-y-2.5">
           <div class="mono text-[9px] tracking-[0.25em] text-white/45">SAVED PROFILE VERSIONS</div>
@@ -3542,10 +3555,10 @@ You."></h2>
         </div>
 
         <!-- 16-Dimension Grid -->
-        <div id="dims-16d-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5"></div>
+        <div id="dims-16d-grid" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5"></div>
 
         <!-- Contradictions & Context Splits -->
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
+        <div id="sonic-16d-splits" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
           <div id="sonic-contradictions-card" class="rounded-2xl border border-white/10 bg-white/[0.02] p-5 space-y-3">
             <div class="mono text-[10px] tracking-[0.3em] text-amber-300/90">DETECTED CONTRADICTIONS &amp; NUANCE</div>
             <div id="sonic-contradictions-list" class="space-y-2.5 text-xs text-white/65"></div>
@@ -6072,12 +6085,13 @@ without a passport."></h2>
           const safeLabel = esc(`${city.name} (${city.id}) — ${city.archetype}`);
           citiesHTML += `
             <g class="city-node cursor-pointer" data-city-id="${safeId}" tabindex="0" role="button" aria-label="${safeLabel}">
-              <circle cx="${city.x}" cy="${city.y}" r="3" fill="none" stroke="${color}" stroke-width="0.8" opacity="0.8">
+              <circle cx="${city.x}" cy="${city.y}" r="10" fill="transparent" />
+              <circle cx="${city.x}" cy="${city.y}" r="3" fill="none" stroke="${color}" stroke-width="0.8" opacity="0.8" pointer-events="none">
                 <animate attributeName="r" from="3" to="14" dur="3s" repeatCount="indefinite"/>
                 <animate attributeName="opacity" from="0.8" to="0" dur="3s" repeatCount="indefinite"/>
               </circle>
               <circle cx="${city.x}" cy="${city.y}" r="4.5" fill="${color}" class="city-dot" style="color: ${color};"/>
-              <circle cx="${city.x}" cy="${city.y}" r="1.5" fill="#FFFFFF"/>
+              <circle cx="${city.x}" cy="${city.y}" r="1.5" fill="#FFFFFF" pointer-events="none"/>
               <text x="${city.x + 8}" y="${city.y + 2.5}" fill="rgba(255,255,255,0.45)" font-size="6.5px" font-family="Geist Mono, ui-monospace" class="city-label pointer-events-none select-none transition-all duration-300">${safeId}</text>
             </g>
           `;
@@ -6124,7 +6138,33 @@ without a passport."></h2>
           const city = CITIES_DATA.find(c => c.id === cityId);
           if (!city) return;
 
-          node.addEventListener('mouseenter', () => {
+          const positionTooltip = (clientX, clientY) => {
+            const container = svg.parentNode;
+            const rect = container ? container.getBoundingClientRect() : svg.getBoundingClientRect();
+            const rawX = clientX - rect.left;
+            const rawY = clientY - rect.top;
+            const tipW = tooltip.offsetWidth || 220;
+            const tipH = tooltip.offsetHeight || 140;
+            const pad = 8;
+            let left = rawX + 14;
+            let top = rawY + 14;
+            if (left + tipW + pad > rect.width) {
+              left = rawX - tipW - 14;
+            }
+            if (top + tipH + pad > rect.height) {
+              top = rawY - tipH - 14;
+            }
+            left = Math.max(pad, Math.min(left, Math.max(pad, rect.width - tipW - pad)));
+            top = Math.max(pad, Math.min(top, Math.max(pad, rect.height - tipH - pad)));
+            tooltip.style.left = `${left}px`;
+            tooltip.style.top = `${top}px`;
+          };
+
+          const hideTooltip = () => {
+            tooltip.style.opacity = '0';
+          };
+
+          node.addEventListener('mouseenter', (e) => {
             const esc = window.escapeHtml || (s => String(s ?? ''));
             tooltip.innerHTML = `
               <div class="mono text-[8px] tracking-wider text-white/40 uppercase">${esc(city.country)}</div>
@@ -6139,23 +6179,19 @@ without a passport."></h2>
                 <span class="mono text-[9px] tracking-wide" style="color: ${archetypeColors[city.archetype]}">${esc(city.archetype)}</span>
               </div>
             `;
+            positionTooltip(e.clientX, e.clientY);
             tooltip.style.opacity = '1';
           });
 
           node.addEventListener('mousemove', (e) => {
-            const rect = svg.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
-            tooltip.style.left = `${x + 15}px`;
-            tooltip.style.top = `${y + 15}px`;
+            positionTooltip(e.clientX, e.clientY);
           });
 
-          node.addEventListener('mouseleave', () => {
-            tooltip.style.opacity = '0';
-          });
+          node.addEventListener('mouseleave', hideTooltip);
 
           node.addEventListener('click', (e) => {
             e.stopPropagation();
+            hideTooltip();
             if (activeCityId === city.id) {
               resetZoom();
             } else {
@@ -7148,11 +7184,11 @@ in the songs."></h2>
     <div class="rounded-2xl border border-white/10 bg-white/[0.03] p-4 space-y-1.5 text-xs">
       <div class="flex items-center justify-between gap-2">
         <span class="text-white/50">Listener</span>
-        <span id="account-modal-name" class="text-white font-medium truncate">Guest</span>
+        <span id="account-modal-name" class="text-white font-medium truncate">Not Signed In</span>
       </div>
       <div class="flex items-center justify-between gap-2">
         <span class="text-white/50">Account Type</span>
-        <span id="account-modal-type" class="mono text-[10px] tracking-[0.15em] text-indigo-200 uppercase">Guest Session</span>
+        <span id="account-modal-type" class="mono text-[10px] tracking-[0.15em] text-indigo-200 uppercase">Unauthenticated</span>
       </div>
       <div class="flex items-center justify-between gap-2">
         <span class="text-white/50">Profile Code</span>
@@ -7763,8 +7799,6 @@ in the songs."></h2>
     is_anonymous: true,
     has_password: false,
     spotifyConnected: false,
-    demoMode: false,
-    demoPreset: 'nocturnal_ambient',
     cluster_id: 3,
     result: null,
     profile_v2: null,
@@ -7807,7 +7841,7 @@ in the songs."></h2>
     const isRegistered = Boolean(sonicState.session_token && (!sonicState.is_anonymous || sonicState.has_password));
     const displayLabel = isRegistered
       ? (sonicState.display_name || 'Account')
-      : (sonicState.display_name && !/^guest\b/i.test(sonicState.display_name) ? sonicState.display_name : 'Guest');
+      : (sonicState.display_name && !/^guest\b/i.test(sonicState.display_name) ? sonicState.display_name : 'Not Signed In');
 
     if (nameEl) nameEl.textContent = displayLabel;
     if (authLink) {
@@ -7824,7 +7858,6 @@ in the songs."></h2>
     }
 
     const isConnected = Boolean(sonicState.spotifyConnected || window.journeyState?.spotifyConnected);
-    const isDemo = Boolean(sonicState.demoMode || window.journeyState?.demoMode);
     const showSignout = Boolean(sonicState.session_token && (isRegistered || isConnected || sonicState.result));
 
     if (signoutBtn) {
@@ -7835,12 +7868,9 @@ in the songs."></h2>
     }
 
     if (musicDot && musicLabel) {
-      if (isConnected && !isDemo) {
+      if (isConnected) {
         musicDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34D399]';
         musicLabel.textContent = 'Spotify Live';
-      } else if (isConnected && isDemo) {
-        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-violet-400 shadow-[0_0_8px_#A78BFA]';
-        musicLabel.textContent = 'Demo Mode';
       } else {
         musicDot.className = 'w-1.5 h-1.5 rounded-full bg-white/35';
         musicLabel.textContent = 'No Music Link';
@@ -7859,8 +7889,6 @@ in the songs."></h2>
       is_anonymous: true,
       has_password: false,
       spotifyConnected: false,
-      demoMode: false,
-      demoPreset: 'nocturnal_ambient',
       cluster_id: 3,
       result: null,
       profile_v2: null,
@@ -7887,7 +7915,7 @@ in the songs."></h2>
     window.__sonicReading = null;
     if (window.recAudio && !window.recAudio.paused) window.recAudio.pause();
     if (typeof hideMiniPlayer === 'function') hideMiniPlayer();
-    document.getElementById('sonic-16d-panel')?.classList.add('hidden');
+    if (typeof render16DProfilePanel === 'function') render16DProfilePanel(null);
     document.getElementById('archetype-blend-panel')?.classList.add('hidden');
     document.getElementById('scene-5-blend')?.classList.add('hidden');
     document.getElementById('nl-result-meta')?.classList.add('hidden');
@@ -7897,7 +7925,6 @@ in the songs."></h2>
       Object.assign(window.journeyState, {
         step: 'spotify',
         spotifyConnected: false,
-        demoMode: false,
         spotifyProfile: null,
         assessmentId: null,
         assessmentState: null,
@@ -7986,21 +8013,17 @@ in the songs."></h2>
   }
 
   async function boot() {
-    let wantDemoMode = false;
-    // 1. Capture session_token / demo flag if returning from OAuth or login
+    // 1. Capture session_token if returning from OAuth or login
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlToken = urlParams.get('session_token');
-      wantDemoMode = urlParams.get('demo') === 'true';
       const spotifyStatus = urlParams.get('spotify');
       if (urlToken) {
         localStorage.setItem('sonic_session', urlToken);
       }
-      if (urlToken || wantDemoMode || urlParams.has('guest')) {
+      if (urlToken) {
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('session_token');
-        cleanParams.delete('demo');
-        cleanParams.delete('guest');
         const nextUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
         window.history.replaceState({}, document.title, nextUrl);
       }
@@ -8008,7 +8031,6 @@ in the songs."></h2>
         showScene('quiz');
         if (window.journeyState) {
           window.journeyState.spotifyConnected = true;
-          window.journeyState.demoMode = false;
           window.journeyState.step = 'spotify';
           if (typeof window.journeyState.render === 'function') window.journeyState.render();
         }
@@ -8051,36 +8073,8 @@ in the songs."></h2>
           // Update location
           updateUserLocation(me.user_id);
         } catch {
-          // Token expired — create fresh session
+          // Token expired — clear stale token without silently creating a guest session
           localStorage.removeItem('sonic_session');
-          await createFreshSession();
-          loadSavedPlaylists();
-        }
-      } else {
-        await createFreshSession();
-        loadSavedPlaylists();
-      }
-
-      if (wantDemoMode && sonicState.session_token) {
-        try {
-          const demoRes = await api('POST', '/spotify/demo/connect', {
-            session_token: sonicState.session_token,
-            preset: 'nocturnal_ambient',
-          });
-          sonicState.spotifyConnected = true;
-          sonicState.demoMode = true;
-          if (window.journeyState) {
-            window.journeyState.spotifyConnected = true;
-            window.journeyState.demoMode = true;
-            window.journeyState.spotifyProfile = demoRes;
-            window.journeyState.step = 'spotify';
-            if (typeof window.journeyState.render === 'function') window.journeyState.render();
-          }
-          updateHeaderAccountUI();
-          showToast('Demo listening profile active (simulated data).');
-          document.getElementById('scene-quiz')?.scrollIntoView({ behavior: 'smooth' });
-        } catch (demoErr) {
-          console.warn('[SonicDNA] Demo connect failed:', demoErr.message);
         }
       }
     } catch (e) {
@@ -8416,17 +8410,25 @@ in the songs."></h2>
 
   function render16DProfilePanel(profileV2) {
     const panel = document.getElementById('sonic-16d-panel');
+    const emptyEl = document.getElementById('sonic-16d-empty');
     const grid = document.getElementById('dims-16d-grid');
+    const splitsEl = document.getElementById('sonic-16d-splits');
     const contraList = document.getElementById('sonic-contradictions-list');
     const ctxList = document.getElementById('sonic-contexts-list');
     if (!panel || !grid) return;
 
+    panel.classList.remove('hidden');
     if (!profileV2 || !profileV2.dimensions) {
-      panel.classList.add('hidden');
+      if (emptyEl) emptyEl.classList.remove('hidden');
+      grid.classList.add('hidden');
+      if (splitsEl) splitsEl.classList.add('hidden');
+      grid.innerHTML = '';
       return;
     }
 
-    panel.classList.remove('hidden');
+    if (emptyEl) emptyEl.classList.add('hidden');
+    grid.classList.remove('hidden');
+    if (splitsEl) splitsEl.classList.remove('hidden');
     const order = window.SONIC_16D_ORDER || Object.keys(profileV2.dimensions);
     const metaMap = window.SONIC_16D_META || {};
     const explanations = profileV2.explanations || {};
@@ -8436,7 +8438,7 @@ in the songs."></h2>
       const est = profileV2.dimensions[dimKey] || {};
       const rawVal = typeof est === 'number' ? est : (est.value ?? 0.5);
       const valUnit = rawVal <= 1.001 ? rawVal : Math.max(0, Math.min(1, rawVal / 100));
-      const valPct = Math.round(valUnit * 100);
+      const valPct = Math.max(0, Math.min(100, Math.round(valUnit * 100)));
       const rawConf = est.confidence ?? 0;
       const confPct = Math.max(0, Math.min(100, Math.round(rawConf <= 1.001 ? rawConf * 100 : rawConf)));
       const rawUnc = est.uncertainty ?? 0.2;
@@ -8446,21 +8448,21 @@ in the songs."></h2>
       const whyText = explanations[dimKey] || `Estimated at ${valPct}% (${confPct}% confidence).`;
 
       return `
-        <div class="rounded-2xl border border-white/10 bg-white/[0.025] p-4 flex flex-col justify-between space-y-2.5" data-dim-card="${esc(dimKey)}">
-          <div>
+        <div class="rounded-2xl border border-white/10 bg-white/[0.025] p-4 flex flex-col justify-between space-y-2.5 min-w-0" data-dim-card="${esc(dimKey)}">
+          <div class="min-w-0">
             <div class="flex items-start justify-between gap-2">
-              <span class="text-xs font-medium text-white">${esc(meta.label)}</span>
-              <span class="mono text-[10px] tabular-nums text-white/90">${valPct}%</span>
+              <span class="text-xs font-medium text-white truncate">${esc(meta.label)}</span>
+              <span class="mono text-[11px] font-medium tabular-nums text-white/95 shrink-0">${valPct}%</span>
             </div>
             <div class="mt-2 relative h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div class="absolute inset-y-0 bg-white/15 rounded-full" style="left:${loPct}%;width:${Math.max(2, hiPct - loPct)}%"></div>
               <div class="relative h-full rounded-full transition-all duration-500" style="width:${valPct}%;background:${meta.color}"></div>
             </div>
-            <div class="mt-1.5 flex items-center justify-between mono text-[9px] text-white/45">
-              <span>Conf: <strong class="text-white/75">${confPct}%</strong></span>
-              <span title="Uncertainty interval">±${uncPct}% (${loPct}–${hiPct}%)</span>
+            <div class="mt-1.5 flex items-center justify-between gap-2 mono text-[9px] text-white/50">
+              <span class="shrink-0">Conf: <strong class="text-white/80">${confPct}%</strong></span>
+              <span class="truncate text-right" title="Uncertainty interval">±${uncPct}% (${loPct}–${hiPct}%)</span>
             </div>
-            <div class="mt-1 flex items-center justify-between text-[10px] text-white/40">
+            <div class="mt-1 flex items-center justify-between gap-2 text-[10px] text-white/45">
               <span class="truncate max-w-[48%]">${esc(meta.low)}</span>
               <span class="truncate max-w-[48%] text-right">${esc(meta.high)}</span>
             </div>
@@ -9719,6 +9721,16 @@ in the songs."></h2>
     const activeSig = sonicState.trackFeedback?.[tKey] || '';
     const hasRealTrackId = Boolean(t.track_id || t.id);
 
+    const rawVocalStatus = String(t.vocal_status || '').trim().toLowerCase();
+    const vocalBadgeMap = {
+      vocal: { label: 'VOCAL', cls: 'border-pink-400/40 bg-pink-500/20 text-pink-100' },
+      instrumental: { label: 'INSTRUMENTAL', cls: 'border-cyan-400/40 bg-cyan-500/20 text-cyan-100' },
+      mixed: { label: 'MIXED', cls: 'border-violet-400/40 bg-violet-500/20 text-violet-100' },
+      spoken_word: { label: 'SPOKEN WORD', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' },
+      'spoken word': { label: 'SPOKEN WORD', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' },
+    };
+    const vocalBadge = vocalBadgeMap[rawVocalStatus] || null;
+
     return `
     <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}" data-track-key="${esc(getTrackKey(t))}">
       <div>
@@ -9740,6 +9752,7 @@ in the songs."></h2>
           <div class="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[75%]">
             ${showMatch ? `<span class="rounded-full bg-black/55 backdrop-blur border border-white/15 px-2.5 py-0.5 mono text-[9px] tracking-[0.2em] text-white/95">${matchScore}% MATCH</span>` : ''}
             <span class="rec-avail-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${availMeta.cls}">${esc(availMeta.label)}</span>
+            ${vocalBadge ? `<span class="rec-vocal-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${vocalBadge.cls}">${vocalBadge.label}</span>` : ''}
           </div>
           <div class="absolute top-3 right-3 flex items-center gap-1.5">
             ${!opts.catalogMode ? `<button type="button" class="rec-dislike-btn w-7 h-7 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/75 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center text-xs transition" title="Dislike track" aria-label="Dislike">✕</button>` : ''}
@@ -11076,18 +11089,14 @@ in the songs."></h2>
           return;
         }
         if (!sonicState.session_token) {
-          showToast('Session expired. Please recalibrate.');
-          return;
-        }
-        if (sonicState.demoMode || window.journeyState?.demoMode) {
-          showToast('Live Spotify OAuth is required to export to Spotify (Demo Mode cannot write to Spotify). Export .M3U works immediately!');
+          showToast('Sign in or complete calibration first.');
           return;
         }
 
         try {
           showToast('Checking Spotify status…');
           const spStatus = await api('GET', `/spotify/status?session_token=${encodeURIComponent(sonicState.session_token)}`);
-          if (!spStatus.connected || spStatus.demo_mode) {
+          if (!spStatus.connected) {
             showToast('Live Spotify OAuth is required to export to Spotify. Connect a live Spotify account or use Export .M3U.');
             return;
           }
@@ -12541,11 +12550,11 @@ in the songs."></h2>
     const exportBtn = document.getElementById('btn-account-export');
     const deleteBtn = document.getElementById('btn-account-delete');
 
-    if (nameEl) nameEl.textContent = sonicState.display_name || 'Guest';
+    if (nameEl) nameEl.textContent = sonicState.display_name || 'Not Signed In';
     if (typeEl) {
       typeEl.textContent = isRegistered
         ? 'Registered Account'
-        : (sonicState.spotifyConnected && !sonicState.demoMode ? 'Spotify Linked' : (sonicState.demoMode ? 'Demo Session' : 'Guest Session'));
+        : (sonicState.spotifyConnected ? 'Spotify Linked' : (sonicState.session_token ? 'Calibration Session' : 'Not Signed In'));
     }
     if (codeEl) codeEl.textContent = sonicState.profile_code || '—';
     if (confirmBox) confirmBox.classList.add('hidden');
@@ -12554,7 +12563,11 @@ in the songs."></h2>
     if (signoutBtn) signoutBtn.disabled = !sonicState.session_token;
     if (exportBtn) exportBtn.disabled = !sonicState.session_token;
     if (deleteBtn) deleteBtn.disabled = !sonicState.session_token;
-    setAccountModalStatus('');
+    if (!sonicState.session_token) {
+      setAccountModalStatus('Sign in or create a SonicDNA account to save your profile, export your data, or manage your account.', 'info');
+    } else {
+      setAccountModalStatus('');
+    }
     modal.classList.remove('hidden');
   }
 
