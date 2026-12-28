@@ -5554,3 +5554,487 @@ def generate_discovery_feed(
         "bucket_distribution": bucket_dist,
         "compatible_artists": compatible_artists,
     }
+
+
+# ── M11.6 Unified Music Intelligence Engine ──────────────────────────────────
+
+_ACOUSTIC_SUBSPACE_DIMS: Tuple[str, ...] = (
+    "energy",
+    "acoustic_vs_electronic",
+    "tempo_preference",
+    "timbre",
+    "production_density",
+    "atmospheric_preference",
+    "rhythmic_complexity",
+)
+
+
+def _resolve_evolving_profile_dims(
+    user_id: Optional[str],
+    profile_dims: Optional[Mapping[str, Any]],
+) -> Tuple[Dict[str, float], bool]:
+    """
+    Resolve effective 16D taste dimensions by safely consulting
+    `taste_evolution.get_evolving_taste_profile` when available, with clean
+    fallback to `profile_dims` or neutral 16D.
+    """
+    explicit_norm = _normalize_profile_dims_map(profile_dims) if profile_dims else None
+    evolving_norm: Optional[Dict[str, float]] = None
+
+    if user_id:
+        try:
+            import taste_evolution
+
+            evo_fn = getattr(taste_evolution, "get_evolving_taste_profile", None)
+            if callable(evo_fn):
+                evo_res = evo_fn(user_id)
+                raw_evo = None
+                if isinstance(evo_res, Mapping):
+                    raw_evo = evo_res.get("dimensions") or evo_res.get("dimensions_16d") or evo_res
+                elif evo_res is not None:
+                    raw_evo = getattr(evo_res, "dimensions", None) or getattr(evo_res, "dimensions_16d", None)
+                if isinstance(raw_evo, Mapping) and raw_evo:
+                    evolving_norm = _normalize_profile_dims_map(raw_evo)
+        except Exception:
+            evolving_norm = None
+
+    if explicit_norm is not None and evolving_norm is not None:
+        blended = {
+            d: _clamp01(0.70 * explicit_norm.get(d, 0.5) + 0.30 * evolving_norm.get(d, 0.5))
+            for d in DIMENSION_NAMES
+        }
+        return blended, True
+    if evolving_norm is not None:
+        return evolving_norm, True
+    if explicit_norm is not None:
+        return explicit_norm, False
+    return _normalize_profile_dims_map(None), False
+
+
+def _compute_track_acoustic_similarity(
+    track: Mapping[str, Any],
+    reference_features: Optional[Mapping[str, Any]],
+    reference_16d: Mapping[str, float],
+) -> float:
+    """
+    Compute acoustic/DSP similarity in [0.0, 1.0] using
+    `audio_feature_extractor.compute_acoustic_similarity` when available,
+    falling back cleanly to 16D acoustic-subspace similarity.
+    """
+    track_feats: Dict[str, Any] = {}
+    if isinstance(track.get("track_features"), Mapping):
+        track_feats.update(track["track_features"])
+    dims_16d = track.get("dimensions_16d") if isinstance(track.get("dimensions_16d"), Mapping) else {}
+    for k in _ACOUSTIC_SUBSPACE_DIMS:
+        if k not in track_feats and k in dims_16d:
+            track_feats[k] = dims_16d[k]
+    if "bpm" not in track_feats and track.get("tempo_bpm") is not None:
+        track_feats["bpm"] = track.get("tempo_bpm")
+
+    if reference_features:
+        try:
+            import audio_feature_extractor
+
+            sim_fn = getattr(audio_feature_extractor, "compute_acoustic_similarity", None)
+            if callable(sim_fn):
+                res = sim_fn(track_feats, reference_features)
+                if isinstance(res, Mapping):
+                    for key in ("similarity", "acoustic_similarity", "score"):
+                        if key in res and res[key] is not None:
+                            return _clamp01(res[key])
+                elif res is not None:
+                    return _clamp01(res)
+        except Exception:
+            pass
+
+    if not dims_16d:
+        return 0.5
+    diffs = [
+        abs(_clamp01(dims_16d.get(d, 0.5)) - _clamp01(reference_16d.get(d, 0.5)))
+        for d in _ACOUSTIC_SUBSPACE_DIMS
+    ]
+    return _clamp01(1.0 - (sum(diffs) / max(1, len(diffs))))
+
+
+class UnifiedMusicIntelligenceEngine:
+    """
+    M11.6 Unified Music Intelligence Engine consolidating:
+    - All 6 discovery modes (`for_you`, `trending`, `classics`, `similar`,
+      `instrumentals`, `independent`)
+    - Evolving 16D SonicDNA taste + user feedback affinity
+    - Acoustic/DSP similarity (`audio_feature_extractor` + 16D fallback)
+    - Multi-facet metadata & context matching (mood, situation, instruments,
+      language, region, era, seed artists, tempo/energy)
+    - Familiar vs. discovery balancing (`exploration_ratio`)
+    - Anti-repetition (`exclude_track_ids` + artist cooldown)
+    - Real-song-first `apply_default_ranking_policy`
+    - Transparent `intelligence_breakdown` and `personalization_reasons`
+    """
+
+    SUPPORTED_MODES: Tuple[str, ...] = FEED_MODES
+
+    def recommend(
+        self,
+        *,
+        mode: str = "for_you",
+        user_id: Optional[str] = None,
+        profile_dims: Optional[Mapping[str, Any]] = None,
+        seed_tracks: Sequence[Mapping[str, Any]] = (),
+        seed_artists: Optional[Sequence[str]] = None,
+        preferred_genres: Optional[Sequence[str]] = None,
+        preferred_languages: Optional[Sequence[str]] = None,
+        region: Optional[str] = None,
+        language: Optional[str] = None,
+        genre: Optional[str] = None,
+        era: Optional[str] = "all",
+        mood: Optional[str] = None,
+        vocal_preference: Optional[str] = None,
+        energy_target: Optional[float] = None,
+        tempo_target: Optional[float] = None,
+        facets: Optional[Mapping[str, Any]] = None,
+        exploration_ratio: float = 0.35,
+        exclude_track_ids: Optional[Sequence[str]] = None,
+        disliked_tracks: Optional[Sequence[str]] = None,
+        disliked_artists: Optional[Sequence[str]] = None,
+        limit: int = 12,
+        include_external: bool = True,
+        allow_beats_and_backing: bool = False,
+        router: Optional[Any] = None,
+        registry: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        eff_mode = str(mode or "for_you").strip().lower()
+        if eff_mode not in self.SUPPORTED_MODES:
+            raise ValueError(f"Unsupported mode '{mode}'. Expected one of {self.SUPPORTED_MODES}")
+
+        capped_limit = max(1, min(50, int(limit or 12)))
+        eff_exploration = _clamp01(exploration_ratio, 0.35)
+        facet_map = dict(facets or {})
+
+        eff_mood = mood or facet_map.get("mood")
+        eff_language = language or facet_map.get("language")
+        eff_era = era if (era and str(era).lower() != "all") else (facet_map.get("era") or "all")
+        eff_seed_artists = list(seed_artists or ()) or [
+            str(a).strip() for a in (facet_map.get("seed_artists") or ()) if str(a).strip()
+        ]
+        eff_instruments = [
+            str(i).strip().lower() for i in (facet_map.get("instruments") or ()) if str(i).strip()
+        ]
+        eff_situation = str(facet_map.get("situation") or "").strip().lower()
+        eff_tempo_pref = str(facet_map.get("tempo_preference") or "").strip().lower()
+        eff_energy_pref = str(facet_map.get("energy_preference") or "").strip().lower()
+
+        if energy_target is None and eff_energy_pref:
+            energy_target = {"low": 0.28, "medium": 0.55, "high": 0.84}.get(eff_energy_pref)
+        if tempo_target is None and eff_tempo_pref:
+            tempo_target = {"slow": 76.0, "medium": 108.0, "fast": 138.0}.get(eff_tempo_pref)
+
+        eff_vocal_pref = str(
+            vocal_preference
+            or facet_map.get("vocal_preference")
+            or ("instrumental" if eff_mode == "instrumentals" else "vocal")
+        ).strip().lower()
+        eff_song_pref = (
+            "instrumental"
+            if eff_vocal_pref == "instrumental"
+            else ("any" if eff_vocal_pref in {"mixed", "both"} else "vocal")
+        )
+
+        # 1. Resolve evolving 16D taste + feedback adjustments
+        eff_profile_16d, used_evolving_taste = _resolve_evolving_profile_dims(user_id, profile_dims)
+        if eff_mode == "similar" and seed_tracks:
+            eff_profile_16d = _derive_seed_centroid(seed_tracks)
+        fb_adjustments = get_user_feedback_adjustments(user_id) if user_id else {}
+
+        # Reference acoustic features for DSP/acoustic similarity
+        ref_features: Optional[Dict[str, Any]] = None
+        if seed_tracks:
+            first_seed = seed_tracks[0]
+            ref_features = dict(first_seed.get("track_features") or first_seed.get("dimensions_16d") or {})
+            if "bpm" not in ref_features and first_seed.get("tempo_bpm") is not None:
+                ref_features["bpm"] = first_seed.get("tempo_bpm")
+        else:
+            ref_features = dict(eff_profile_16d)
+
+        # 2. Candidate generation via mode pipeline + optional multi-facet external queries
+        fetch_limit = min(50, max(capped_limit * 2, 18))
+        base_feed = generate_discovery_feed(
+            mode=eff_mode,
+            user_id=user_id,
+            profile_dims=eff_profile_16d,
+            seed_tracks=seed_tracks,
+            seed_artists=eff_seed_artists,
+            preferred_genres=preferred_genres,
+            preferred_languages=preferred_languages,
+            region=region,
+            language=eff_language,
+            genre=genre,
+            era=eff_era,
+            limit=fetch_limit,
+            include_external=include_external,
+            allow_beats_and_backing=allow_beats_and_backing,
+            router=router,
+            registry=registry,
+        )
+        raw_candidates: List[Dict[str, Any]] = [dict(t) for t in (base_feed.get("tracks") or ())]
+
+        if include_external and facet_map:
+            try:
+                import music_providers
+
+                q_builder = getattr(music_providers, "build_multi_facet_search_queries", None)
+                if callable(q_builder):
+                    facet_queries = q_builder(facets=facet_map, max_queries=3)
+                    for fq in facet_queries:
+                        for ext_item in _query_external_providers(
+                            fq,
+                            limit=max(6, capped_limit),
+                            router=router,
+                            registry=registry,
+                        ):
+                            raw_candidates.append(ext_item)
+            except Exception:
+                pass
+
+        # 3. Anti-repetition & explicit dislike filtering
+        exclude_set = {str(x).strip().lower() for x in (exclude_track_ids or ()) if str(x).strip()}
+        disliked_t_set = {str(x).strip().lower() for x in (disliked_tracks or ()) if str(x).strip()}
+        disliked_a_set = {str(x).strip().lower() for x in (disliked_artists or ()) if str(x).strip()}
+
+        filtered_candidates: List[Dict[str, Any]] = []
+        for cand in raw_candidates:
+            tid = str(cand.get("track_id") or cand.get("id") or "").strip().lower()
+            tname = str(cand.get("track_name") or cand.get("name") or "").strip().lower()
+            aname = str(cand.get("artist_name") or cand.get("artist") or "").strip().lower()
+            if tid and (tid in exclude_set or tid in disliked_t_set):
+                continue
+            if tname and tname in disliked_t_set:
+                continue
+            if aname and aname in disliked_a_set:
+                continue
+            filtered_candidates.append(cand)
+
+        # 4. Normalize, score musical relevance, and apply M11.4 real-song-first policy
+        normalized = normalize_candidates(filtered_candidates)
+        scored = score_musical_relevance(
+            normalized,
+            eff_profile_16d,
+            mood=eff_mood,
+            genres=list(preferred_genres or ()) or ([genre] if genre else ()),
+            energy_target=energy_target,
+            tempo_target=tempo_target,
+            vocal_preference=eff_vocal_pref,
+            feedback_adjustments=fb_adjustments,
+            seen_track_ids=exclude_set,
+        )
+        policy_ranked = apply_default_ranking_policy(
+            scored,
+            song_type_preference=eff_song_pref,
+            allow_beats_and_backing=allow_beats_and_backing,
+            mode=eff_mode,
+        )
+
+        # 5. Unified Intelligence Scoring + Transparent Breakdown
+        fb_tracks = fb_adjustments.get("track_adjustments") or {}
+        fb_artists = fb_adjustments.get("artist_adjustments") or {}
+        seed_artist_lows = {a.lower() for a in eff_seed_artists}
+        compat_artist_lows = {str(a).strip().lower() for a in (base_feed.get("compatible_artists") or ())}
+
+        w_dna = 0.40 - 0.14 * eff_exploration
+        w_novelty = 0.08 + 0.22 * eff_exploration
+        w_acoustic = 0.16
+        w_context = 0.22
+        w_feedback = 0.14
+
+        enriched: List[Dict[str, Any]] = []
+        for tr in policy_ranked:
+            tid = str(tr.get("track_id") or tr.get("id") or "").strip()
+            art_low = str(tr.get("artist_name") or "").strip().lower()
+
+            sonic_dna_match = _clamp01(tr.get("alignment_16d", 0.5))
+            acoustic_similarity = _compute_track_acoustic_similarity(tr, ref_features, eff_profile_16d)
+
+            fb_delta = float((fb_tracks.get(tid) or {}).get("score_delta", 0.0))
+            art_delta = float(fb_artists.get(art_low, 0.0))
+            feedback_affinity = _clamp01(0.5 + fb_delta + art_delta)
+
+            # Determine familiar vs. discovery leaning
+            bucket = str(tr.get("discovery_bucket") or "standard").strip().lower()
+            cat = str(tr.get("song_category") or "unknown").strip().lower()
+            pop_val = float(tr.get("popularity") or tr.get("popularity_score") or 50.0)
+            is_familiar_bucket = bucket in {"latest_release", "core_match", "trending", "classic"} or cat in {
+                "mainstream_vocal_song",
+                "popular_vocal_song",
+                "classic_vocal_song",
+            }
+            is_discovery = (
+                bucket == "hidden_gem"
+                or cat == "independent_vocal_song"
+                or (not is_familiar_bucket and pop_val < 65.0 and art_low not in seed_artist_lows)
+            )
+            if is_discovery:
+                novelty_balance = _clamp01(0.35 + 0.65 * eff_exploration)
+            else:
+                novelty_balance = _clamp01(0.35 + 0.65 * (1.0 - eff_exploration))
+
+            # Context match across mood, language, era, instruments, situation, artist
+            text_blob = " ".join([
+                str(tr.get("track_name") or ""),
+                str(tr.get("artist_name") or ""),
+                str(tr.get("genre") or ""),
+                str(tr.get("subgenre") or ""),
+                " ".join(str(m) for m in (tr.get("mood_tags") or ())),
+                str(tr.get("language") or ""),
+                str(tr.get("region") or ""),
+            ]).lower()
+
+            ctx_signals: List[float] = [
+                _clamp01(0.55 + RecommendationService._compute_mood_fit(tr, RecommendationService._normalize_mood(eff_mood)))
+                if eff_mood else 0.70
+            ]
+            if eff_language and eff_language.lower() != "instrumental":
+                tr_lang = str(tr.get("language") or "").strip().lower()
+                ctx_signals.append(1.0 if tr_lang == eff_language.lower() else (0.55 if not tr_lang or tr_lang == "unknown" else 0.15))
+            if eff_era and str(eff_era).lower() != "all":
+                tr_era = str(tr.get("era") or "").strip().lower()
+                tr_year = tr.get("release_year")
+                era_hit = tr_era == str(eff_era).lower()
+                if not era_hit and tr_year is not None:
+                    try:
+                        y = int(tr_year)
+                        decade = f"{(y // 10) * 10}s"
+                        era_hit = decade == str(eff_era).lower()
+                    except (TypeError, ValueError):
+                        pass
+                ctx_signals.append(1.0 if era_hit else 0.45)
+            if eff_instruments:
+                inst_hits = sum(1 for inst in eff_instruments if inst in text_blob)
+                ctx_signals.append(1.0 if inst_hits > 0 else 0.45)
+            if eff_situation:
+                sit_words = [w for w in eff_situation.replace("_", " ").split() if len(w) > 2]
+                sit_hit = any(w in text_blob for w in sit_words)
+                ctx_signals.append(0.95 if sit_hit else 0.55)
+            if seed_artist_lows:
+                ctx_signals.append(1.0 if any(sa in art_low for sa in seed_artist_lows) else 0.50)
+
+            context_match = _clamp01(sum(ctx_signals) / max(1, len(ctx_signals)))
+
+            unified_score = _clamp01(
+                w_dna * sonic_dna_match
+                + w_acoustic * acoustic_similarity
+                + w_feedback * feedback_affinity
+                + w_novelty * novelty_balance
+                + w_context * context_match
+                + 0.08 * float(tr.get("policy_adjustment") or 0.0)
+            )
+
+            tr["unified_score"] = round(unified_score, 4)
+            tr["match_score"] = max(1, min(99, int(round(unified_score * 100))))
+            tr["intelligence_breakdown"] = {
+                "sonic_dna_match": round(sonic_dna_match, 4),
+                "acoustic_similarity": round(acoustic_similarity, 4),
+                "feedback_affinity": round(feedback_affinity, 4),
+                "novelty_balance": round(novelty_balance, 4),
+                "context_match": round(context_match, 4),
+            }
+
+            reasons = list(tr.get("personalization_reasons") or ())
+            if not reasons:
+                if bucket == "latest_release":
+                    reasons.append(f"Latest release from {tr.get('artist_name') or 'compatible artist'}")
+                elif bucket == "hidden_gem":
+                    reasons.append("Hidden gem aligned with your SonicDNA profile")
+                elif eff_mode == "trending":
+                    reasons.append("Trending vocal track matching your taste")
+                elif eff_mode == "classics":
+                    reasons.append("Classic era vocal selection")
+                elif eff_mode == "instrumentals":
+                    reasons.append("Instrumental composition matching your SonicDNA")
+                elif eff_mode == "independent":
+                    reasons.append("Independent vocal discovery")
+                else:
+                    reasons.append("Aligned with your SonicDNA profile")
+
+            if eff_mood and context_match >= 0.65:
+                reasons.append(f"Fits {eff_mood} mood & context")
+            if eff_language and str(tr.get("language") or "").strip().lower() == eff_language.lower():
+                reasons.append(f"{eff_language} language match")
+            if acoustic_similarity >= 0.72:
+                reasons.append("Strong acoustic/DSP texture match")
+            if is_discovery and eff_exploration >= 0.5:
+                reasons.append("Surfaced for exploration balance")
+            elif art_low in compat_artist_lows and len(reasons) < 3:
+                reasons.append("Compatible with your top artist affinities")
+
+            # Deduplicate reasons preserving order
+            seen_r: Set[str] = set()
+            clean_reasons: List[str] = []
+            for r in reasons:
+                rs = str(r).strip()
+                if rs and rs.lower() not in seen_r:
+                    seen_r.add(rs.lower())
+                    clean_reasons.append(rs)
+            tr["personalization_reasons"] = clean_reasons[:4]
+            enriched.append(tr)
+
+        enriched.sort(
+            key=lambda t: (
+                t.get("unified_score", 0.0),
+                t.get("policy_score", 0.0),
+                t.get("track_name", ""),
+            ),
+            reverse=True,
+        )
+
+        # 6. Anti-repetition artist cooldown & diverse selection
+        max_per_artist = 1 if len(enriched) >= capped_limit + 2 else 2
+        selected = select_diverse_candidates(
+            enriched,
+            limit=capped_limit,
+            vocal_preference=eff_vocal_pref,
+            max_per_artist=max_per_artist,
+        )
+
+        # Smooth artist cooldown so consecutive tracks don't repeat the same artist when avoidable
+        if len(selected) > 2:
+            reordered: List[Dict[str, Any]] = []
+            remaining_pool = list(selected)
+            while remaining_pool:
+                last_art = str(reordered[-1].get("artist_name") or "").strip().lower() if reordered else ""
+                pick_idx = 0
+                for idx, cand in enumerate(remaining_pool):
+                    if str(cand.get("artist_name") or "").strip().lower() != last_art:
+                        pick_idx = idx
+                        break
+                reordered.append(remaining_pool.pop(pick_idx))
+            selected = reordered
+
+        bucket_dist: Dict[str, int] = {}
+        for tr in selected:
+            bk = str(tr.get("discovery_bucket") or "standard")
+            bucket_dist[bk] = bucket_dist.get(bk, 0) + 1
+
+        return {
+            "mode": eff_mode,
+            "tracks": selected,
+            "track_count": len(selected),
+            "shortfall": len(selected) < capped_limit,
+            "exploration_ratio": eff_exploration,
+            "used_evolving_taste": used_evolving_taste,
+            "song_type_preference": eff_song_pref,
+            "bucket_distribution": bucket_dist,
+            "compatible_artists": base_feed.get("compatible_artists") or [],
+            "facets_applied": facet_map,
+        }
+
+
+_UNIFIED_ENGINE_LOCK = threading.Lock()
+_UNIFIED_ENGINE: Optional[UnifiedMusicIntelligenceEngine] = None
+
+
+def get_unified_intelligence_engine() -> UnifiedMusicIntelligenceEngine:
+    """Return the process-wide singleton `UnifiedMusicIntelligenceEngine`."""
+    global _UNIFIED_ENGINE
+    with _UNIFIED_ENGINE_LOCK:
+        if _UNIFIED_ENGINE is None:
+            _UNIFIED_ENGINE = UnifiedMusicIntelligenceEngine()
+        return _UNIFIED_ENGINE
