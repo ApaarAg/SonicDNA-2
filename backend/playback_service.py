@@ -953,19 +953,22 @@ def _detect_recording_version(record: Dict[str, Any]) -> str:
     if explicit:
         return explicit
 
+    title = str(record.get("track_name") or record.get("title") or record.get("name") or "")
+    subtitle = str(record.get("subtitle") or record.get("version_tag") or "")
+    album = record.get("album")
+    tags = record.get("tags")
+
     try:
         import music_providers  # local optional import
 
         detector = getattr(music_providers, "detect_recording_version", None)
         if callable(detector):
-            detected = detector(record)
+            detected = detector(f"{title} {subtitle}".strip(), album=album, tags=tags)
             if isinstance(detected, str) and detected.strip():
                 return detected.strip().lower()
     except Exception:
         pass
 
-    title = str(record.get("track_name") or record.get("title") or record.get("name") or "")
-    subtitle = str(record.get("subtitle") or record.get("version_tag") or "")
     blob = f"{title} {subtitle}".strip()
     for label, pattern in _VERSION_PATTERNS:
         if pattern.search(blob):

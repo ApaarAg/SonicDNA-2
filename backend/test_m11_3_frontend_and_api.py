@@ -328,7 +328,7 @@ def test_recommendations_feedback_records_valid_signals(client, monkeypatch, sig
 
     def _fake_record(**kwargs):
         calls.append(kwargs)
-        return {"stored": True, "signal_type": kwargs.get("signal_type")}
+        return {"stored": True, "signal_kind": kwargs.get("signal_kind")}
 
     monkeypatch.setattr(main, "get_user_by_id", lambda uid: {"id": uid, "token_version": 1})
     fake_rec_mod = SimpleNamespace(record_user_feedback_signal=_fake_record)
@@ -352,7 +352,7 @@ def test_recommendations_feedback_records_valid_signals(client, monkeypatch, sig
     assert body["signal_type"] == signal_type
     assert len(calls) == 1
     assert calls[0]["user_id"] == "user_alice"
-    assert calls[0]["signal_type"] == signal_type
+    assert calls[0]["signal_kind"] == signal_type
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -411,3 +411,68 @@ def test_ci_workflow_includes_jamendo_live_job():
     assert "SONICDNA_RUN_LIVE_JAMENDO" in ci_text
     assert "secrets.JAMENDO_CLIENT_ID" in ci_text
     assert "test_m11_3_jamendo_live.py" in ci_text
+
+
+def test_providers_health_real_router_health_snapshot(client):
+    """Unmocked test: GET /providers/health reads real ProviderHealthTracker.health_snapshot()."""
+    import music_providers
+
+    router = music_providers.get_default_router()
+    router.health_tracker.reset("jamendo")
+    router.health_tracker.record_failure("jamendo", "http_500", latency_ms=123.0)
+    try:
+        res = client.get("/providers/health")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["available"] is True
+        assert "jamendo" in body["providers"]
+        assert body["providers"]["jamendo"]["failure_count"] >= 1
+    finally:
+        router.health_tracker.reset("jamendo")
+
+
+def test_recommendations_feedback_real_unmocked_service(client):
+    """Unmocked test: POST /recommendations/feedback calls real recommendations.record_user_feedback_signal."""
+    import recommendations
+
+    reg = client.post(
+        "/auth/register",
+        json={
+            "email": "m11_3_unmocked_fb@example.com",
+            "password": "StrongPassword!123",
+            "display_name": "M11_3 Unmocked FB",
+        },
+    )
+    assert reg.status_code in (200, 201), reg.text
+    reg_data = reg.json()
+    token = reg_data["session_token"]
+    user_id = reg_data.get("user_id") or (reg_data.get("user") or {}).get("id") or reg_data.get("id")
+    try:
+        res_like = client.post(
+            "/recommendations/feedback",
+            json={
+                "session_token": token,
+                "user_id": user_id,
+                "track_id": "real_fb_1",
+                "track_name": "Real Song",
+                "artist_name": "Real Artist",
+                "signal_type": "like",
+            },
+        )
+        assert res_like.status_code == 200, res_like.text
+        assert res_like.json()["ok"] is True
+
+        res_vp = client.post(
+            "/recommendations/feedback",
+            json={
+                "session_token": token,
+                "user_id": user_id,
+                "track_id": "real_fb_2",
+                "signal_type": "vocal_preference",
+                "value": "instrumental",
+            },
+        )
+        assert res_vp.status_code == 200, res_vp.text
+        assert res_vp.json()["ok"] is True
+    finally:
+        recommendations.clear_user_feedback_store(user_id)

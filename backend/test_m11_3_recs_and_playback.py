@@ -422,3 +422,22 @@ def test_offline_synthetic_evaluation_harness():
     assert ens["duplicate_rate"] == 0.0
     assert ens["vocal_instrumental_accuracy"] >= 0.95
     assert ens["precision_at_10"] >= report["systems"]["m11_2_baseline"]["precision_at_10"]
+
+
+def test_playback_route_rejects_requested_version_mismatch_on_original_dict():
+    """Regression: _detect_recording_version must not inspect requested_version inside record dict."""
+    import playback_service
+
+    route = playback_service.select_playback_route(
+        {
+            "track_id": "t_orig_1",
+            "title": "Bohemian Rhapsody",
+            "requested_version": "live",
+            "provider_id": "local_catalog",
+            "playback_url": "/real-audio/test.mp3",
+        }
+    )
+    assert route["playable"] is False
+    assert route["route"] == "unavailable"
+    assert route["recording_version"] == "original"
+    assert "recording_version_mismatch" in str(route["error_reason"])

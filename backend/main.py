@@ -6771,11 +6771,15 @@ def get_provider_health():
                         return {"available": True, "degraded": False, "providers": sanitized}
                 tracker = getattr(router, "health_tracker", None) or getattr(router, "tracker", None)
                 if tracker is not None:
-                    for t_method in ("get_all_status", "get_status", "snapshot", "to_dict"):
+                    for t_method in ("health_snapshot", "get_all_status", "get_status", "snapshot", "to_dict"):
                         tfn = getattr(tracker, t_method, None)
                         if callable(tfn):
                             sanitized = _sanitize_provider_health(tfn())
-                            return {"available": True, "degraded": False, "providers": sanitized}
+                            degraded = any(
+                                isinstance(v, dict) and v.get("circuit_state") == "open"
+                                for v in (sanitized.values() if isinstance(sanitized, dict) else [])
+                            )
+                            return {"available": True, "degraded": degraded, "providers": sanitized}
 
             registry = _get_music_provider_registry()
             if registry is not None and hasattr(registry, "list_capabilities"):
@@ -6783,7 +6787,8 @@ def get_provider_health():
                 prov_list = caps.get("providers", caps) if isinstance(caps, dict) else list(caps or [])
                 providers_map: Dict[str, Any] = {}
                 if isinstance(prov_list, list):
-                    for p in prov_list:
+                    for raw_p in prov_list:
+                        p = raw_p if isinstance(raw_p, dict) else _coerce_provider_item(raw_p)
                         if isinstance(p, dict):
                             pid = str(p.get("provider_id") or p.get("id") or "unknown")
                             configured = bool(p.get("configured", p.get("available", True)))
@@ -7218,14 +7223,27 @@ def record_recommendation_feedback(payload: RecommendationFeedbackPayload, reque
         try:
             result = rec_fn(
                 user_id=auth_user_id,
+                signal_kind=sig,
+                track_id=payload.track_id,
+                track_name=payload.track_name,
+                artist_name=payload.artist_name,
+                vocal_preference=(
+                    str(payload.value)
+                    if sig == "vocal_preference" and payload.value is not None
+                    else None
+                ),
+                context_tag=payload.context_tag,
+                track_features=payload.track_features,
+            )
+        except TypeError:
+            result = rec_fn(
+                user_id=auth_user_id,
                 track_id=payload.track_id,
                 signal_type=sig,
                 value=payload.value,
                 context_tag=payload.context_tag,
                 track_features=payload.track_features,
             )
-        except TypeError:
-            result = rec_fn(auth_user_id, payload.track_id, sig)
     else:
         is_explicit = sig not in ("skip", "replay")
         result = record_preference_feedback(
