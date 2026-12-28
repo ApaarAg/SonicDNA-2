@@ -212,7 +212,10 @@ jobs:
       - name: Run PostgreSQL 16 backup/restore round-trip check
         working-directory: backend
         run: |
-          python scripts/backup_restore.py
+          python scripts/backup_restore.py --backup /tmp/sonicdna_ci_backup.json
+          python scripts/backup_restore.py --verify /tmp/sonicdna_ci_backup.json
+          python scripts/backup_restore.py --restore /tmp/sonicdna_ci_backup.json --force-production-restore
+          rm -f /tmp/sonicdna_ci_backup.json
 
   docker-build:
     runs-on: ubuntu-latest
