@@ -274,16 +274,27 @@ def run_nl_discovery(
     if include_external_discovery and music_providers is not None:
         raw_ext_tracks: List[Any] = []
         try:
-            getter = getattr(music_providers, "get_provider_registry", None)
+            getter = getattr(music_providers, "get_default_registry", None) or getattr(
+                music_providers, "get_provider_registry", None
+            )
             registry = getter() if callable(getter) else (
                 music_providers.ProviderRegistry() if hasattr(music_providers, "ProviderRegistry") else None
             )
-            if registry is not None and hasattr(registry, "search"):
-                ext_res = registry.search(
-                    sanitized_focus,
-                    provider="ytmusic_discovery",
-                    limit=max(capped_limit, 12),
-                )
+            if registry is not None:
+                if hasattr(registry, "search_all") and callable(registry.search_all):
+                    ext_res = registry.search_all(
+                        sanitized_focus,
+                        provider_ids=["ytmusic_discovery"],
+                        limit=max(capped_limit, 12),
+                    )
+                elif hasattr(registry, "search") and callable(registry.search):
+                    ext_res = registry.search(
+                        sanitized_focus,
+                        provider="ytmusic_discovery",
+                        limit=max(capped_limit, 12),
+                    )
+                else:
+                    ext_res = []
                 if isinstance(ext_res, Mapping):
                     raw_ext_tracks = list(ext_res.get("tracks") or ext_res.get("results") or [])
                 elif isinstance(ext_res, (list, tuple)):

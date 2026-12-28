@@ -9741,7 +9741,11 @@ in the songs."></h2>
     const rawAudioUrl = t.playback_url || t.preview_url || t.audio_url || '';
     const isSilentPlaceholder = /^\/audio(\/|$)/i.test(String(rawAudioUrl).trim());
     const playbackMode = String(t.playback_mode || 'direct_audio').trim().toLowerCase();
-    const safeEmbedUrl = window.safeExternalUrl ? window.safeExternalUrl(t.embed_url) : '';
+    const rawEmbedStr = String(t.embed_url || '').trim();
+    const safeEmbedUrl = (
+      window.safeExternalUrl
+      && /^https:\/\/www\.(?:youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{6,32}(?:[?#].*)?$/.test(rawEmbedStr)
+    ) ? window.safeExternalUrl(rawEmbedStr) : '';
     const safeExternalUrlVal = window.safeExternalUrl ? window.safeExternalUrl(t.external_url || t.source_url) : '';
     const ytFallbackUrl = safeExternalUrlVal || (
       `https://music.youtube.com/search?q=${encodeURIComponent(`${t.track_name || t.name || ''} ${t.artist_name || t.artist || ''}`.trim())}`
@@ -10157,7 +10161,11 @@ in the songs."></h2>
 
   function openYoutubeEmbedModal(track) {
     if (!track) return;
-    const embedUrl = window.safeExternalUrl ? window.safeExternalUrl(track.embed_url) : '';
+    const rawEmbedStr = String(track.embed_url || '').trim();
+    const embedUrl = (
+      window.safeExternalUrl
+      && /^https:\/\/www\.(?:youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{6,32}(?:[?#].*)?$/.test(rawEmbedStr)
+    ) ? window.safeExternalUrl(rawEmbedStr) : '';
     const extUrl = (window.safeExternalUrl ? window.safeExternalUrl(track.external_url || track.source_url) : '') ||
       `https://music.youtube.com/search?q=${encodeURIComponent(`${track.track_name || track.name || ''} ${track.artist_name || track.artist || ''}`.trim())}`;
     if (!embedUrl) {
@@ -10198,7 +10206,9 @@ in the songs."></h2>
     try {
       const caps = await api('GET', '/providers/capabilities');
       if (!statusEl || !caps || typeof caps !== 'object') return;
-      const ytAvail = Boolean(caps.youtube_music?.available ?? caps.youtube_music?.enabled ?? caps.external_discovery_enabled);
+      const ytAvail = Array.isArray(caps.providers)
+        ? caps.providers.some(p => p && p.provider_id === 'ytmusic_discovery' && p.configured)
+        : Boolean(caps.youtube_music?.available ?? caps.youtube_music?.enabled ?? caps.external_discovery_enabled);
       if (includeExternal) {
         statusEl.textContent = ytAvail
           ? 'Active: Verified Local Audio + YouTube Music Discovery (ready)'

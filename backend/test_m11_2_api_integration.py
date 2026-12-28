@@ -364,3 +364,45 @@ def test_nl_discovery_include_external_discovery_and_strict_real_preservation(mo
         )
         assert len(strict_res["tracks"]) > 0
         assert all(t.get("source") != "external_discovery" for t in strict_res["tracks"])
+
+
+def test_real_default_registry_capabilities_and_provider_track_scoring():
+    """Verify real unmocked registry wiring, ProviderTrack normalization, and embed domain pinning."""
+    from fastapi.testclient import TestClient
+    import main
+    import music_providers
+    from recommendations import merge_and_score_provider_tracks
+
+    client = TestClient(main.app)
+    caps_res = client.get("/providers/capabilities")
+    assert caps_res.status_code == 200
+    caps_data = caps_res.json()
+    pids = {p["provider_id"]: p for p in caps_data["providers"]}
+    assert {"local_catalog", "ytmusic_discovery", "youtube_embed", "jamendo"}.issubset(pids.keys())
+    assert pids["ytmusic_discovery"]["direct_playback"] is False
+    assert pids["youtube_embed"]["embedded_playback"] is True
+
+    real_track = music_providers.ProviderTrack(
+        provider_id="ytmusic_discovery",
+        external_id="dC9QIUKviJU",
+        track_name="Blank Space",
+        artist_name="Taylor Swift",
+        embed_url="https://www.youtube-nocookie.com/embed/dC9QIUKviJU",
+        external_url="https://music.youtube.com/watch?v=dC9QIUKviJU",
+        playback_mode="youtube_embed",
+        availability_state="embedded_playback_candidate",
+    )
+    evil_embed = {
+        "provider_id": "ytmusic_discovery",
+        "external_id": "evil123456",
+        "track_name": "Evil Embed Track",
+        "artist_name": "Attacker",
+        "embed_url": "https://evil.example.com/embed/evil123456",
+        "playback_mode": "youtube_embed",
+    }
+    scored = merge_and_score_provider_tracks([real_track.to_dict(), evil_embed], profile_dims=None, limit=10)
+    by_name = {t["track_name"]: t for t in scored}
+    assert by_name["Blank Space"]["track_id"] == "ytmusic_discovery:dC9QIUKviJU"
+    assert by_name["Blank Space"]["embed_url"] == "https://www.youtube-nocookie.com/embed/dC9QIUKviJU"
+    assert by_name["Evil Embed Track"]["embed_url"] is None
+    assert by_name["Evil Embed Track"]["playback_mode"] == "external_handoff"

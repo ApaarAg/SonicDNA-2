@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import math
+import re
 import uuid
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -2874,8 +2875,10 @@ def merge_and_score_provider_tracks(
         if not track_name:
             continue
 
-        provider_name = str(raw.get("provider") or raw.get("source_id") or "external_discovery").strip()
-        video_id = str(raw.get("video_id") or "").strip()
+        provider_name = str(
+            raw.get("provider_id") or raw.get("provider") or raw.get("source_id") or "external_discovery"
+        ).strip()
+        video_id = str(raw.get("external_id") or raw.get("video_id") or "").strip()
         track_id = str(
             raw.get("track_id")
             or raw.get("id")
@@ -2901,11 +2904,19 @@ def merge_and_score_provider_tracks(
         elif vocal_status == "vocal" and dims_16d.get("vocal_vs_instrumental", 0.5) < 0.55:
             dims_16d["vocal_vs_instrumental"] = 0.72
 
-        embed_url = str(raw.get("embed_url") or "").strip() or None
+        raw_embed_url = str(raw.get("embed_url") or "").strip()
+        embed_url = (
+            raw_embed_url
+            if raw_embed_url
+            and re.match(r"^https://www\.(?:youtube-nocookie|youtube)\.com/embed/[A-Za-z0-9_-]{6,32}(?:[?#].*)?$", raw_embed_url)
+            else None
+        )
         external_url = str(raw.get("external_url") or raw.get("source_url") or "").strip() or None
         playback_mode = str(raw.get("playback_mode") or "").strip() or (
             "youtube_embed" if embed_url else "external_handoff"
         )
+        if playback_mode == "youtube_embed" and not embed_url:
+            playback_mode = "external_handoff"
         avail_state = str(raw.get("availability_state") or "").strip() or (
             "verified_playable" if playback_mode == "youtube_embed" and embed_url else "metadata_only"
         )
