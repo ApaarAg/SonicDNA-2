@@ -3469,6 +3469,12 @@ def normalize_candidates(
             "language": str(raw.get("language") or ("Instrumental" if vocal_status == "instrumental" else "Unspecified")),
             "vocal_status": vocal_status,
             "recording_version": rec_version,
+            "song_category": raw.get("song_category"),
+            "popularity_tier": raw.get("popularity_tier"),
+            "release_year": raw.get("release_year"),
+            "chart_position": raw.get("chart_position"),
+            "popularity_score": raw.get("popularity_score"),
+            "artwork_url": raw.get("artwork_url"),
             "mood_tags": list(raw.get("mood_tags") or []),
             "duration_sec": float(raw["duration_sec"]) if raw.get("duration_sec") is not None else None,
             "tempo_bpm": int(round(float(raw.get("tempo_bpm") or raw.get("bpm"))))
@@ -3864,6 +3870,9 @@ _VALID_SONG_CATEGORIES: frozenset[str] = frozenset({
     "instrumental_beat",
     "backing_track",
     "karaoke",
+    "cover",
+    "remix",
+    "live_performance",
     "unknown",
 })
 
@@ -3967,8 +3976,25 @@ def _classify_song_category(raw: Mapping[str, Any]) -> str:
 
         mp_cls = getattr(music_providers, "classify_song_category", None)
         if callable(mp_cls):
-            val = str(mp_cls(dict(raw)) or "").strip().lower()
-            if val in _VALID_SONG_CATEGORIES:
+            res = mp_cls(
+                title=str(raw.get("track_name") or raw.get("title") or raw.get("name") or ""),
+                artist=str(raw.get("artist_name") or raw.get("artist") or ""),
+                album=str(raw.get("album") or ""),
+                tags=raw.get("tags") or raw.get("mood_tags"),
+                genre=str(raw.get("genre") or ""),
+                vocal_status=raw.get("vocal_status"),
+                recording_version=raw.get("recording_version"),
+                release_year=raw.get("release_year"),
+                chart_position=raw.get("chart_position"),
+                popularity_score=raw.get("popularity_score"),
+                popularity_tier=raw.get("popularity_tier"),
+                provider_id=raw.get("provider_id") or raw.get("provider"),
+                is_independent=raw.get("is_independent"),
+                lyrics=raw.get("lyrics"),
+                is_catalog_song=bool(raw.get("is_catalog_song")),
+            )
+            val = str(res.get("song_category") if isinstance(res, Mapping) else res or "").strip().lower()
+            if val in _VALID_SONG_CATEGORIES and val != "unknown":
                 return val
     except Exception:
         pass
@@ -4589,6 +4615,7 @@ def discover_classic_tracks(
     raw_pool: List[Dict[str, Any]] = []
     for entry in _CURATED_CLASSIC_CATALOG:
         row = dict(entry)
+        row.setdefault("popularity_tier", "classic")
         row.setdefault("provider_id", "curated_classics")
         row.setdefault("source_id", "curated_classics")
         row.setdefault("source", "curated_classics")
@@ -4795,13 +4822,15 @@ def generate_discovery_feed(
 
         if include_external and callable(trending_fn):
             try:
-                t_res = trending_fn(region=region, language=language, limit=max(capped_limit, 12))
+                t_res = trending_fn(region=region or "IN", limit=max(capped_limit, 12))
                 for item in (t_res.get("tracks") if isinstance(t_res, Mapping) else t_res) or ():
                     coerced = _coerce_provider_dict(item)
                     if coerced is not None:
+                        if language and coerced.get("language") and str(coerced.get("language")).strip().lower() not in {"unknown", str(language).strip().lower()}:
+                            continue
                         coerced.setdefault("popularity", 85)
                         raw_candidates.append(coerced)
-            except Exception:
+            except (RuntimeError, ValueError, OSError, LookupError):
                 pass
 
         if include_external and not raw_candidates:
@@ -4835,7 +4864,8 @@ def generate_discovery_feed(
         if include_external:
             seed_genres = [str(s.get("genre") or "") for s in (seed_tracks or ()) if s.get("genre")]
             seed_artists = [str(s.get("artist_name") or "") for s in (seed_tracks or ()) if s.get("artist_name")]
-            q_str = " ".join((seed_artists[:1] + seed_genres[:2] + [genre or ""]).strip() for _ in [0]).strip() or "similar vocal songs"
+            q_parts = [str(x).strip() for x in (seed_artists[:1] + seed_genres[:2] + [genre or ""]) if str(x).strip()]
+            q_str = " ".join(q_parts).strip() or "similar vocal songs"
             if seed_artists or seed_genres:
                 q_str = f"similar to {' '.join(seed_artists[:1] + seed_genres[:2])}".strip()
             raw_candidates.extend(

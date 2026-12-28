@@ -276,3 +276,19 @@ def test_frontend_inline_scripts_pass_node_check():
                 check=False,
             )
             assert proc.returncode == 0, f"Inline script {idx} failed node --check: {proc.stderr}"
+
+
+def test_unmocked_music_feed_all_modes_including_similar_and_classics(client):
+    """Unmocked regression test: all 6 feed modes (including similar & trending) + classics succeed."""
+    for mode in ("for_you", "trending", "classics", "similar", "instrumentals", "independent"):
+        res = client.get(f"/music/feed?mode={mode}&limit=5")
+        assert res.status_code == 200, f"mode={mode} returned {res.status_code}"
+        body = res.json()
+        assert body["available"] is True, f"mode={mode} unavailable: {body}"
+        assert body["degraded"] is False, f"mode={mode} degraded: {body}"
+        assert body["count"] >= 1, f"mode={mode} returned 0 tracks: {body}"
+
+    res_cls = client.get("/music/classics?limit=5")
+    assert res_cls.status_code == 200
+    assert res_cls.json()["count"] >= 1
+    assert res_cls.json()["tracks"][0].get("popularity_tier") == "classic"

@@ -4255,7 +4255,7 @@ as you."></h2>
               <span id="nl-source-label" class="text-xs text-white/85">YouTube Music + Local Catalog <span class="text-white/45">(toggle YouTube Music Discovery)</span></span>
             </label>
           </div>
-          <span id="nl-provider-status" class="mono text-[9px] tracking-[0.12em] text-white/50">Active source: Verified Local Audio</span>
+          <span id="nl-provider-status" class="mono text-[9px] tracking-[0.12em] text-white/50">Active source: Verified Local Audio + YouTube Music Discovery</span>
         </div>
 
         <form id="nl-discovery-form" class="flex flex-col sm:flex-row gap-2.5">
@@ -9841,9 +9841,19 @@ in the songs."></h2>
     const releaseYear = (rawYear != null && String(rawYear).trim() !== '') ? esc(String(rawYear).trim()) : '';
     const rawPopTier = String(t.popularity_tier || '').trim().toLowerCase();
     const rawSongCat = String(t.song_category || '').trim().toLowerCase();
-    const tierBadge = (rawPopTier === 'trending' || rawSongCat === 'trending')
+    const tierBadge = (
+      rawPopTier === 'trending'
+      || rawPopTier === 'currently_trending'
+      || rawPopTier === 'recently_popular'
+      || rawSongCat === 'trending'
+    )
       ? { label: 'TRENDING', cls: 'border-amber-400/45 bg-amber-500/20 text-amber-100' }
-      : (rawPopTier === 'classic' || rawSongCat === 'classic' || rawSongCat === 'classics')
+      : (
+        rawPopTier === 'classic'
+        || rawSongCat === 'classic'
+        || rawSongCat === 'classics'
+        || rawSongCat === 'classic_vocal_song'
+      )
         ? { label: 'CLASSIC', cls: 'border-yellow-400/45 bg-yellow-500/20 text-yellow-100' }
         : null;
     const songCategoryLabel = (rawSongCat && !['trending', 'classic', 'classics', ''].includes(rawSongCat))
