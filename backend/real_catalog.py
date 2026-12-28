@@ -39,6 +39,7 @@ from catalog_pipeline import (
 from independent_catalog import CANONICAL_DIMENSIONS
 
 REAL_CATALOG_SCHEMA_VERSION = "1.0.0"
+VALID_VOCAL_STATUSES = frozenset({"vocal", "instrumental", "mixed", "spoken_word", "unknown"})
 DEFAULT_REAL_CATALOG_PATH = Path(__file__).resolve().parent / "data" / "real_music_catalog.json"
 DEFAULT_EXTENDED_REAL_CATALOG_PATH = (
     Path(__file__).resolve().parent / "data" / "real_music_catalog_extended.json"
@@ -190,6 +191,18 @@ def validate_real_catalog_record(record: Dict[str, Any]) -> Tuple[bool, List[str
             elif val < 0.0 or val > 1.0:
                 reasons.append(f"dimension_out_of_bounds:{dim}={val}")
 
+    # Vocal status validation
+    raw_vocal_status = rec.get("vocal_status")
+    if raw_vocal_status is not None and str(raw_vocal_status).strip():
+        vs_norm = str(raw_vocal_status).strip().lower()
+        if vs_norm not in VALID_VOCAL_STATUSES:
+            reasons.append(f"invalid_vocal_status:{vs_norm}")
+        else:
+            rec["vocal_status"] = vs_norm
+    else:
+        lang_norm = str(rec.get("language") or "").strip().lower()
+        rec["vocal_status"] = "instrumental" if lang_norm == "instrumental" else "unknown"
+
     # Enforce safety downgrade on invalid records so they can never be served as playable
     if reasons:
         if any(r.startswith(("blocked_license", "blocked_provenance", "blocked_spotify", "blocked_field")) for r in reasons):
@@ -215,6 +228,7 @@ def _compute_stats(
     by_state = {state: 0 for state in AVAILABILITY_STATES}
     by_source: Counter[str] = Counter()
     by_license: Counter[str] = Counter()
+    by_vocal_status: Counter[str] = Counter()
 
     for t in tracks:
         st = str(t.get("availability_state") or "rights_unverified")
@@ -223,6 +237,8 @@ def _compute_stats(
         by_source[src] += 1
         lic = str(t.get("license_id") or t.get("license") or "unverified")
         by_license[lic] += 1
+        vs = str(t.get("vocal_status") or "unknown")
+        by_vocal_status[vs] += 1
 
     playable_count = sum(by_state.get(st, 0) for st in PLAYABLE_AVAILABILITY_STATES)
     return {
@@ -235,6 +251,7 @@ def _compute_stats(
         "by_availability_state": by_state,
         "by_source_id": dict(sorted(by_source.items())),
         "by_license_id": dict(sorted(by_license.items())),
+        "by_vocal_status": dict(sorted(by_vocal_status.items())),
         "validation_error_count": len(validation_errors),
     }
 

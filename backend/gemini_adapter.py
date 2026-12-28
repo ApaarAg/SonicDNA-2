@@ -236,7 +236,7 @@ class NaturalLanguageMusicIntent(BaseModel):
     ] = "mood_discovery"
     energy_target: float = Field(0.5, ge=0.0, le=1.0)
     energy_progression: Literal["gradual_build", "cooldown", "peak_wave", "steady"] = "steady"
-    vocal_preference: Literal["instrumental", "minimal_vocal", "vocal", "any"] = "any"
+    vocal_preference: Literal["instrumental", "minimal_vocal", "vocal", "mixed", "any"] = "any"
     familiarity_mode: Literal["familiar", "unfamiliar", "balanced"] = "balanced"
     genres: List[str] = Field(default_factory=list)
     language: Optional[str] = None
@@ -245,6 +245,18 @@ class NaturalLanguageMusicIntent(BaseModel):
     max_tracks: Optional[int] = None
     sanitized_focus: str = ""
     prompt_injection_detected: bool = False
+
+    @field_validator("vocal_preference", mode="before")
+    @classmethod
+    def _norm_vocal_preference(cls, v: Any) -> str:
+        s = str(v or "any").strip().lower()
+        if s in {"both", "mix", "mixed", "blend"}:
+            return "mixed"
+        if s in {"vocals", "singing", "vocal"}:
+            return "vocal"
+        if s in {"instrumental", "minimal_vocal", "any"}:
+            return s
+        return "any"
 
     @field_validator("energy_target", mode="before")
     @classmethod
@@ -768,15 +780,31 @@ def _deterministic_parse_nl_intent(
 
     # 6. Vocal preference
     vocal_preference = "any"
+    _vocal_kws = (
+        "vocals", "vocal", "lyrical", "lyrics", "singing", "storytelling",
+        "singer", "singers", "voice", "voices", "vocalist", "vocalists", "sung", "choir", "chorus",
+    )
+    _inst_kws = ("instrumental", "instrumentals", "no vocals", "without vocals", "wordless", "no lyrics")
+    has_vocal_kw = any(re.search(rf"\b{re.escape(t)}\b", low) for t in _vocal_kws)
+    has_inst_kw = any(re.search(rf"\b{re.escape(t)}\b", low) for t in _inst_kws)
+
     if any(t in low for t in ("minimal vocal", "minimal vocals", "few vocals", "sparse vocals", "light vocals")):
         vocal_preference = "minimal_vocal"
         target_dims["vocal_vs_instrumental"] = 0.30
         target_dims["lyrical_importance"] = 0.25
-    elif any(t in low for t in ("instrumental", "no vocals", "without vocals", "wordless", "no lyrics")):
+    elif (has_vocal_kw and has_inst_kw) or any(
+        t in low for t in ("both singing and instrumental", "mix of vocal", "vocal and instrumental", "instrumentals with vocal")
+    ):
+        vocal_preference = "mixed"
+        if str(language or "").strip().lower() == "instrumental":
+            language = None
+        target_dims["vocal_vs_instrumental"] = 0.55
+        target_dims["lyrical_importance"] = 0.50
+    elif has_inst_kw:
         vocal_preference = "instrumental"
         target_dims["vocal_vs_instrumental"] = 0.10
         target_dims["lyrical_importance"] = 0.15
-    elif any(t in low for t in ("vocals", "vocal", "lyrical", "lyrics", "singing", "storytelling")):
+    elif has_vocal_kw:
         vocal_preference = "vocal"
         target_dims["vocal_vs_instrumental"] = 0.82
         target_dims["lyrical_importance"] = 0.78
@@ -1718,6 +1746,8 @@ class GeminiProviderAdapter:
                 resp.sanitized_focus = sanitized_query
             if resp.language and resp.language.strip().lower() in {"any", "all", "none", "null", "unspecified"}:
                 resp.language = None
+            if resp.vocal_preference in {"minimal_vocal", "mixed"} and (resp.language or "").strip().lower() == "instrumental":
+                resp.language = None
             return resp
 
         prompt = (
@@ -1726,7 +1756,8 @@ class GeminiProviderAdapter:
             "Prefer canonical genres from: "
             '["ambient", "chiptune", "classical", "electronic", "folk", "indie", "jazz", "latin", "lo-fi", "rock", "world"].\n'
             "Set language to null unless a spoken/lyric language is explicitly requested (or strictly instrumental/wordless is asked); "
-            "for 'minimal vocals', set vocal_preference='minimal_vocal' and leave language=null.\n"
+            "for 'minimal vocals', set vocal_preference='minimal_vocal' and leave language=null; "
+            "for requests asking for both singing/vocals and instrumentals, set vocal_preference='mixed' and leave language=null.\n"
             "Do NOT invent track titles, URLs, or unknown dimension keys.\n"
             f"Sanitized Request: {sanitized_query}\n"
             f"Listener Profile Summary: {json.dumps(clean_profile)}"

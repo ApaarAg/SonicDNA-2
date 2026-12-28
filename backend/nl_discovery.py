@@ -154,6 +154,7 @@ def _project_tracks_for_gemini(tracks: Sequence[Mapping[str, Any]]) -> List[Dict
             "region": str(t.get("region") or "unspecified").strip(),
             "energy": round(float(energy_val), 3) if energy_val is not None else None,
             "tempo_bpm": int(round(float(bpm_val))) if bpm_val is not None else None,
+            "vocal_status": str(t.get("vocal_status") or "unknown").strip(),
             "provenance": str(t.get("provenance") or "internet_archive_verified_cc"),
         })
     return projected
@@ -164,6 +165,18 @@ def _filter_catalog_by_vocal_preference(
     vocal_preference: Optional[str],
 ) -> List[dict]:
     pref = str(vocal_preference or "").strip().lower()
+    if pref in {"mixed", "both"}:
+        vocals = [dict(t) for t in tracks if str(t.get("vocal_status") or "").strip().lower() in {"vocal", "mixed"}]
+        insts = [dict(t) for t in tracks if str(t.get("vocal_status") or "").strip().lower() == "instrumental"]
+        if vocals and insts:
+            blended: List[dict] = []
+            for i in range(max(len(vocals), len(insts))):
+                if i < len(vocals):
+                    blended.append(vocals[i])
+                if i < len(insts):
+                    blended.append(insts[i])
+            return blended
+        return [dict(t) for t in tracks]
     if pref not in {"instrumental", "minimal_vocal", "vocal"}:
         return [dict(t) for t in tracks]
 
@@ -172,14 +185,15 @@ def _filter_catalog_by_vocal_preference(
         dims = t.get("dimensions") or {}
         vvi = _clamp01(dims.get("vocal_vs_instrumental", 0.5))
         lang = str(t.get("language") or "").strip().lower()
+        vs = str(t.get("vocal_status") or "").strip().lower()
         if pref == "instrumental":
-            if lang == "instrumental" or (lang in {"", "unspecified"} and vvi <= 0.32):
+            if vs == "instrumental" or (not vs and (lang == "instrumental" or (lang in {"", "unspecified"} and vvi <= 0.32))):
                 filtered.append(dict(t))
         elif pref == "minimal_vocal":
-            if vvi <= 0.50:
+            if vs in {"instrumental", "mixed"} or vvi <= 0.50:
                 filtered.append(dict(t))
         elif pref == "vocal":
-            if lang != "instrumental" and vvi >= 0.45:
+            if vs == "vocal" or (not vs and lang != "instrumental" and vvi >= 0.45):
                 filtered.append(dict(t))
     return filtered
 
