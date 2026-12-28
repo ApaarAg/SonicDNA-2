@@ -62,7 +62,8 @@ def test_nl_discovery_source_ensemble_toggle_and_capabilities():
     toggle_tag = toggle_match.group(0)
     assert 'type="checkbox"' in toggle_tag
     assert 'aria-label=' in toggle_tag
-    assert "checked" not in toggle_tag.lower(), "#nl-include-external must default to unchecked (Verified Local Audio)"
+    # M11.4 updated default: real-song-first discovery includes external providers by default
+    assert "checked" in toggle_tag.lower(), "#nl-include-external must default to checked in M11.4 (Real-Song First)"
 
     assert "Verified Local Audio" in index_html
     assert "Include YouTube Music Discovery" in index_html

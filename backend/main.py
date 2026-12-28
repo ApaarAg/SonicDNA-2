@@ -7395,12 +7395,8 @@ _VALID_DISCOVERY_FEED_MODES = frozenset(
 def _resolve_optional_user_id(session_token: Optional[str], request: Request) -> Optional[str]:
     """Best-effort optional user_id resolution without failing unauthenticated discovery."""
     try:
-        tok = _extract_session_token(session_token, request)
-        if not tok:
-            return None
-        with SessionLocal() as db_session:
-            row = db_session.query(UserSession).filter(UserSession.session_token == tok).first()
-            return str(row.user_id) if row and getattr(row, "user_id", None) else None
+        uid = _require_authenticated_user(session_token, request)
+        return str(uid) if uid else None
     except Exception:
         return None
 

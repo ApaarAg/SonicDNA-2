@@ -417,6 +417,7 @@ def classify_song_category(
     provider_id: Optional[str] = None,
     is_independent: Optional[bool] = None,
     lyrics: Optional[str] = None,
+    is_catalog_song: bool = False,
 ) -> Dict[str, Any]:
     """
     Classify a track into one of 12 real-song / derivative categories (`VALID_SONG_CATEGORIES`).
@@ -474,18 +475,28 @@ def classify_song_category(
         conf = 0.9 if (v_status == "instrumental" or has_instrumental_genre) else 0.78
         return {"song_category": "instrumental_song", "category_confidence": conf, "category_evidence": evidence}
 
-    # Check explicit/inferred vocal signals (never infer vocal from artist name or title-only artist)
+    # Check explicit/inferred vocal or verified catalog-song signals
+    # (never infer vocal from artist name or title-only artist without catalog song+album metadata)
     lyrics_clean = str(lyrics or "").strip()
     has_lyrics_text = bool(lyrics_clean and len(lyrics_clean.split()) >= 3)
     has_vocal_signal = v_status in {"vocal", "minimal_vocal", "mixed"} or has_lyrics_text
+    artist_val = str(artist or "").strip()
+    has_catalog_song_signal = bool(
+        is_catalog_song
+        and artist_val
+        and artist_val.lower() != "unknown artist"
+        and (album_str or chart_position is not None or p_tier in {"currently_trending", "recently_popular", "established_popular", "classic"})
+    )
 
-    if not has_vocal_signal:
+    if not has_vocal_signal and not has_catalog_song_signal:
         return {"song_category": "unknown", "category_confidence": 0.0, "category_evidence": []}
 
     if v_status in {"vocal", "minimal_vocal", "mixed"}:
         evidence.append(f"vocal_status:{v_status}")
     if has_lyrics_text:
         evidence.append("lyrics:present")
+    if has_catalog_song_signal:
+        evidence.append("catalog_song:artist_and_album_or_chart")
 
     is_classic = p_tier == "classic" or (
         release_year is not None and release_year <= 2000 and p_tier != "currently_trending"
@@ -1316,6 +1327,10 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             album=album_name,
         )
         version = detect_recording_version(title, album=album_name)
+        result_type = str(item.get("resultType") or "").strip().lower()
+        is_catalog_song = (result_type == "song") or bool(
+            artist_name and artist_name != "Unknown Artist" and (album_name or chart_position is not None)
+        )
         cat_info = classify_song_category(
             title,
             artist=artist_name,
@@ -1327,6 +1342,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             popularity_score=popularity_score,
             popularity_tier=resolved_tier,
             provider_id="ytmusic_discovery",
+            is_catalog_song=is_catalog_song,
         )
         return ProviderTrack(
             provider_id="ytmusic_discovery",
