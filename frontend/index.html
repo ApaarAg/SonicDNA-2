@@ -746,6 +746,26 @@
   </div>
 </div>
 
+<!-- OFFICIAL YOUTUBE EMBED PLAYER MODAL (M11.2) -->
+<div id="yt-embed-modal" role="dialog" aria-modal="true" aria-labelledby="yt-embed-title" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+  <div class="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#0A0A10] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.95)] overflow-hidden">
+    <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
+      <div class="min-w-0">
+        <div class="mono text-[9px] tracking-[0.22em] text-rose-300 uppercase">Official YouTube Embed</div>
+        <h3 id="yt-embed-title" class="serif text-base text-white truncate">Track Title</h3>
+        <p id="yt-embed-artist" class="text-xs text-white/60 truncate">Artist</p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <a id="yt-embed-external-link" href="https://music.youtube.com" target="_blank" rel="noopener noreferrer" class="rounded-full border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 mono text-[10px] tracking-[0.12em] text-rose-100 hover:bg-rose-500/30 transition">Open on YouTube Music ↗</a>
+        <button id="yt-embed-close-btn" type="button" class="w-8 h-8 rounded-full border border-white/15 bg-white/[0.05] text-white/75 hover:text-white hover:bg-white/[0.12] flex items-center justify-center text-sm transition" title="Close YouTube embed player" aria-label="Close YouTube embed player">✕</button>
+      </div>
+    </div>
+    <div class="relative aspect-video w-full bg-black">
+      <iframe id="yt-embed-iframe" class="w-full h-full border-0" src="" title="Official YouTube Music Embed Player" allow="autoplay; encrypted-media" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>
+  </div>
+</div>
+
 <!-- PERSISTENT STAR / PARTICLE FIELD -->
 <canvas id="stars" class="stars"></canvas>
 <div id="cursorHalo" class="cursor-halo"></div>
@@ -1746,7 +1766,7 @@ One genome."></h2>
 
         if (state.step === 'spotify') {
           titleEl.innerHTML = 'Optional<br/>Music Link.';
-          descEl.textContent = 'Connect Spotify or try a Demo showcase for playlist export & track previews only. Your Sonic DNA comes strictly from your listening calibration.';
+          descEl.textContent = 'Connect Spotify for optional playlist export & preview showcase only. Your Sonic DNA comes strictly from your listening calibration.';
           lbl.textContent = 'ONBOARDING · STEP 01';
           pct.textContent = '0%';
           bar.style.width = '0%';
@@ -4221,6 +4241,17 @@ as you."></h2>
             <p class="text-xs text-white/60 mt-1">Ask in plain English for a mood, energy progression, texture, or familiarity level — matched strictly against verified real recordings.</p>
           </div>
           <span id="nl-mode-pill" class="hidden mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border border-violet-400/35 bg-violet-500/15 text-violet-200"></span>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0A0A10]/60 px-3.5 py-2">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="mono text-[9px] tracking-[0.2em] text-white/45 uppercase">Source Ensemble</span>
+            <label for="nl-include-external" class="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input id="nl-include-external" type="checkbox" aria-label="Include YouTube Music Discovery" class="w-4 h-4 rounded border-white/25 bg-[#0A0A10] accent-violet-500 cursor-pointer" />
+              <span id="nl-source-label" class="text-xs text-white/85">Verified Local Audio <span class="text-white/45">(toggle to Include YouTube Music Discovery)</span></span>
+            </label>
+          </div>
+          <span id="nl-provider-status" class="mono text-[9px] tracking-[0.12em] text-white/50">Active source: Verified Local Audio</span>
         </div>
 
         <form id="nl-discovery-form" class="flex flex-col sm:flex-row gap-2.5">
@@ -8897,6 +8928,8 @@ in the songs."></h2>
     if (!track) return 'metadata_only';
     if (track.availability_state) return String(track.availability_state);
     if (track.asset_class === 'illustrative_metadata') return 'metadata_only';
+    if (track.playback_mode === 'youtube_embed') return 'verified_playable';
+    if (track.playback_mode === 'external_handoff') return 'external_handoff';
     const rawUrl = track.playback_url || track.preview_url || track.audio_url || '';
     if (/^\/audio(\/|$)/i.test(String(rawUrl).trim())) return 'metadata_only';
     if (window.isPlayableTrack && window.isPlayableTrack(track)) {
@@ -8958,6 +8991,13 @@ in the songs."></h2>
     const prevBtn = document.getElementById('mini-prev-btn');
     const nextBtn = document.getElementById('mini-next-btn');
     const pulse = document.getElementById('np-pulse');
+    if (embedPlayBtn) {
+      embedPlayBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openYoutubeEmbedModal(track);
+      });
+    }
+
     if (playBtn) {
       playBtn.innerHTML = isPlaying
         ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'
@@ -9467,6 +9507,13 @@ in the songs."></h2>
   function updateRecPlayUI(card, isPlaying) {
     if (!card) return;
     const playBtn = card.querySelector('.rec-play-btn');
+    if (embedPlayBtn) {
+      embedPlayBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openYoutubeEmbedModal(track);
+      });
+    }
+
     if (playBtn) {
       if (isPlaying) {
         playBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
@@ -9705,7 +9752,20 @@ in the songs."></h2>
     const isTempUnavailable = availState === 'temporarily_unavailable';
     const rawAudioUrl = t.playback_url || t.preview_url || t.audio_url || '';
     const isSilentPlaceholder = /^\/audio(\/|$)/i.test(String(rawAudioUrl).trim());
-    const canRenderPlayControls = !isMetaOnly && !isSilentPlaceholder && (window.isPlayableTrack ? window.isPlayableTrack(t) : false);
+    const playbackMode = String(t.playback_mode || 'direct_audio').trim().toLowerCase();
+    const safeEmbedUrl = window.safeExternalUrl ? window.safeExternalUrl(t.embed_url) : '';
+    const safeExternalUrlVal = window.safeExternalUrl ? window.safeExternalUrl(t.external_url || t.source_url) : '';
+    const ytFallbackUrl = safeExternalUrlVal || (
+      `https://music.youtube.com/search?q=${encodeURIComponent(`${t.track_name || t.name || ''} ${t.artist_name || t.artist || ''}`.trim())}`
+    );
+    const isYoutubeEmbed = playbackMode === 'youtube_embed' && Boolean(safeEmbedUrl);
+    const isExternalHandoff = playbackMode === 'external_handoff' || (playbackMode === 'youtube_embed' && !safeEmbedUrl);
+    const providerBadge = isYoutubeEmbed
+      ? { label: 'YOUTUBE EMBED', cls: 'border-rose-400/40 bg-rose-500/20 text-rose-100' }
+      : isExternalHandoff
+        ? { label: 'YOUTUBE MUSIC ↗', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' }
+        : { label: 'LOCAL AUDIO', cls: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100' };
+    const canRenderPlayControls = !isYoutubeEmbed && !isExternalHandoff && !isMetaOnly && !isSilentPlaceholder && (window.isPlayableTrack ? window.isPlayableTrack(t) : false);
 
     const sourceId = esc(t.source_id || (t.spotify_url ? 'spotify' : ''));
     const safeSourceUrl = window.safeExternalUrl ? window.safeExternalUrl(t.source_url) : '';
@@ -9752,6 +9812,7 @@ in the songs."></h2>
           <div class="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[75%]">
             ${showMatch ? `<span class="rounded-full bg-black/55 backdrop-blur border border-white/15 px-2.5 py-0.5 mono text-[9px] tracking-[0.2em] text-white/95">${matchScore}% MATCH</span>` : ''}
             <span class="rec-avail-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${availMeta.cls}">${esc(availMeta.label)}</span>
+            <span class="rec-provider-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${providerBadge.cls}">${providerBadge.label}</span>
             ${vocalBadge ? `<span class="rec-vocal-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${vocalBadge.cls}">${vocalBadge.label}</span>` : ''}
           </div>
           <div class="absolute top-3 right-3 flex items-center gap-1.5">
@@ -9788,8 +9849,18 @@ in the songs."></h2>
             </div>
           ` : ''}
 
-          <!-- Real Audio Player Controls (NEVER rendered for metadata_only / /audio/ placeholders) -->
-          ${canRenderPlayControls ? `
+          <!-- Real Audio / YouTube Embed / External Handoff Controls (NEVER render <audio> MP3 controls for YouTube/metadata_only) -->
+          ${isYoutubeEmbed ? `
+            <div class="rec-embed-box rounded-xl border border-rose-400/25 bg-rose-500/[0.06] p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <button type="button" class="rec-embed-play-btn inline-flex items-center gap-1.5 rounded-full bg-white text-ink px-3 py-1.5 text-[11px] font-medium hover:bg-white/90 transition shrink-0">Play Embed ▶</button>
+              <a href="${esc(ytFallbackUrl)}" target="_blank" rel="noopener noreferrer" class="rec-ext-link mono text-[9px] tracking-[0.12em] text-rose-200 hover:text-white underline">Open on YouTube Music ↗</a>
+            </div>
+          ` : isExternalHandoff ? `
+            <div class="rec-handoff-box rounded-xl border border-amber-400/25 bg-amber-500/[0.06] p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[10px] text-amber-100/85">External streaming handoff</span>
+              <a href="${esc(ytFallbackUrl)}" target="_blank" rel="noopener noreferrer" class="rec-ext-link inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 mono text-[9px] tracking-[0.12em] text-amber-100 hover:bg-amber-500/35 transition">Open on YouTube Music ↗</a>
+            </div>
+          ` : canRenderPlayControls ? `
             <div class="rec-player-box rounded-xl border border-white/12 bg-black/35 p-2.5 space-y-2">
               <div class="flex items-center gap-2">
                 <button type="button" class="rec-play-btn w-8 h-8 rounded-full bg-white text-ink flex items-center justify-center shadow transition hover:scale-105 shrink-0" title="Play / Pause" aria-label="Play or pause track">
@@ -9851,6 +9922,7 @@ in the songs."></h2>
   function wireSingleTrackCard(card, track) {
     if (!card || !track) return;
     const playBtn = card.querySelector('.rec-play-btn');
+    const embedPlayBtn = card.querySelector('.rec-embed-play-btn');
     const replayBtn = card.querySelector('.rec-replay-btn');
     const seekSlider = card.querySelector('.rec-seek-slider');
     const recoverBtn = card.querySelector('.rec-recover-btn');
@@ -9893,6 +9965,13 @@ in the songs."></h2>
         e.stopPropagation();
         const hidden = detailsDrawer.classList.toggle('hidden');
         detailsBtn.textContent = hidden ? 'Provenance & Details ▾' : 'Provenance & Details ▲';
+      });
+    }
+
+    if (embedPlayBtn) {
+      embedPlayBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openYoutubeEmbedModal(track);
       });
     }
 
@@ -10015,11 +10094,12 @@ in the songs."></h2>
 
     const availFilter = opts.availabilityFilter || '';
     const splitMeta = opts.separateMetadataOnly && availFilter !== 'metadata_only';
+    const isExternalMode = (t) => t?.playback_mode === 'youtube_embed' || t?.playback_mode === 'external_handoff';
     const primaryTracks = splitMeta
-      ? tracks.filter(t => getAvailabilityState(t) !== 'metadata_only' && t.asset_class !== 'illustrative_metadata')
+      ? tracks.filter(t => isExternalMode(t) || (getAvailabilityState(t) !== 'metadata_only' && t.asset_class !== 'illustrative_metadata'))
       : tracks;
     const metaTracks = splitMeta
-      ? tracks.filter(t => getAvailabilityState(t) === 'metadata_only' || t.asset_class === 'illustrative_metadata')
+      ? tracks.filter(t => !isExternalMode(t) && (getAvailabilityState(t) === 'metadata_only' || t.asset_class === 'illustrative_metadata'))
       : [];
 
     if (primaryTracks.length === 0 && metaTracks.length > 0) {
@@ -10077,6 +10157,74 @@ in the songs."></h2>
     ).join('');
   }
 
+  function closeYoutubeEmbedModal() {
+    const modal = document.getElementById('yt-embed-modal');
+    const iframe = document.getElementById('yt-embed-iframe');
+    if (iframe) {
+      iframe.src = 'about:blank';
+      iframe.removeAttribute('src');
+    }
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function openYoutubeEmbedModal(track) {
+    if (!track) return;
+    const embedUrl = window.safeExternalUrl ? window.safeExternalUrl(track.embed_url) : '';
+    const extUrl = (window.safeExternalUrl ? window.safeExternalUrl(track.external_url || track.source_url) : '') ||
+      `https://music.youtube.com/search?q=${encodeURIComponent(`${track.track_name || track.name || ''} ${track.artist_name || track.artist || ''}`.trim())}`;
+    if (!embedUrl) {
+      window.open(extUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    // Stop any active <audio> mini-player before opening YouTube embed
+    if (typeof recAudio !== 'undefined' && !recAudio.paused) {
+      recAudio.pause();
+      if (typeof updateRecPlayUI === 'function' && currentPlayingCard) updateRecPlayUI(currentPlayingCard, false);
+      if (typeof syncMiniPlayerTrackUI === 'function' && currentPlayingTrack) syncMiniPlayerTrackUI(currentPlayingTrack, false);
+    }
+    if (typeof hideMiniPlayer === 'function') hideMiniPlayer();
+
+    const modal = document.getElementById('yt-embed-modal');
+    const iframe = document.getElementById('yt-embed-iframe');
+    const titleEl = document.getElementById('yt-embed-title');
+    const artistEl = document.getElementById('yt-embed-artist');
+    const extLinkEl = document.getElementById('yt-embed-external-link');
+
+    if (titleEl) titleEl.textContent = track.track_name || track.name || track.t || 'Unknown Track';
+    if (artistEl) artistEl.textContent = track.artist_name || track.artist || track.a || 'Unknown Artist';
+    if (extLinkEl) extLinkEl.href = extUrl;
+    if (iframe) iframe.src = embedUrl;
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  async function refreshProviderCapabilities() {
+    const statusEl = document.getElementById('nl-provider-status');
+    const toggleEl = document.getElementById('nl-include-external');
+    const includeExternal = Boolean(toggleEl?.checked);
+    if (statusEl) {
+      statusEl.textContent = includeExternal
+        ? 'Active source: Verified Local Audio + YouTube Music Discovery'
+        : 'Active source: Verified Local Audio';
+    }
+    try {
+      const caps = await api('GET', '/providers/capabilities');
+      if (!statusEl || !caps || typeof caps !== 'object') return;
+      const ytAvail = Boolean(caps.youtube_music?.available ?? caps.youtube_music?.enabled ?? caps.external_discovery_enabled);
+      if (includeExternal) {
+        statusEl.textContent = ytAvail
+          ? 'Active: Verified Local Audio + YouTube Music Discovery (ready)'
+          : 'Active: Verified Local Audio + YouTube Music Discovery (limited/fallback)';
+      } else {
+        statusEl.textContent = ytAvail
+          ? 'Active source: Verified Local Audio · YouTube Music available'
+          : 'Active source: Verified Local Audio';
+      }
+    } catch (_) {
+      // Keep default subtle status line if capabilities endpoint is unreachable
+    }
+  }
+
   async function runNlDiscovery(queryOverride) {
     const input = document.getElementById('nl-query-input');
     const btn = document.getElementById('nl-discover-btn');
@@ -10094,6 +10242,8 @@ in the songs."></h2>
     if (input && queryOverride !== undefined) input.value = query;
     sonicState.nlQuery = query;
 
+    const includeExternal = Boolean(document.getElementById('nl-include-external')?.checked);
+
     if (btn) { btn.disabled = true; btn.textContent = 'Searching…'; }
     try {
       const token = await ensureSessionTokenSafe();
@@ -10102,6 +10252,7 @@ in the songs."></h2>
         session_token: token || undefined,
         user_id: sonicState.user_id || undefined,
         limit: 12,
+        include_external_discovery: includeExternal,
       });
 
       sonicState.nlResult = data;
@@ -12004,6 +12155,33 @@ in the songs."></h2>
       nlForm.addEventListener('submit', (e) => {
         e.preventDefault();
         runNlDiscovery();
+      });
+    }
+
+    const nlIncludeExtEl = document.getElementById('nl-include-external');
+    if (nlIncludeExtEl && !nlIncludeExtEl.dataset.wired) {
+      nlIncludeExtEl.dataset.wired = '1';
+      nlIncludeExtEl.addEventListener('change', () => {
+        refreshProviderCapabilities();
+      });
+      refreshProviderCapabilities();
+    }
+
+    const ytModalEl = document.getElementById('yt-embed-modal');
+    const ytCloseBtn = document.getElementById('yt-embed-close-btn');
+    if (ytCloseBtn && !ytCloseBtn.dataset.wired) {
+      ytCloseBtn.dataset.wired = '1';
+      ytCloseBtn.addEventListener('click', () => closeYoutubeEmbedModal());
+    }
+    if (ytModalEl && !ytModalEl.dataset.wired) {
+      ytModalEl.dataset.wired = '1';
+      ytModalEl.addEventListener('click', (e) => {
+        if (e.target === ytModalEl) closeYoutubeEmbedModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !ytModalEl.classList.contains('hidden')) {
+          closeYoutubeEmbedModal();
+        }
       });
     }
 
