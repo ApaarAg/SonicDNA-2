@@ -30,7 +30,9 @@ import logging
 import math
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from independent_catalog import CANONICAL_DIMENSIONS
 
 logger = logging.getLogger("sonicdna.taste_evolution")
 
@@ -431,3 +433,390 @@ async def track_taste_drift() -> Dict[str, Any]:
     }
     logger.info("[drift.run_complete] %s", summary)
     return summary
+
+
+# ── M11.6 Evolving 16D Taste Profile Engine ───────────────────────────────────
+
+_EVOLVING_SIGNAL_WEIGHTS: Dict[str, Tuple[float, bool]] = {
+    "like": (0.18, True),
+    "more_like_this": (0.18, True),
+    "save": (0.22, True),
+    "dislike": (-0.16, True),
+    "less_like_this": (-0.16, True),
+    "replay": (0.14, False),
+    "completed_listen": (0.10, False),
+    "play_complete": (0.10, False),
+    "listen": (0.08, False),
+    "skip": (-0.015, False),  # single-skip damped default
+}
+
+_TASTE_HALF_LIFE_DAYS: float = 14.0
+
+
+def _clamp01(value: float) -> float:
+    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return 0.5
+    return round(max(0.0, min(1.0, float(value))), 4)
+
+
+def _neutral_16d() -> Dict[str, float]:
+    return {dim: 0.5 for dim in CANONICAL_DIMENSIONS}
+
+
+def _extract_16d_update(raw: Optional[Mapping[str, Any]]) -> Tuple[Dict[str, float], List[str]]:
+    """
+    Extract canonical 16D coordinates from a 16D dict, analysis result, or DSP track dict.
+    Returns `(full_16d_dict, present_dimension_keys)`.
+    """
+    if not isinstance(raw, Mapping):
+        return _neutral_16d(), []
+
+    nested = raw.get("dimensions_16d") or raw.get("dimensions")
+    source: Mapping[str, Any] = nested if isinstance(nested, Mapping) else raw
+
+    out: Dict[str, float] = _neutral_16d()
+    present: List[str] = []
+
+    for dim in CANONICAL_DIMENSIONS:
+        if dim in source and source[dim] is not None:
+            try:
+                out[dim] = _clamp01(float(source[dim]))
+                present.append(dim)
+            except (TypeError, ValueError):
+                pass
+
+    # Map common DSP / legacy aliases into canonical 16D dimensions when absent
+    alias_sources = (raw, source)
+    for src in alias_sources:
+        if "emotional_valence" not in present:
+            for key in ("mood_valence", "valence"):
+                if src.get(key) is not None:
+                    try:
+                        out["emotional_valence"] = _clamp01(float(src[key]))
+                        present.append("emotional_valence")
+                        break
+                    except (TypeError, ValueError):
+                        pass
+
+        if "acoustic_vs_electronic" not in present:
+            for key in ("acousticness", "acoustic_electronic_index"):
+                if src.get(key) is not None:
+                    try:
+                        out["acoustic_vs_electronic"] = _clamp01(float(src[key]))
+                        present.append("acoustic_vs_electronic")
+                        break
+                    except (TypeError, ValueError):
+                        pass
+
+        if "vocal_vs_instrumental" not in present:
+            if src.get("vocal_presence_estimate") is not None:
+                try:
+                    out["vocal_vs_instrumental"] = _clamp01(float(src["vocal_presence_estimate"]))
+                    present.append("vocal_vs_instrumental")
+                except (TypeError, ValueError):
+                    pass
+            elif src.get("vocal_presence_score") is not None:
+                try:
+                    out["vocal_vs_instrumental"] = _clamp01(float(src["vocal_presence_score"]))
+                    present.append("vocal_vs_instrumental")
+                except (TypeError, ValueError):
+                    pass
+            elif src.get("instrumentalness") is not None:
+                try:
+                    out["vocal_vs_instrumental"] = _clamp01(1.0 - float(src["instrumentalness"]))
+                    present.append("vocal_vs_instrumental")
+                except (TypeError, ValueError):
+                    pass
+
+        if "tempo_preference" not in present:
+            if src.get("tempo_bpm") is not None:
+                try:
+                    out["tempo_preference"] = _clamp01((float(src["tempo_bpm"]) - 60.0) / 110.0)
+                    present.append("tempo_preference")
+                except (TypeError, ValueError):
+                    pass
+            elif src.get("tempo") is not None:
+                try:
+                    tval = float(src["tempo"])
+                    out["tempo_preference"] = _clamp01((tval - 60.0) / 110.0 if tval > 5.0 else tval)
+                    present.append("tempo_preference")
+                except (TypeError, ValueError):
+                    pass
+
+        if "timbre" not in present and src.get("instrumentation_brightness") is not None:
+            try:
+                out["timbre"] = _clamp01(float(src["instrumentation_brightness"]))
+                present.append("timbre")
+            except (TypeError, ValueError):
+                pass
+
+        if "rhythmic_complexity" not in present and src.get("rhythmic_density") is not None:
+            try:
+                out["rhythmic_complexity"] = _clamp01(float(src["rhythmic_density"]))
+                present.append("rhythmic_complexity")
+            except (TypeError, ValueError):
+                pass
+
+    return out, list(dict.fromkeys(present))
+
+
+def _compute_temporal_decay(
+    item: Mapping[str, Any],
+    *,
+    now: Optional[datetime] = None,
+    half_life_days: float = _TASTE_HALF_LIFE_DAYS,
+) -> float:
+    """Exponential temporal decay in (0.0, 1.0] based on item age."""
+    if item.get("age_days") is not None:
+        try:
+            age_days = max(0.0, float(item["age_days"]))
+            return math.exp(-math.log(2.0) * age_days / max(1.0, half_life_days))
+        except (TypeError, ValueError):
+            pass
+
+    ts_raw = item.get("timestamp") or item.get("played_at") or item.get("created_at")
+    if ts_raw is None:
+        return 1.0
+
+    dt: Optional[datetime] = None
+    if isinstance(ts_raw, datetime):
+        dt = ts_raw
+    elif isinstance(ts_raw, str) and ts_raw.strip():
+        try:
+            dt = datetime.fromisoformat(ts_raw.strip().replace("Z", "+00:00"))
+        except ValueError:
+            dt = None
+    if dt is None:
+        return 1.0
+
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    ref_now = now or _utcnow_naive()
+    age_days = max(0.0, (ref_now - dt).total_seconds() / 86400.0)
+    return math.exp(-math.log(2.0) * age_days / max(1.0, half_life_days))
+
+
+def _apply_signal_step(
+    current: Dict[str, float],
+    target: Mapping[str, float],
+    present_keys: Sequence[str],
+    step: float,
+) -> Dict[str, float]:
+    """Move `current` toward (step > 0) or away from (step < 0) `target` on `present_keys`."""
+    if not present_keys or abs(step) < 1e-9:
+        return current
+    updated = dict(current)
+    for dim in present_keys:
+        if dim not in updated:
+            continue
+        cur_v = float(updated[dim])
+        tgt_v = float(target[dim])
+        updated[dim] = _clamp01(cur_v + step * (tgt_v - cur_v))
+    return updated
+
+
+def get_evolving_taste_profile(
+    user_id: str,
+    *,
+    db: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Retrieve the persisted evolving 16D taste profile for `user_id`.
+    Strictly isolated per user; returns a neutral default if no profile exists yet.
+    """
+    import app_database
+
+    uid = str(user_id)
+    persisted = app_database.load_evolving_taste_state(uid, db=db)
+    if persisted is None:
+        neutral = _neutral_16d()
+        return {
+            "user_id": uid,
+            "dimensions": neutral,
+            "dimensions_16d": dict(neutral),
+            "baseline_dimensions": dict(neutral),
+            "archetype_name": _classify_archetype(_normalize_feature_dict(neutral)),
+            "version_number": 0,
+            "signal_counts": {},
+            "has_persisted_profile": False,
+            "source": "default_neutral",
+            "updated_at": None,
+        }
+
+    profile_payload = persisted.get("profile") if isinstance(persisted.get("profile"), dict) else {}
+    raw_dims = persisted.get("dimensions") or profile_payload.get("dimensions") or {}
+    dims, _ = _extract_16d_update(raw_dims)
+
+    raw_baseline = profile_payload.get("baseline_dimensions") or raw_dims
+    baseline_dims, _ = _extract_16d_update(raw_baseline)
+
+    signal_counts = dict(profile_payload.get("signal_counts") or {})
+    archetype_name = str(
+        persisted.get("archetype_name")
+        or profile_payload.get("archetype_name")
+        or _classify_archetype(_normalize_feature_dict(dims))
+    )
+
+    return {
+        "user_id": uid,
+        "dimensions": dims,
+        "dimensions_16d": dict(dims),
+        "baseline_dimensions": baseline_dims,
+        "archetype_name": archetype_name,
+        "version_number": int(persisted.get("version_number") or 0),
+        "signal_counts": signal_counts,
+        "last_signal_kind": profile_payload.get("last_signal_kind"),
+        "single_skip_damped": bool(profile_payload.get("single_skip_damped", False)),
+        "has_persisted_profile": True,
+        "source": str(persisted.get("source") or "evolving_taste"),
+        "updated_at": persisted.get("created_at"),
+    }
+
+
+def update_evolving_taste_profile(
+    user_id: str,
+    *,
+    signal_kind: Optional[str] = None,
+    track_features: Optional[Mapping[str, Any]] = None,
+    listening_history: Optional[Sequence[Mapping[str, Any]]] = None,
+    assessment_16d: Optional[Mapping[str, Any]] = None,
+    db: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Update and persist a user's evolving 16D taste vector by blending:
+      - assessment baseline (`assessment_16d`)
+      - explicit likes / dislikes / saves
+      - implicit skips / replays / completed listens (with single-skip damping)
+      - listening history (with exponential temporal decay)
+
+    Strictly isolated per `user_id` and persisted in `app_database.py`.
+    """
+    import app_database
+
+    uid = str(user_id)
+    now = _utcnow_naive()
+    existing = get_evolving_taste_profile(uid, db=db)
+
+    current_16d = dict(existing["dimensions"])
+    baseline_16d = dict(existing["baseline_dimensions"])
+    signal_counts: Dict[str, int] = dict(existing.get("signal_counts") or {})
+
+    if assessment_16d is not None:
+        parsed_base, base_keys = _extract_16d_update(assessment_16d)
+        for dim in base_keys:
+            baseline_16d[dim] = parsed_base[dim]
+        if not existing["has_persisted_profile"]:
+            current_16d = dict(baseline_16d)
+        else:
+            for dim in base_keys:
+                current_16d[dim] = _clamp01(0.7 * baseline_16d[dim] + 0.3 * current_16d[dim])
+
+    recent_events = app_database.get_recent_preference_feedback(uid, limit=30, db=db)
+    recent_skip_count = sum(1 for ev in recent_events if ev.get("signal_kind") == "skip")
+    single_skip_damped = False
+
+    if signal_kind is not None:
+        sig = str(signal_kind).strip().lower()
+        base_step, is_explicit = _EVOLVING_SIGNAL_WEIGHTS.get(sig, (0.05, False))
+        if sig == "skip":
+            if recent_skip_count == 0:
+                base_step = -0.015
+                single_skip_damped = True
+            else:
+                base_step = -0.045
+            recent_skip_count += 1
+
+        signal_counts[sig] = signal_counts.get(sig, 0) + 1
+
+        if track_features is not None:
+            tf_vec, tf_keys = _extract_16d_update(track_features)
+            current_16d = _apply_signal_step(current_16d, tf_vec, tf_keys, base_step)
+
+        track_id = str((track_features or {}).get("track_id") or "unknown")
+        track_name = str((track_features or {}).get("track_name") or (track_features or {}).get("title") or "Unknown Track")
+        artist_name = str((track_features or {}).get("artist_name") or (track_features or {}).get("artist") or "Unknown Artist")
+        app_database.record_evolving_feedback_event(
+            uid,
+            signal_kind=sig,
+            track_id=track_id,
+            track_name=track_name,
+            artist_name=artist_name,
+            is_explicit=is_explicit,
+            track_features=dict(track_features) if track_features is not None else None,
+            db=db,
+        )
+
+    history_applied = 0
+    if listening_history:
+        for item in listening_history:
+            if not isinstance(item, Mapping):
+                continue
+            item_sig = str(item.get("signal_kind") or "completed_listen").strip().lower()
+            raw_step, _ = _EVOLVING_SIGNAL_WEIGHTS.get(item_sig, (0.08, False))
+            if item_sig == "skip":
+                if recent_skip_count == 0:
+                    raw_step = -0.015
+                    single_skip_damped = True
+                else:
+                    raw_step = -0.045
+                recent_skip_count += 1
+
+            decay = _compute_temporal_decay(item, now=now)
+            weight_mult = 1.0
+            if item.get("weight") is not None:
+                try:
+                    weight_mult = max(0.0, min(2.0, float(item["weight"])))
+                except (TypeError, ValueError):
+                    weight_mult = 1.0
+            elif item.get("completion_ratio") is not None:
+                try:
+                    weight_mult = max(0.1, min(1.5, float(item["completion_ratio"])))
+                except (TypeError, ValueError):
+                    weight_mult = 1.0
+
+            feat_source = item.get("track_features") if isinstance(item.get("track_features"), Mapping) else item
+            item_vec, item_keys = _extract_16d_update(feat_source)
+            if item_keys:
+                current_16d = _apply_signal_step(
+                    current_16d,
+                    item_vec,
+                    item_keys,
+                    raw_step * decay * weight_mult,
+                )
+                signal_counts[item_sig] = signal_counts.get(item_sig, 0) + 1
+                history_applied += 1
+
+    archetype_name = _classify_archetype(_normalize_feature_dict(current_16d))
+    state_payload = {
+        "user_id": uid,
+        "dimensions": current_16d,
+        "baseline_dimensions": baseline_16d,
+        "archetype_name": archetype_name,
+        "signal_counts": signal_counts,
+        "last_signal_kind": signal_kind,
+        "single_skip_damped": single_skip_damped,
+        "history_events_applied": history_applied,
+        "updated_at": now.isoformat() + "Z",
+    }
+    saved = app_database.save_evolving_taste_state(
+        uid,
+        state_payload,
+        source="evolving_taste",
+        db=db,
+    )
+
+    return {
+        "user_id": uid,
+        "dimensions": current_16d,
+        "dimensions_16d": dict(current_16d),
+        "baseline_dimensions": baseline_16d,
+        "archetype_name": archetype_name,
+        "version_number": int(saved.get("version_number") or 1),
+        "signal_counts": signal_counts,
+        "last_signal_kind": signal_kind,
+        "single_skip_damped": single_skip_damped,
+        "history_events_applied": history_applied,
+        "has_persisted_profile": True,
+        "source": "evolving_taste",
+        "updated_at": saved.get("created_at") or state_payload["updated_at"],
+    }

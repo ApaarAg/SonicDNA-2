@@ -2933,3 +2933,244 @@ def get_user_feedback_summary(user_id: str, recent_limit: int = 20) -> dict:
             "replayed_track_ids": replayed_track_ids,
             "recent_events": recent_events,
         }
+
+
+def _commit_or_flush(session: Session, owns_session: bool) -> None:
+    """Commit when we own the session or are not inside a nested savepoint."""
+    if owns_session or not session.in_nested_transaction():
+        session.commit()
+    else:
+        session.flush()
+
+
+def ensure_user_exists(user_id: str, *, db: Optional[Session] = None) -> str:
+    """Ensure a User row exists for `user_id` so FK-constrained tables persist safely."""
+    uid = str(user_id)
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        existing = session.query(User).filter(User.id == uid).first()
+        if existing is None:
+            now = _utcnow()
+            session.add(
+                User(
+                    id=uid,
+                    email=f"anonymous+{uid}@sonicdna.local",
+                    display_name="SonicDNA Listener",
+                    created_at=now,
+                    last_seen=now,
+                )
+            )
+            _commit_or_flush(session, owns_session)
+        return uid
+    finally:
+        if owns_session:
+            session.close()
+
+
+def record_evolving_feedback_event(
+    user_id: str,
+    *,
+    signal_kind: str,
+    track_id: str = "unknown",
+    track_name: str = "Unknown Track",
+    artist_name: str = "Unknown Artist",
+    is_explicit: bool = True,
+    context_tag: Optional[str] = None,
+    track_features: Optional[Any] = None,
+    db: Optional[Session] = None,
+) -> dict:
+    """Persist a PreferenceFeedbackEvent row using an optional caller-supplied Session."""
+    uid = str(user_id)
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        ensure_user_exists(uid, db=session)
+        event_id = str(uuid.uuid4())
+        now = _utcnow()
+        features_str = _serialize_json_text(track_features, "{}") if track_features is not None else None
+        row = PreferenceFeedbackEvent(
+            id=event_id,
+            user_id=uid,
+            track_id=str(track_id or "unknown"),
+            track_name=str(track_name or "Unknown Track"),
+            artist_name=str(artist_name or "Unknown Artist"),
+            signal_kind=str(signal_kind),
+            is_explicit=bool(is_explicit),
+            context_tag=context_tag,
+            track_features_json=features_str,
+            created_at=now,
+        )
+        session.add(row)
+        _commit_or_flush(session, owns_session)
+        return {
+            "id": event_id,
+            "user_id": uid,
+            "track_id": row.track_id,
+            "track_name": row.track_name,
+            "artist_name": row.artist_name,
+            "signal_kind": row.signal_kind,
+            "is_explicit": bool(row.is_explicit),
+            "context_tag": row.context_tag,
+            "track_features": json.loads(features_str) if features_str else None,
+            "created_at": now.isoformat(),
+        }
+    finally:
+        if owns_session:
+            session.close()
+
+
+def get_recent_preference_feedback(
+    user_id: str,
+    *,
+    limit: int = 100,
+    db: Optional[Session] = None,
+) -> List[dict]:
+    """Return recent PreferenceFeedbackEvent rows for `user_id` (strictly user-scoped)."""
+    uid = str(user_id)
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        rows = (
+            session.query(PreferenceFeedbackEvent)
+            .filter(PreferenceFeedbackEvent.user_id == uid)
+            .order_by(desc(PreferenceFeedbackEvent.created_at))
+            .limit(limit)
+            .all()
+        )
+        out: List[dict] = []
+        for r in rows:
+            feats = None
+            if r.track_features_json:
+                try:
+                    feats = json.loads(r.track_features_json)
+                except Exception:
+                    feats = None
+            out.append({
+                "id": str(r.id),
+                "user_id": str(r.user_id),
+                "track_id": r.track_id,
+                "track_name": r.track_name,
+                "artist_name": r.artist_name,
+                "signal_kind": r.signal_kind,
+                "is_explicit": bool(r.is_explicit),
+                "context_tag": r.context_tag,
+                "track_features": feats,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            })
+        return out
+    finally:
+        if owns_session:
+            session.close()
+
+
+def save_evolving_taste_state(
+    user_id: str,
+    state: dict,
+    *,
+    source: str = "evolving_taste",
+    db: Optional[Session] = None,
+) -> dict:
+    """Persist evolving 16D taste state as an active ProfileVersion row."""
+    uid = str(user_id)
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        ensure_user_exists(uid, db=session)
+        now = _utcnow()
+        max_ver = (
+            session.query(func.max(ProfileVersion.version_number))
+            .filter(ProfileVersion.user_id == uid)
+            .scalar()
+        )
+        next_ver = int(max_ver or 0) + 1
+
+        session.query(ProfileVersion).filter(
+            ProfileVersion.user_id == uid,
+            ProfileVersion.is_active == True,  # noqa: E712
+        ).update({"is_active": False})
+
+        dimensions = dict(state.get("dimensions") or {})
+        archetype_name = str(state.get("archetype_name") or "")
+        version_id = str(uuid.uuid4())
+        row = ProfileVersion(
+            id=version_id,
+            user_id=uid,
+            assessment_id=None,
+            version_number=next_ver,
+            schema_version="2.0",
+            archetype_id=int(state.get("archetype_id") or 0),
+            archetype_name=archetype_name,
+            secondary_archetype=str(state.get("secondary_archetype") or ""),
+            region=str(state.get("region") or "global_english"),
+            dimensions_json=json.dumps(dimensions),
+            profile_json=json.dumps(state, default=str),
+            source=source,
+            is_active=True,
+            created_at=now,
+        )
+        session.add(row)
+
+        user = session.query(User).filter(User.id == uid).first()
+        if user is not None:
+            if archetype_name:
+                user.archetype = archetype_name
+            user.last_seen = now
+
+        _commit_or_flush(session, owns_session)
+        return _profile_version_to_dict(row)
+    finally:
+        if owns_session:
+            session.close()
+
+
+def load_evolving_taste_state(
+    user_id: str,
+    *,
+    db: Optional[Session] = None,
+) -> Optional[dict]:
+    """Load the active ProfileVersion (or GenomeSnapshot fallback) for `user_id`."""
+    uid = str(user_id)
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        pv = (
+            session.query(ProfileVersion)
+            .filter(ProfileVersion.user_id == uid, ProfileVersion.is_active == True)  # noqa: E712
+            .order_by(desc(ProfileVersion.version_number), desc(ProfileVersion.created_at))
+            .first()
+        )
+        if pv is not None:
+            return _profile_version_to_dict(pv)
+
+        gs = (
+            session.query(GenomeSnapshot)
+            .filter(GenomeSnapshot.user_id == uid)
+            .order_by(desc(GenomeSnapshot.taken_at))
+            .first()
+        )
+        if gs is not None:
+            try:
+                dims = json.loads(gs.genome) if gs.genome else {}
+            except Exception:
+                dims = {}
+            return {
+                "id": str(gs.id),
+                "user_id": uid,
+                "version_number": 0,
+                "archetype_name": gs.archetype_name or "",
+                "dimensions": dims,
+                "profile": {"dimensions": dims, "archetype_name": gs.archetype_name or ""},
+                "source": "genome_snapshot",
+                "is_active": True,
+                "created_at": gs.taken_at.isoformat() if gs.taken_at else None,
+            }
+        return None
+    finally:
+        if owns_session:
+            session.close()

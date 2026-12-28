@@ -15,10 +15,15 @@ from raw waveforms.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
+import socket
+import tempfile
 import wave
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -664,3 +669,346 @@ def extract_audio_features(
         "dsp_metrics": dsp,
         **mapped,
     }
+
+
+_BACKEND_DATA_DIR = (Path(__file__).resolve().parent / "data").resolve()
+_VERIFIED_LOCAL_AUDIO_DIRS: Tuple[Path, ...] = (
+    (_BACKEND_DATA_DIR / "assessment_audio").resolve(),
+    (_BACKEND_DATA_DIR / "real_assessment_audio").resolve(),
+    (_BACKEND_DATA_DIR / "real_catalog_audio").resolve(),
+    (_BACKEND_DATA_DIR / "real_catalog_previews").resolve(),
+    (_BACKEND_DATA_DIR / "clips").resolve(),
+)
+_SUPPORTED_AUDIO_EXTS: Tuple[str, ...] = (".wav", ".mp3", ".ogg", ".flac", ".m4a")
+_YOUTUBE_HOST_MARKERS: Tuple[str, ...] = (
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "music.youtube.com",
+)
+_SPOTIFY_HOST_MARKERS: Tuple[str, ...] = (
+    "open.spotify.com",
+    "api.spotify.com",
+    "p.scdn.co",
+)
+_JAMENDO_HOST_SUFFIXES: Tuple[str, ...] = (".jamendo.com", "jamendo.com")
+_MAX_REMOTE_CC_BYTES = 15 * 1024 * 1024  # 15 MB safety cap
+
+
+def _extract_similarity_vector(raw: Mapping[str, Any]) -> Dict[str, float]:
+    """Extract normalized [0.0, 1.0] feature coordinates from a 16D or DSP mapping."""
+    if not isinstance(raw, Mapping):
+        return {}
+
+    dims_block = raw.get("dimensions_16d") or raw.get("dimensions")
+    if isinstance(dims_block, Mapping):
+        source: Mapping[str, Any] = dims_block
+    else:
+        source = raw
+
+    vec: Dict[str, float] = {}
+    for dim in CANONICAL_DIMENSIONS:
+        if dim in source and source[dim] is not None:
+            try:
+                vec[dim] = _clamp01(float(source[dim]))
+            except (TypeError, ValueError):
+                pass
+
+    if vec:
+        return vec
+
+    # Fall back to DSP-level keys when 16D dimensions are not provided
+    dsp_block = raw.get("dsp_metrics") if isinstance(raw.get("dsp_metrics"), Mapping) else raw
+    dsp_normalizers: Dict[str, Tuple[float, float]] = {
+        "tempo_bpm": (60.0, 120.0),
+        "spectral_centroid_hz": (500.0, 2400.0),
+        "onset_density": (0.0, 6.5),
+        "dynamic_range_db": (2.5, 18.0),
+    }
+    direct_unit_keys = (
+        "energy",
+        "rhythmic_density",
+        "mood_valence",
+        "instrumentation_brightness",
+        "vocal_presence_estimate",
+        "vocal_presence_score",
+        "acoustic_vs_electronic",
+        "acoustic_electronic_index",
+        "rhythmic_complexity",
+        "beat_strength",
+        "harmonic_ratio",
+        "percussive_ratio",
+        "chroma_entropy",
+    )
+    for key in direct_unit_keys:
+        if key in dsp_block and dsp_block[key] is not None:
+            try:
+                vec[key] = _clamp01(float(dsp_block[key]))
+            except (TypeError, ValueError):
+                pass
+    for key, (offset, scale) in dsp_normalizers.items():
+        if key in dsp_block and dsp_block[key] is not None:
+            try:
+                vec[key] = _clamp01((float(dsp_block[key]) - offset) / scale)
+            except (TypeError, ValueError):
+                pass
+    return vec
+
+
+def compute_acoustic_similarity(
+    vec_a: Mapping[str, Any],
+    vec_b: Mapping[str, Any],
+) -> float:
+    """
+    Compute acoustic similarity in [0.0, 1.0] between two 16D or DSP feature vectors.
+
+    Combines RMSE proximity with centered cosine similarity so identical vectors
+    return 1.0 and opposite vectors (e.g. 0.0 vs 1.0) return low similarity.
+    """
+    feats_a = _extract_similarity_vector(vec_a)
+    feats_b = _extract_similarity_vector(vec_b)
+    common_keys = sorted(set(feats_a.keys()) & set(feats_b.keys()))
+    if not common_keys:
+        return 0.0
+
+    arr_a = np.asarray([feats_a[k] for k in common_keys], dtype=np.float64)
+    arr_b = np.asarray([feats_b[k] for k in common_keys], dtype=np.float64)
+
+    rmse = float(np.sqrt(np.mean((arr_a - arr_b) ** 2)))
+    proximity = max(0.0, min(1.0, 1.0 - rmse))
+
+    centered_a = arr_a - 0.5
+    centered_b = arr_b - 0.5
+    norm_a = float(np.linalg.norm(centered_a))
+    norm_b = float(np.linalg.norm(centered_b))
+    if norm_a > 1e-9 and norm_b > 1e-9:
+        cos_sim = float(np.dot(centered_a, centered_b) / (norm_a * norm_b))
+        cos_unit = max(0.0, min(1.0, (cos_sim + 1.0) * 0.5))
+        score = 0.6 * proximity + 0.4 * cos_unit
+    else:
+        score = proximity
+
+    return round(max(0.0, min(1.0, score)), 4)
+
+
+def _is_youtube_reference(value: str) -> bool:
+    low = value.strip().lower()
+    return any(marker in low for marker in _YOUTUBE_HOST_MARKERS)
+
+
+def _is_spotify_reference(value: str) -> bool:
+    low = value.strip().lower()
+    return low.startswith("spotify:") or any(marker in low for marker in _SPOTIFY_HOST_MARKERS)
+
+
+def _is_verified_local_audio_path(candidate: Path) -> Optional[Path]:
+    """Resolve candidate path and ensure it resides inside a verified local audio dir."""
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if not resolved.exists() or not resolved.is_file():
+        return None
+    if resolved.suffix.lower() not in _SUPPORTED_AUDIO_EXTS:
+        return None
+    for allowed_dir in _VERIFIED_LOCAL_AUDIO_DIRS:
+        if resolved.is_relative_to(allowed_dir):
+            return resolved
+    return None
+
+
+def _resolve_local_audio_candidate(raw_path: str) -> Optional[Path]:
+    """Attempt to resolve a local path or `/audio/...` asset URL to a verified file."""
+    text = raw_path.strip()
+    if not text or text.startswith(("http://", "https://", "spotify:")):
+        return None
+    if text.startswith("/audio/"):
+        rel = text[len("/audio/"):].lstrip("/")
+        return _is_verified_local_audio_path(_BACKEND_DATA_DIR / "clips" / rel)
+
+    p = Path(text)
+    if p.is_absolute():
+        return _is_verified_local_audio_path(p)
+
+    # Support paths relative to repo root (`backend/data/...`) or backend (`data/...`)
+    backend_dir = Path(__file__).resolve().parent
+    for base in (backend_dir, backend_dir.parent):
+        verified = _is_verified_local_audio_path(base / p)
+        if verified is not None:
+            return verified
+    return None
+
+
+def _validate_jamendo_cc_url(url: str) -> Tuple[bool, str]:
+    """Validate an explicit CC-licensed Jamendo stream URL with SSRF protections."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in ("https", "http"):
+        return False, "unsupported_url_scheme"
+    if parsed.username or parsed.password:
+        return False, "url_credentials_prohibited"
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname or hostname in ("localhost", "localhost.localdomain"):
+        return False, "ssrf_localhost_blocked"
+    if not any(hostname == s or hostname.endswith(s) for s in _JAMENDO_HOST_SUFFIXES):
+        return False, "non_jamendo_remote_audio_prohibited"
+
+    try:
+        addr_infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return False, "remote_dns_resolution_failed"
+
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False, "invalid_resolved_ip"
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            return False, "ssrf_private_ip_blocked"
+
+    return True, "ok"
+
+
+def _build_verified_analysis_result(
+    extracted: Dict[str, Any],
+    *,
+    analysis_source: str,
+) -> Dict[str, Any]:
+    dsp = extracted["dsp_metrics"]
+    dims = extracted["dimensions"]
+    return {
+        "tempo_bpm": float(dsp["tempo_bpm"]),
+        "rhythmic_density": _clamp01(float(dsp["onset_density"]) / 6.5),
+        "energy": float(dims["energy"]),
+        "mood_valence": float(dims["emotional_valence"]),
+        "instrumentation_brightness": float(dims["timbre"]),
+        "vocal_presence_estimate": float(dsp["vocal_presence_score"]),
+        "acoustic_vs_electronic": float(dims["acoustic_vs_electronic"]),
+        "dimensions_16d": dict(dims),
+        "feature_confidence": dict(extracted["feature_confidence"]),
+        "dsp_metrics": dict(dsp),
+        "file_path": extracted["file_path"],
+        "analysis_source": analysis_source,
+        "verified_audio_analysis": True,
+    }
+
+
+def _metadata_only_rejection(reason: str) -> Dict[str, Any]:
+    return {
+        "verified_audio_analysis": False,
+        "analysis_source": "metadata_only_not_extracted",
+        "reason": reason,
+    }
+
+
+def analyze_legitimate_audio_track(
+    track_or_path: Union[str, Path, Mapping[str, Any]],
+    *,
+    allow_remote_cc: bool = False,
+) -> Dict[str, Any]:
+    """
+    Analyze a verified local audio file (or explicit CC-licensed Jamendo stream when
+    `allow_remote_cc=True` with SSRF checks).
+
+    NEVER extracts, downloads, or analyzes YouTube or Spotify audio.
+    """
+    if isinstance(track_or_path, (str, Path)):
+        raw_str = str(track_or_path).strip()
+        if _is_youtube_reference(raw_str):
+            return _metadata_only_rejection("youtube_audio_extraction_prohibited")
+        if _is_spotify_reference(raw_str):
+            return _metadata_only_rejection("spotify_audio_extraction_prohibited")
+
+        if raw_str.startswith(("http://", "https://")):
+            if not allow_remote_cc:
+                return _metadata_only_rejection("remote_audio_not_permitted")
+            ok, reason = _validate_jamendo_cc_url(raw_str)
+            if not ok:
+                return _metadata_only_rejection(reason)
+            return _analyze_remote_jamendo_stream(raw_str)
+
+        verified_path = _resolve_local_audio_candidate(raw_str)
+        if verified_path is None:
+            return _metadata_only_rejection("unverified_or_missing_local_audio")
+        extracted = extract_audio_features(verified_path)
+        return _build_verified_analysis_result(extracted, analysis_source="local_dsp")
+
+    if isinstance(track_or_path, Mapping):
+        provider_text = " ".join(
+            str(track_or_path.get(k) or "")
+            for k in ("source", "provider", "origin", "platform")
+        ).lower()
+        url_fields = [
+            str(track_or_path.get(k) or "")
+            for k in ("youtube_url", "url", "preview_url", "stream_url", "audio_url", "external_url")
+            if track_or_path.get(k)
+        ]
+        if (
+            track_or_path.get("youtube_id")
+            or "youtube" in provider_text
+            or any(_is_youtube_reference(u) for u in url_fields)
+        ):
+            return _metadata_only_rejection("youtube_audio_extraction_prohibited")
+
+        if (
+            track_or_path.get("spotify_id")
+            or track_or_path.get("spotify_uri")
+            or "spotify" in provider_text
+            or any(_is_spotify_reference(u) for u in url_fields)
+        ):
+            return _metadata_only_rejection("spotify_audio_extraction_prohibited")
+
+        for path_key in ("local_path", "file_path", "path", "preview_url", "audio_path"):
+            val = track_or_path.get(path_key)
+            if isinstance(val, str) and val.strip():
+                verified_path = _resolve_local_audio_candidate(val)
+                if verified_path is not None:
+                    extracted = extract_audio_features(verified_path)
+                    return _build_verified_analysis_result(extracted, analysis_source="local_dsp")
+
+        if allow_remote_cc:
+            license_text = str(
+                track_or_path.get("license") or track_or_path.get("usage_rights") or ""
+            ).lower()
+            is_cc = bool(track_or_path.get("is_cc_licensed")) or (
+                "cc" in license_text or "creative commons" in license_text
+            )
+            for u in url_fields:
+                if u.startswith(("http://", "https://")):
+                    ok, reason = _validate_jamendo_cc_url(u)
+                    if ok and (is_cc or "jamendo" in provider_text or "jamendo.com" in u.lower()):
+                        return _analyze_remote_jamendo_stream(u)
+                    return _metadata_only_rejection(reason if not ok else "cc_license_required")
+
+        return _metadata_only_rejection("no_verified_local_audio")
+
+    return _metadata_only_rejection("unsupported_track_input")
+
+
+def _analyze_remote_jamendo_stream(url: str) -> Dict[str, Any]:
+    """Safely download and DSP-analyze a validated Jamendo CC stream."""
+    req = Request(url, headers={"User-Agent": "SonicDNA-AudioAnalyzer/1.0"})
+    suffix = Path(urlparse(url).path).suffix.lower()
+    if suffix not in _SUPPORTED_AUDIO_EXTS:
+        suffix = ".mp3"
+
+    with urlopen(req, timeout=10) as resp:  # noqa: S310 - SSRF & domain validated above
+        final_ok, final_reason = _validate_jamendo_cc_url(resp.geturl())
+        if not final_ok:
+            return _metadata_only_rejection(final_reason)
+        data = resp.read(_MAX_REMOTE_CC_BYTES + 1)
+        if len(data) > _MAX_REMOTE_CC_BYTES:
+            return _metadata_only_rejection("remote_audio_too_large")
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        extracted = extract_audio_features(Path(tmp.name))
+    return _build_verified_analysis_result(extracted, analysis_source="jamendo_cc_dsp")
