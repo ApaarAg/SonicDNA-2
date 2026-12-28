@@ -849,7 +849,7 @@ def _validate_jamendo_cc_url(url: str) -> Tuple[bool, str]:
     hostname = (parsed.hostname or "").lower().rstrip(".")
     if not hostname or hostname in ("localhost", "localhost.localdomain"):
         return False, "ssrf_localhost_blocked"
-    if not any(hostname == s or hostname.endswith(s) for s in _JAMENDO_HOST_SUFFIXES):
+    if hostname != "jamendo.com" and not hostname.endswith(".jamendo.com"):
         return False, "non_jamendo_remote_audio_prohibited"
 
     try:
