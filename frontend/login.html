@@ -121,9 +121,6 @@
 
     <!-- PANEL 2: Create Account -->
     <form id="panel-register" class="hidden w-full space-y-3.5 text-left" novalidate>
-      <div id="guest-elevate-note" class="hidden rounded-xl border border-violet/30 bg-violet/10 px-3.5 py-2.5 text-[11px] text-violet-200 leading-snug">
-        Active guest calibration detected — creating an account will preserve your Sonic DNA &amp; playlists.
-      </div>
       <div>
         <label for="reg-name" class="block font-mono text-[10px] tracking-[0.2em] text-white/50 uppercase mb-1.5">Display Name</label>
         <input id="reg-name" type="text" autocomplete="name" required maxlength="40" placeholder="Your listener name"
@@ -191,16 +188,6 @@
       <span class="tracking-wide text-sm">Continue with Spotify</span>
     </button>
     <p id="spotify-cap-status" class="mt-2 text-[11px] text-white/45 text-center min-h-[16px]">Checking Spotify availability…</p>
-
-    <!-- Demo Profile & Guest Actions -->
-    <div class="mt-4 w-full grid grid-cols-2 gap-2.5">
-      <button id="demo-btn" type="button" class="magnetic rounded-full border border-violet-400/35 bg-violet-500/15 px-4 py-2.5 font-mono text-[10px] tracking-[0.12em] uppercase text-violet-100 hover:bg-violet-500/25 transition">
-        Try Demo Profile
-      </button>
-      <button id="guest-btn" type="button" class="magnetic rounded-full border border-white/15 bg-white/[0.04] px-4 py-2.5 font-mono text-[10px] tracking-[0.12em] uppercase text-white/70 hover:text-white hover:bg-white/[0.08] transition">
-        Enter as Guest
-      </button>
-    </div>
   </div>
 
   <script>
@@ -291,10 +278,6 @@
             t.classList.add('text-white/65');
           }
         });
-        if (active === 'register') {
-          const hasGuestSession = Boolean(localStorage.getItem('sonic_session'));
-          document.getElementById('guest-elevate-note').classList.toggle('hidden', !hasGuestSession);
-        }
       }
 
       Object.keys(tabs).forEach((k) => {
@@ -302,9 +285,11 @@
       });
       document.getElementById('link-forgot-password').addEventListener('click', () => switchTab('reset'));
 
-      // Handle deep-link modes (?mode=reset&token=..., ?mode=register)
+      // Handle deep-link modes (?mode=reset&token=..., ?mode=register) and Spotify OAuth errors (?spotify=error&reason=...)
       const requestedMode = urlParams.get('mode');
       const resetTokenParam = urlParams.get('token');
+      const spotifyParam = urlParams.get('spotify');
+      const spotifyReason = urlParams.get('reason') || '';
       if (requestedMode === 'reset' || resetTokenParam) {
         switchTab('reset');
         if (resetTokenParam) {
@@ -315,6 +300,21 @@
         switchTab('register');
       } else {
         switchTab('signin');
+      }
+
+      if (spotifyParam === 'error' || spotifyParam === 'cancelled') {
+        const cleanReason = spotifyReason.replace(/_/g, ' ').trim();
+        const isCancelled = spotifyParam === 'cancelled' || spotifyReason === 'access_denied' || spotifyReason === 'cancelled';
+        const msg = isCancelled
+          ? 'Spotify sign-in was cancelled. You can try again or sign in with your SonicDNA account above.'
+          : (cleanReason
+            ? `Spotify sign-in failed (${cleanReason}). Please try again or use your SonicDNA account above.`
+            : 'Spotify sign-in failed. Please try again or use your SonicDNA account above.');
+        showAlert(msg, 'error');
+        urlParams.delete('spotify');
+        urlParams.delete('reason');
+        const cleanedSpotifyUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '');
+        window.history.replaceState({}, document.title, cleanedSpotifyUrl);
       }
 
       // Check existing session: only auto-redirect if user already has a full registered/Spotify account
@@ -357,7 +357,7 @@
           authBtn.setAttribute('aria-disabled', 'true');
           authBtn.classList.remove('bg-[#1DB954]', 'hover:bg-[#1ed760]', 'text-ink');
           authBtn.classList.add('bg-white/10', 'text-white/50', 'opacity-60', 'cursor-not-allowed', 'border', 'border-white/10');
-          statusEl.textContent = 'Spotify OAuth not configured on server — use Demo Mode or Account';
+          statusEl.textContent = 'Spotify sign-in is unavailable until server OAuth keys are configured. Sign in or create a SonicDNA account above.';
           statusEl.className = 'mt-2 text-[11px] text-amber-200/80 text-center min-h-[16px]';
         }
       })();
@@ -512,7 +512,7 @@
       // Spotify OAuth button
       document.getElementById('auth-btn').addEventListener('click', () => {
         if (!spotifyOAuthConfigured) {
-          showAlert('Spotify OAuth is not configured on this server. Try Demo Profile or Create an Account.', 'info');
+          showAlert('Spotify sign-in is unavailable until server OAuth keys are configured. Sign in or create a SonicDNA account above.', 'info');
           return;
         }
         const returnTo = (window.location.origin && window.location.origin !== 'null')
@@ -527,41 +527,6 @@
         btn.style.opacity = '0.7';
 
         window.location.href = `${API_URL}/auth/login?${tokenParam}return_to=${encodeURIComponent(returnTo)}`;
-      });
-
-      // Demo Profile button
-      document.getElementById('demo-btn').addEventListener('click', async () => {
-        const btn = document.getElementById('demo-btn');
-        const orig = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = 'Loading Demo…';
-        try {
-          let token = localStorage.getItem('sonic_session');
-          if (!token) {
-            const sess = await apiPost('/user/session', {});
-            if (sess.session_token) {
-              token = sess.session_token;
-              localStorage.setItem('sonic_session', token);
-            }
-          }
-          if (token) {
-            await apiPost('/spotify/demo/connect', {
-              session_token: token,
-              preset: 'nocturnal_ambient',
-            }).catch(() => null);
-          }
-        } catch (err) {
-          // Proceed to index.html?demo=true which also handles demo bootstrap
-        } finally {
-          window.location.href = 'index.html?demo=true';
-          btn.disabled = false;
-          btn.textContent = orig;
-        }
-      });
-
-      // Guest button
-      document.getElementById('guest-btn').addEventListener('click', () => {
-        window.location.href = 'index.html?guest=true';
       });
     })();
   </script>
