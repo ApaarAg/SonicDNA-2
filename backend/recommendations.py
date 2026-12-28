@@ -1117,6 +1117,7 @@ class RecommendationService:
             "mime_type": mime_type,
             "catalog_version": entry.get("catalog_version", "3.0.0-real-ia"),
             "language": entry.get("language", "Instrumental"),
+            "vocal_status": entry.get("vocal_status"),
             "mood_tags": list(entry.get("mood_tags") or []),
             "popularity": int(entry.get("popularity", 50)),
             "novelty_score": round(_clamp01(entry.get("novelty_score", 0.5)), 3),
@@ -1243,6 +1244,10 @@ class RecommendationService:
             "subgenre": str(candidate.get("subgenre") or raw_genre or resolved_genre),
             "raw_genre": str(raw_genre or resolved_genre),
             "language": str(candidate.get("language") or "Unspecified"),
+            "vocal_status": str(
+                candidate.get("vocal_status")
+                or ("instrumental" if str(candidate.get("language") or "").strip().lower() == "instrumental" else "unknown")
+            ).strip().lower(),
             "availability": availability_legacy,
             "catalog_version": str(candidate.get("catalog_version") or "1.0.0"),
             "region": track_region,
@@ -1803,12 +1808,13 @@ class RecommendationService:
 
             t_lang = str(track.get("language") or "").strip().lower()
             vvi = _clamp01(dims.get("vocal_vs_instrumental", 0.5))
+            vs = str(track.get("vocal_status") or "").strip().lower()
 
             if req_lang:
                 if req_lang == "instrumental":
                     sub_blob = f"{track.get('genre', '')} {track.get('subgenre', '')}".lower()
-                    is_inst = (t_lang == "instrumental") or (
-                        t_lang in {"", "unspecified"} and (vvi <= 0.30 or "instrumental" in sub_blob)
+                    is_inst = (vs == "instrumental") or (t_lang == "instrumental") or (
+                        not vs and t_lang in {"", "unspecified"} and (vvi <= 0.30 or "instrumental" in sub_blob)
                     )
                     if not is_inst:
                         continue
@@ -1817,13 +1823,22 @@ class RecommendationService:
 
             if req_vocal:
                 if req_vocal == "instrumental":
-                    if not (t_lang == "instrumental" or (t_lang in {"", "unspecified"} and vvi <= 0.32)):
+                    if not (
+                        vs == "instrumental"
+                        or (not vs and (t_lang == "instrumental" or (t_lang in {"", "unspecified"} and vvi <= 0.32)))
+                    ):
                         continue
                 elif req_vocal == "minimal_vocal":
-                    if vvi > 0.50:
+                    if vs not in {"instrumental", "mixed"} and vvi > 0.50:
                         continue
                 elif req_vocal == "vocal":
-                    if t_lang == "instrumental" or vvi < 0.45:
+                    if vs:
+                        if vs not in {"vocal", "mixed"}:
+                            continue
+                    elif t_lang == "instrumental" or vvi < 0.45:
+                        continue
+                elif req_vocal in {"mixed", "both"}:
+                    if vs and vs not in {"vocal", "mixed", "instrumental"}:
                         continue
 
             filtered.append(track)
@@ -2066,6 +2081,7 @@ class RecommendationService:
         strategy: str,
         limit: int = 16,
         strict_real_only: bool = False,
+        vocal_preference: Optional[str] = None,
     ) -> List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]]:
         """
         Stage 6: Rerank candidates enforcing duplicate elimination, artist caps,
@@ -2121,6 +2137,54 @@ class RecommendationService:
             )
 
         real_pool = [item for item in pool if _is_verified_real(item)]
+        req_vocal_norm = str(vocal_preference or "").strip().lower()
+
+        def _item_vocal_status(item_tuple) -> str:
+            return str(item_tuple[5].get("vocal_status") or "unknown").strip().lower()
+
+        # Vocal-aware seeding & balancing
+        if req_vocal_norm in {"mixed", "both"}:
+            voc_items = [it for it in pool if _item_vocal_status(it) in {"vocal", "mixed"}]
+            inst_items = [it for it in pool if _item_vocal_status(it) == "instrumental"]
+            v_i, i_i = 0, 0
+            while len(selected) < limit and (v_i < len(voc_items) or i_i < len(inst_items)):
+                if v_i < len(voc_items):
+                    _try_add(voc_items[v_i], max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
+                    v_i += 1
+                if len(selected) >= limit:
+                    break
+                if i_i < len(inst_items):
+                    _try_add(inst_items[i_i], max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
+                    i_i += 1
+        elif req_vocal_norm == "vocal":
+            strict_voc = [it for it in pool if _item_vocal_status(it) == "vocal"]
+            for item in strict_voc:
+                if len(selected) >= limit:
+                    break
+                _try_add(item, max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None))
+        elif req_vocal_norm in {"", "any", "all"}:
+            # Avoid an all-instrumental slate when vocal tracks are eligible
+            voc_items = [it for it in pool if _item_vocal_status(it) in {"vocal", "mixed"}]
+            inst_items = [it for it in pool if _item_vocal_status(it) == "instrumental"]
+            if voc_items and inst_items and limit >= 3:
+                target_voc = min(max(2, limit // 3), len(voc_items))
+                target_inst = min(max(2, limit // 3), len(inst_items))
+                v_added = 0
+                i_added = 0
+                v_i = 0
+                i_i = 0
+                while len(selected) < limit and (v_added < target_voc or i_added < target_inst) and (v_i < len(voc_items) or i_i < len(inst_items)):
+                    if v_added < target_voc and v_i < len(voc_items):
+                        if _try_add(voc_items[v_i], max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None)):
+                            v_added += 1
+                        v_i += 1
+                    if len(selected) >= limit:
+                        break
+                    if i_added < target_inst and i_i < len(inst_items):
+                        if _try_add(inst_items[i_i], max_per_artist=1, max_per_subgenre=(2 if strategy == "m7_v2" else None)):
+                            i_added += 1
+                        i_i += 1
+
         real_seed_cap = (
             min(4, limit)
             if (not strict_real_only and (mode == "cultural_exploration" or (target_ind_region and target_ind_region != "global_english")))
@@ -2370,6 +2434,7 @@ class RecommendationService:
             strategy=strategy,
             limit=rec_limit,
             strict_real_only=bool(req.strict_real_only),
+            vocal_preference=req.vocal_preference,
         )
 
         # Stage 8: Grounded explanation generation
@@ -2548,6 +2613,7 @@ class RecommendationService:
                 "subgenre": t.get("subgenre") or track_genre,
                 "mood_tags": list(t.get("mood_tags") or []),
                 "language": t.get("language"),
+                "vocal_status": str(t.get("vocal_status") or "unknown"),
                 "region": track_region,
                 "duration_ms": int(t.get("duration_ms", 180000)),
                 "duration_sec": t.get("duration_sec") or round(int(t.get("duration_ms", 180000)) / 1000.0, 2),

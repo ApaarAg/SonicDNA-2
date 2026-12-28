@@ -1,17 +1,38 @@
 {
   "schema_version": "1.0.0",
-  "catalog_id": "sonicdna_real_music_catalog_v1",
-  "generated_at_utc": "2026-12-26T17:10:17.949269+00:00",
-  "source_policy": "internet_archive_cc0_pdm_ccby_only_no_nc_no_nd_no_spotify",
-  "region_provenance": "not_specified_by_source",
-  "feature_provenance": "dsp_measured_from_real_audio",
-  "non_inferable_from_audio": [
-    "lyrical_importance",
-    "familiarity_preference",
-    "cultural_openness",
-    "language_preference"
-  ],
-  "track_count": 24,
+  "generated_at_utc": "2026-12-28T04:12:40.853471+00:00",
+  "stats": {
+    "exists": true,
+    "catalog_path": "C:\\Users\\apaar\\.gemini\\antigravity\\scratch\\SonicDNA-2-wt-m111-vocal\\backend\\data\\real_music_catalog.json",
+    "schema_version": "1.0.0",
+    "generated_at_utc": "2026-12-28T04:12:40.853471+00:00",
+    "total_records": 24,
+    "playable_count": 24,
+    "by_availability_state": {
+      "verified_playable": 24,
+      "verified_preview_only": 0,
+      "metadata_only": 0,
+      "temporarily_unavailable": 0,
+      "rights_unverified": 0,
+      "quarantined": 0
+    },
+    "by_source_id": {
+      "internet_archive": 24
+    },
+    "by_license_id": {
+      "CC-BY-3.0": 12,
+      "CC-BY-4.0": 8,
+      "CC0-1.0": 4
+    },
+    "by_vocal_status": {
+      "instrumental": 21,
+      "vocal": 3
+    },
+    "validation_error_count": 0
+  },
+  "source_statuses": {},
+  "quarantined_summary": {},
+  "validation_errors": [],
   "tracks": [
     {
       "track_id": "real_cat_01",
@@ -122,7 +143,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_02",
@@ -233,7 +255,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_03",
@@ -344,7 +367,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_04",
@@ -455,7 +479,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_05",
@@ -566,7 +591,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_06",
@@ -677,7 +703,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_07",
@@ -788,7 +815,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_08",
@@ -899,7 +927,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_09",
@@ -1010,7 +1039,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_10",
@@ -1121,7 +1151,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_11",
@@ -1232,7 +1263,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_12",
@@ -1343,7 +1375,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_13",
@@ -1454,7 +1487,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_14",
@@ -1565,7 +1599,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_15",
@@ -1676,7 +1711,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "vocal"
     },
     {
       "track_id": "real_cat_16",
@@ -1787,7 +1823,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "vocal"
     },
     {
       "track_id": "real_cat_17",
@@ -1898,7 +1935,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "vocal"
     },
     {
       "track_id": "real_cat_18",
@@ -2009,7 +2047,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_19",
@@ -2120,7 +2159,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_20",
@@ -2231,7 +2271,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_21",
@@ -2342,7 +2383,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_22",
@@ -2453,7 +2495,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_23",
@@ -2564,7 +2607,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     },
     {
       "track_id": "real_cat_24",
@@ -2675,7 +2719,8 @@
         "cultural_openness",
         "language_preference"
       ],
-      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0."
+      "provenance_note": "All DSP metrics are computed directly from decoded PCM audio waveforms using NumPy STFT, HPSS, onset-flux autocorrelation, and 12-bin chroma analysis. Non-inferable dimensions (lyrical_importance, familiarity_preference, cultural_openness, language_preference) are NEVER fabricated from audio and explicitly carry feature_confidence = 0.0.",
+      "vocal_status": "instrumental"
     }
   ]
 }
