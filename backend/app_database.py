@@ -1244,6 +1244,10 @@ def find_user_by_display_name(display_name: str) -> Optional[dict]:
         }
 
 
+class SpotifyAccountConflictError(ValueError):
+    """Raised when a Spotify account ID is already linked to a different SonicDNA user."""
+
+
 def get_user_by_spotify_id(spotify_user_id: str) -> Optional[dict]:
     """Fetch user dict by their connected Spotify User ID."""
     if not spotify_user_id:
@@ -1271,9 +1275,13 @@ def get_or_create_user_from_spotify(
 ) -> dict:
     """
     Find existing user by Spotify ID or email, or provision a new User record via SQLAlchemy.
-    Never duplicates user accounts.
+    Never duplicates user accounts or silently overwrites a different Spotify link.
     """
-    existing_by_spotify = get_user_by_spotify_id(spotify_user_id)
+    clean_spotify_id = (spotify_user_id or "").strip()
+    if not clean_spotify_id:
+        raise ValueError("spotify_user_id is required.")
+
+    existing_by_spotify = get_user_by_spotify_id(clean_spotify_id)
     if existing_by_spotify:
         with SessionLocal() as db:
             user = db.query(User).filter(User.id == existing_by_spotify["id"]).first()
@@ -1292,6 +1300,16 @@ def get_or_create_user_from_spotify(
         with SessionLocal() as db:
             existing_user = db.query(User).filter(func.lower(User.email) == normalized_email).first()
             if existing_user:
+                existing_conn = db.query(SpotifyConnection).filter(SpotifyConnection.user_id == existing_user.id).first()
+                if (
+                    existing_conn
+                    and existing_conn.spotify_user_id
+                    and not str(existing_conn.spotify_user_id).startswith("demo:")
+                    and existing_conn.spotify_user_id != clean_spotify_id
+                ):
+                    raise SpotifyAccountConflictError(
+                        "This SonicDNA account is already linked to a different Spotify account."
+                    )
                 existing_user.last_seen = _utcnow()
                 if display_name and not existing_user.display_name:
                     existing_user.display_name = display_name.strip()
@@ -1307,11 +1325,11 @@ def get_or_create_user_from_spotify(
                 }
 
     new_id = str(uuid.uuid4())
-    name = (display_name or "").strip() or f"Spotify User {spotify_user_id[:6]}"
+    name = (display_name or "").strip() or f"Spotify User {clean_spotify_id[:6]}"
     with SessionLocal() as db:
         user = User(
             id=new_id,
-            email=normalized_email or f"spotify+{spotify_user_id}@sonicdna.local",
+            email=normalized_email or f"spotify+{clean_spotify_id}@sonicdna.local",
             display_name=name,
             created_at=_utcnow(),
             last_seen=_utcnow(),
@@ -1393,6 +1411,20 @@ def save_spotify_connection(
     encrypted_access = encrypt_token(access_token)
 
     with SessionLocal() as db:
+        if not str(spotify_user_id).startswith("demo:"):
+            conflict = (
+                db.query(SpotifyConnection)
+                .filter(
+                    SpotifyConnection.spotify_user_id == spotify_user_id,
+                    SpotifyConnection.user_id != user_id,
+                )
+                .first()
+            )
+            if conflict:
+                raise SpotifyAccountConflictError(
+                    "This Spotify account is already linked to another SonicDNA user."
+                )
+
         existing = db.query(SpotifyConnection).filter(SpotifyConnection.user_id == user_id).first()
         if existing:
             persisted_refresh = _decrypt_persisted_spotify_token(existing.refresh_token)
