@@ -931,3 +931,293 @@ class PlaybackService:
                 rec["track_id"] = tid
             return self.resolve_track(rec, user_id=user_id)
         return self.resolve_by_id(str(track_id or "").strip(), user_id=user_id)
+
+
+_VERSION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("live", re.compile(r"(?:\b|\(|\[)(?:live|concert|session|unplugged|at\s+[a-z0-9\s]+festival)(?:\b|\)|\])", re.I)),
+    ("remix", re.compile(r"(?:\b|\(|\[)(?:remix|rework|vip\s*mix|club\s*mix|dub\s*mix|edit\s+mix)(?:\b|\)|\])", re.I)),
+    ("acoustic", re.compile(r"(?:\b|\(|\[)(?:acoustic|stripped)(?:\b|\)|\])", re.I)),
+    ("cover", re.compile(r"(?:\b|\(|\[)(?:cover|tribute\s+to)(?:\b|\)|\])", re.I)),
+    ("instrumental", re.compile(r"(?:\b|\(|\[)(?:instrumental|karaoke|backing\s+track)(?:\b|\)|\])", re.I)),
+    ("radio_edit", re.compile(r"(?:\b|\(|\[)(?:radio\s+edit|clean\s+edit)(?:\b|\)|\])", re.I)),
+)
+
+
+def _detect_recording_version(record: Dict[str, Any]) -> str:
+    """
+    Detect normalized recording version (`original`, `live`, `acoustic`, `remix`,
+    `cover`, `instrumental`, `radio_edit`). Uses `music_providers.detect_recording_version`
+    when available, with deterministic local fallback.
+    """
+    explicit = str(record.get("recording_version") or record.get("version") or "").strip().lower()
+    if explicit:
+        return explicit
+
+    try:
+        import music_providers  # local optional import
+
+        detector = getattr(music_providers, "detect_recording_version", None)
+        if callable(detector):
+            detected = detector(record)
+            if isinstance(detected, str) and detected.strip():
+                return detected.strip().lower()
+    except Exception:
+        pass
+
+    title = str(record.get("track_name") or record.get("title") or record.get("name") or "")
+    subtitle = str(record.get("subtitle") or record.get("version_tag") or "")
+    blob = f"{title} {subtitle}".strip()
+    for label, pattern in _VERSION_PATTERNS:
+        if pattern.search(blob):
+            return label
+    return "original"
+
+
+def _pin_youtube_nocookie_embed_url(url: Optional[str]) -> Optional[str]:
+    """
+    Validate and domain-pin a YouTube embed URL strictly to
+    `https://www.youtube-nocookie.com/embed/{videoId}`.
+    """
+    if not url or not str(url).strip():
+        return None
+    raw = str(url).strip()
+    if not _is_valid_youtube_embed_url(raw):
+        return None
+    parsed = urlsplit(raw)
+    match = _YOUTUBE_EMBED_ID_RE.match(parsed.path or "")
+    if not match:
+        return None
+    video_id = match.group(1)
+    return f"https://www.youtube-nocookie.com/embed/{video_id}"
+
+
+def _verify_youtube_embed_reachable(embed_url: str, timeout_sec: float = 2.0) -> bool:
+    """Best-effort embed reachability check when `verify_embed=True`."""
+    import urllib.error
+    import urllib.request
+
+    parsed = urlsplit(embed_url)
+    match = _YOUTUBE_EMBED_ID_RE.match(parsed.path or "")
+    if not match:
+        return False
+    video_id = match.group(1)
+    oembed_url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+    req = urllib.request.Request(oembed_url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return 200 <= int(getattr(resp, "status", 200)) < 400
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError):
+        return False
+
+
+def _is_music_youtube_link(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    parsed = urlsplit(str(url).strip())
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    return host in {"music.youtube.com", "www.music.youtube.com"}
+
+
+def select_playback_route(
+    track: Dict[str, Any],
+    *,
+    verify_embed: bool = False,
+) -> Dict[str, Any]:
+    """
+    Select deterministic playback route for a track following M11.3 priority:
+      1) matched `local_catalog` recording -> `local_audio`
+      2) `jamendo` direct CC audio URL -> `jamendo_stream`
+      3) `youtube_embed` (`youtube-nocookie.com/embed/{videoId}` domain-pinned) -> `youtube_embed`
+      4) discovery-only `music.youtube.com` link -> `external_handoff`
+      5) otherwise -> `unavailable`
+
+    Never silently replaces a song with a different recording version (`live` vs `original`, etc.).
+    """
+    record = dict(track or {})
+    tid = str(record.get("track_id") or record.get("id") or record.get("asset_id") or "unknown").strip()
+    source_id = str(record.get("source_id") or record.get("provider_id") or record.get("provider") or "").strip() or None
+    provider_id = str(record.get("provider_id") or record.get("provider") or source_id or "").strip().lower()
+    license_id = str(record.get("license_id") or record.get("license") or "").strip() or None
+    detected_version = _detect_recording_version(record)
+
+    # 0. Spotify / blocked license / quarantined fail-closed guard
+    spotify_err = _detect_spotify_contamination(record)
+    blocked_lic_err = _detect_blocked_license(
+        [license_id, record.get("license_url"), record.get("usage_rights"), record.get("license")]
+    )
+    declared_state = str(record.get("availability_state") or record.get("availability") or "").strip().lower()
+    if spotify_err or blocked_lic_err or declared_state == "quarantined" or bool(record.get("quarantined")):
+        return {
+            "track_id": tid,
+            "route": "unavailable",
+            "playable": False,
+            "playback_mode": None,
+            "availability_state": "quarantined",
+            "playback_url": None,
+            "embed_url": None,
+            "external_url": None,
+            "recording_version": detected_version,
+            "source_id": source_id,
+            "license_id": license_id,
+            "error_reason": spotify_err or blocked_lic_err or "quarantined_record",
+        }
+
+    # 0b. Recording version integrity guard (never silently swap live/remix/cover/acoustic for original)
+    requested_version = str(
+        record.get("requested_version") or record.get("expected_version") or record.get("target_version") or ""
+    ).strip().lower()
+    if requested_version and requested_version != detected_version:
+        return {
+            "track_id": tid,
+            "route": "unavailable",
+            "playable": False,
+            "playback_mode": None,
+            "availability_state": "metadata_only",
+            "playback_url": None,
+            "embed_url": None,
+            "external_url": None,
+            "recording_version": detected_version,
+            "source_id": source_id,
+            "license_id": license_id,
+            "error_reason": f"recording_version_mismatch:expected={requested_version},actual={detected_version}",
+        }
+
+    if declared_state in {"rights_unverified", "temporarily_unavailable"}:
+        return {
+            "track_id": tid,
+            "route": "unavailable",
+            "playable": False,
+            "playback_mode": None,
+            "availability_state": declared_state,
+            "playback_url": None,
+            "embed_url": None,
+            "external_url": None,
+            "recording_version": detected_version,
+            "source_id": source_id,
+            "license_id": license_id,
+            "error_reason": str(record.get("error_reason") or declared_state),
+        }
+
+    raw_external = str(record.get("external_url") or record.get("source_url") or "").strip() or None
+    safe_external = _sanitize_public_external_url(raw_external)
+
+    # 1) Matched local_catalog recording -> local_audio
+    local_candidate = (
+        record.get("local_audio_url")
+        or record.get("playback_url")
+        or record.get("audio_url")
+        or record.get("url")
+    )
+    is_local_source = (
+        provider_id == "local_catalog"
+        or str(record.get("source") or "").strip().lower() == "local_catalog"
+        or str(record.get("asset_class") or "").strip().lower() == "verified_real_recording"
+        or (local_candidate and str(local_candidate).strip().startswith(("/real-audio/", "/audio/", "audio/")))
+    )
+    if is_local_source and local_candidate:
+        cand_str = str(local_candidate).strip()
+        canonical_lic = _canonicalize_allowed_license(license_id, record.get("license_url"))
+        svc = PlaybackService(verify_disk_assets=False)
+        kind, _, url_err = svc._validate_candidate_url(cand_str)
+        if kind != "invalid" and url_err is None and (canonical_lic is not None or kind == "local"):
+            return {
+                "track_id": tid,
+                "route": "local_audio",
+                "playable": True,
+                "playback_mode": "direct_audio",
+                "availability_state": declared_state if declared_state in PLAYABLE_STATES else "verified_playable",
+                "playback_url": cand_str,
+                "embed_url": None,
+                "external_url": safe_external,
+                "recording_version": detected_version,
+                "source_id": source_id or "local_catalog",
+                "license_id": canonical_lic or license_id,
+                "error_reason": None,
+            }
+
+    # 2) Jamendo direct CC audio URL -> jamendo_stream
+    jamendo_candidate = record.get("audio_url") or record.get("playback_url") or record.get("stream_url") or record.get("url")
+    is_jamendo = (
+        provider_id == "jamendo"
+        or "jamendo" in str(record.get("provenance") or "").lower()
+        or "jamendo" in str(source_id or "").lower()
+    )
+    if is_jamendo and jamendo_candidate:
+        cand_str = str(jamendo_candidate).strip()
+        canonical_lic = _canonicalize_allowed_license(license_id, record.get("license_url"))
+        if canonical_lic is not None and _validate_public_http_url(cand_str) is None:
+            return {
+                "track_id": tid,
+                "route": "jamendo_stream",
+                "playable": True,
+                "playback_mode": "direct_audio",
+                "availability_state": declared_state if declared_state in PLAYABLE_STATES else "verified_playable",
+                "playback_url": cand_str,
+                "embed_url": None,
+                "external_url": safe_external,
+                "recording_version": detected_version,
+                "source_id": source_id or "jamendo",
+                "license_id": canonical_lic,
+                "error_reason": None,
+            }
+
+    # 3) YouTube embed (domain-pinned to youtube-nocookie.com/embed/{videoId}) -> youtube_embed
+    raw_embed = str(record.get("embed_url") or "").strip() or None
+    pinned_embed = _pin_youtube_nocookie_embed_url(raw_embed)
+    if pinned_embed is not None:
+        embed_ok = True
+        if verify_embed:
+            if record.get("embed_verified") is False:
+                embed_ok = False
+            elif record.get("embed_verified") is True:
+                embed_ok = True
+            else:
+                embed_ok = _verify_youtube_embed_reachable(pinned_embed)
+        if embed_ok:
+            return {
+                "track_id": tid,
+                "route": "youtube_embed",
+                "playable": True,
+                "playback_mode": "youtube_embed",
+                "availability_state": declared_state if declared_state in PLAYABLE_STATES else "verified_playable",
+                "playback_url": None,
+                "embed_url": pinned_embed,
+                "external_url": safe_external,
+                "recording_version": detected_version,
+                "source_id": source_id or "youtube_embed",
+                "license_id": license_id,
+                "error_reason": None,
+            }
+
+    # 4) Discovery-only music.youtube.com link -> external_handoff
+    if safe_external and (_is_music_youtube_link(safe_external) or str(record.get("playback_mode") or "").strip().lower() == "external_handoff"):
+        return {
+            "track_id": tid,
+            "route": "external_handoff",
+            "playable": False,
+            "playback_mode": "external_handoff",
+            "availability_state": "metadata_only",
+            "playback_url": None,
+            "embed_url": None,
+            "external_url": safe_external,
+            "recording_version": detected_version,
+            "source_id": source_id,
+            "license_id": license_id,
+            "error_reason": "discovery_only_external_handoff",
+        }
+
+    # 5) Otherwise -> unavailable
+    return {
+        "track_id": tid,
+        "route": "unavailable",
+        "playable": False,
+        "playback_mode": None,
+        "availability_state": "metadata_only" if declared_state == "metadata_only" else "unavailable",
+        "playback_url": None,
+        "embed_url": None,
+        "external_url": safe_external,
+        "recording_version": detected_version,
+        "source_id": source_id,
+        "license_id": license_id,
+        "error_reason": "no_eligible_playback_route",
+    }

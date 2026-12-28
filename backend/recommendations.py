@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 import uuid
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -2817,13 +2818,104 @@ def _normalize_profile_dims_map(profile_dims: Optional[Mapping[str, Any]]) -> Di
     return out
 
 
+_VOCAL_CLASSES_5: frozenset[str] = frozenset({
+    "vocal",
+    "instrumental",
+    "minimal_vocal",
+    "mixed",
+    "unknown",
+})
+
+_VOCAL_PREFERENCES_5: frozenset[str] = frozenset({
+    "vocal",
+    "instrumental",
+    "minimal_vocal",
+    "mixed",
+    "any",
+})
+
+_MINIMAL_VOCAL_KEYWORDS: Tuple[str, ...] = (
+    "minimal vocal",
+    "light vocal",
+    "vocalise",
+    "wordless",
+    "chant",
+    "spoken",
+)
+
+_MIXED_VOCAL_KEYWORDS: Tuple[str, ...] = (
+    "duet",
+    "feat.",
+    "ft.",
+    "mixed vocal",
+    "vocal & instrumental",
+)
+
+_VERSION_PATTERNS_RECS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("live", re.compile(r"(?:\b|\(|\[)(?:live|concert|session|unplugged)(?:\b|\)|\])", re.I)),
+    ("remix", re.compile(r"(?:\b|\(|\[)(?:remix|rework|vip\s*mix|club\s*mix|dub\s*mix)(?:\b|\)|\])", re.I)),
+    ("acoustic", re.compile(r"(?:\b|\(|\[)(?:acoustic|stripped)(?:\b|\)|\])", re.I)),
+    ("cover", re.compile(r"(?:\b|\(|\[)(?:cover|tribute\s+to)(?:\b|\)|\])", re.I)),
+    ("instrumental", re.compile(r"(?:\b|\(|\[)(?:instrumental|karaoke|backing\s+track)(?:\b|\)|\])", re.I)),
+    ("radio_edit", re.compile(r"(?:\b|\(|\[)(?:radio\s+edit|clean\s+edit)(?:\b|\)|\])", re.I)),
+)
+
+
+def _detect_recording_version_recs(raw: Mapping[str, Any]) -> str:
+    explicit = str(raw.get("recording_version") or raw.get("version") or "").strip().lower()
+    if explicit:
+        return explicit
+    try:
+        import music_providers
+
+        detector = getattr(music_providers, "detect_recording_version", None)
+        if callable(detector):
+            val = detector(dict(raw))
+            if isinstance(val, str) and val.strip():
+                return val.strip().lower()
+    except Exception:
+        pass
+    title = str(raw.get("track_name") or raw.get("title") or raw.get("name") or "")
+    subtitle = str(raw.get("subtitle") or raw.get("version_tag") or "")
+    blob = f"{title} {subtitle}".strip()
+    for label, pat in _VERSION_PATTERNS_RECS:
+        if pat.search(blob):
+            return label
+    return "original"
+
+
 def _classify_provider_vocal_status(
     raw: Mapping[str, Any],
     dims_16d: Mapping[str, float],
+    *,
+    vocal_classifier: Optional[Any] = None,
 ) -> str:
+    """
+    5-class vocal classifier (`vocal`, `instrumental`, `minimal_vocal`, `mixed`, `unknown`).
+    Never defaults `unknown` to `instrumental`.
+    """
+    if callable(vocal_classifier):
+        try:
+            custom = str(vocal_classifier(dict(raw)) or "").strip().lower()
+            if custom in _VOCAL_CLASSES_5:
+                return custom
+        except Exception:
+            pass
+
     explicit = str(raw.get("vocal_status") or "").strip().lower()
-    if explicit in {"instrumental", "vocal", "mixed"}:
+    if explicit in _VOCAL_CLASSES_5:
         return explicit
+
+    try:
+        import music_providers
+
+        mp_cls = getattr(music_providers, "classify_vocal_status", None)
+        if callable(mp_cls):
+            val = str(mp_cls(dict(raw)) or "").strip().lower()
+            if val in _VOCAL_CLASSES_5:
+                return val
+    except Exception:
+        pass
 
     lang = str(raw.get("language") or "").strip().lower()
     if lang == "instrumental":
@@ -2837,35 +2929,442 @@ def _classify_provider_vocal_status(
     ]).lower()
     if any(kw in text_blob for kw in _INST_KEYWORDS):
         return "instrumental"
+    if any(kw in text_blob for kw in _MINIMAL_VOCAL_KEYWORDS):
+        return "minimal_vocal"
+    if any(kw in text_blob for kw in _MIXED_VOCAL_KEYWORDS):
+        return "mixed"
+
+    # Only infer from vocal_vs_instrumental if explicit 16D or audio_features were supplied
+    raw_dims = raw.get("dimensions_16d") or raw.get("dimensions")
+    raw_feats = raw.get("audio_features") or raw.get("track_features")
+    has_explicit_vvi = isinstance(raw_dims, Mapping) and ("vocal_vs_instrumental" in raw_dims)
+    has_vocal_feats = isinstance(raw_feats, Mapping) and (
+        "instrumentalness" in raw_feats or "speechiness" in raw_feats or "vocal_vs_instrumental" in raw_feats
+    )
+    if not has_explicit_vvi and not has_vocal_feats:
+        return "unknown"
 
     vvi = _clamp01(dims_16d.get("vocal_vs_instrumental", 0.5))
-    if vvi <= 0.32:
+    if vvi <= 0.28:
         return "instrumental"
-    if vvi <= 0.50:
+    if vvi <= 0.44:
+        return "minimal_vocal"
+    if vvi <= 0.56:
         return "mixed"
     return "vocal"
 
 
-def merge_and_score_provider_tracks(
-    provider_tracks: Sequence[Any],
-    profile_dims: Optional[Mapping[str, Any]],
+# ── Confidence-Weighted Multi-Signal User Feedback (M11.3) ───────────────────
+
+_FEEDBACK_LOCK = threading.RLock()
+_USER_FEEDBACK_STORE: Dict[str, List[Dict[str, Any]]] = {}
+_USER_VOCAL_PREF_STORE: Dict[str, str] = {}
+
+_FEEDBACK_SIGNAL_CONFIG: Dict[str, Dict[str, Any]] = {
+    "like": {"weight": 0.22, "confidence": 0.95, "half_life_days": 45.0, "is_explicit": True},
+    "more_like_this": {"weight": 0.20, "confidence": 0.92, "half_life_days": 45.0, "is_explicit": True},
+    "playlist_add": {"weight": 0.18, "confidence": 0.90, "half_life_days": 45.0, "is_explicit": True},
+    "save": {"weight": 0.18, "confidence": 0.90, "half_life_days": 45.0, "is_explicit": True},
+    "replay": {"weight": 0.15, "confidence": 0.80, "half_life_days": 30.0, "is_explicit": False},
+    "completed_listen": {"weight": 0.12, "confidence": 0.75, "half_life_days": 30.0, "is_explicit": False},
+    "manual_search": {"weight": 0.10, "confidence": 0.65, "half_life_days": 21.0, "is_explicit": True},
+    "skip": {"weight": -0.04, "confidence": 0.35, "half_life_days": 14.0, "is_explicit": False},
+    "dislike": {"weight": -0.45, "confidence": 1.00, "half_life_days": 90.0, "is_explicit": True},
+    "less_like_this": {"weight": -0.40, "confidence": 0.95, "half_life_days": 90.0, "is_explicit": True},
+    "vocal_preference": {"weight": 0.0, "confidence": 1.00, "half_life_days": 180.0, "is_explicit": True},
+}
+
+
+def clear_user_feedback_store(user_id: Optional[str] = None) -> None:
+    """Clear in-memory M11.3 feedback state (all users or a specific `user_id`)."""
+    with _FEEDBACK_LOCK:
+        if user_id is None:
+            _USER_FEEDBACK_STORE.clear()
+            _USER_VOCAL_PREF_STORE.clear()
+        else:
+            uid = str(user_id).strip()
+            _USER_FEEDBACK_STORE.pop(uid, None)
+            _USER_VOCAL_PREF_STORE.pop(uid, None)
+
+
+def record_user_feedback_signal(
+    user_id: str,
+    *,
+    signal_kind: str,
+    track_id: Optional[str] = None,
+    track_name: Optional[str] = None,
+    artist_name: Optional[str] = None,
     vocal_preference: Optional[str] = None,
-    limit: int = 12,
+    context_tag: Optional[str] = None,
+    track_features: Optional[Mapping[str, Any]] = None,
+    confidence: Optional[float] = None,
+    timestamp: Optional[datetime.datetime] = None,
+    persist_db: bool = True,
+) -> Dict[str, Any]:
+    """
+    Record a confidence-weighted multi-signal feedback event strictly isolated to `user_id`.
+    Supports: `like`, `dislike`, `skip`, `replay`, `completed_listen`, `playlist_add`,
+    `manual_search`, and explicit `vocal_preference`.
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        raise ValueError("user_id must be non-empty")
+
+    sig = str(signal_kind or "").strip().lower()
+    if sig not in _FEEDBACK_SIGNAL_CONFIG:
+        raise ValueError(f"Unsupported signal_kind: {signal_kind}")
+
+    cfg = _FEEDBACK_SIGNAL_CONFIG[sig]
+    eff_conf = _clamp01(confidence, cfg["confidence"]) if confidence is not None else cfg["confidence"]
+    ts = timestamp or _utcnow_naive()
+    if ts.tzinfo is not None:
+        ts = ts.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+    eff_vocal_pref: Optional[str] = None
+    if sig == "vocal_preference" or vocal_preference is not None:
+        raw_vp = str(
+            vocal_preference
+            or (track_features or {}).get("vocal_preference")
+            or ""
+        ).strip().lower()
+        if raw_vp in _VOCAL_PREFERENCES_5:
+            eff_vocal_pref = raw_vp
+
+    event_id = str(uuid.uuid4())
+    tid = str(track_id or ("__vocal_pref__" if sig == "vocal_preference" else "")).strip()
+    tname = str(track_name or ("Vocal Preference" if sig == "vocal_preference" else "Unknown Track")).strip()
+    aname = str(artist_name or "Unknown Artist").strip()
+    feats_dict = dict(track_features) if isinstance(track_features, Mapping) else {}
+    if eff_vocal_pref:
+        feats_dict["vocal_preference"] = eff_vocal_pref
+
+    record = {
+        "event_id": event_id,
+        "user_id": uid,
+        "signal_kind": sig,
+        "track_id": tid,
+        "track_name": tname,
+        "artist_name": aname,
+        "vocal_preference": eff_vocal_pref,
+        "context_tag": context_tag,
+        "track_features": feats_dict,
+        "confidence": eff_conf,
+        "created_at": ts,
+    }
+
+    with _FEEDBACK_LOCK:
+        _USER_FEEDBACK_STORE.setdefault(uid, []).append(record)
+        if eff_vocal_pref is not None:
+            _USER_VOCAL_PREF_STORE[uid] = eff_vocal_pref
+
+    if persist_db and tid:
+        try:
+            app_database.record_preference_feedback(
+                user_id=uid,
+                track_id=tid,
+                track_name=tname,
+                artist_name=aname,
+                signal_kind=sig,
+                is_explicit=bool(cfg["is_explicit"]),
+                context_tag=context_tag,
+                track_features=feats_dict or None,
+            )
+        except Exception:
+            pass
+
+    return {
+        "event_id": event_id,
+        "user_id": uid,
+        "signal_kind": sig,
+        "track_id": tid,
+        "vocal_preference": eff_vocal_pref,
+        "confidence": eff_conf,
+        "created_at": ts.isoformat(),
+    }
+
+
+def _parse_event_dt(raw_dt: Any, fallback: datetime.datetime) -> datetime.datetime:
+    if isinstance(raw_dt, datetime.datetime):
+        if raw_dt.tzinfo is not None:
+            return raw_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        return raw_dt
+    if isinstance(raw_dt, str) and raw_dt.strip():
+        try:
+            parsed = datetime.datetime.fromisoformat(raw_dt.strip().replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+            return parsed
+        except ValueError:
+            pass
+    return fallback
+
+
+def get_user_feedback_adjustments(
+    user_id: str,
+    track_ids: Sequence[str] = (),
+    *,
+    db: Optional[Session] = None,
+    now: Optional[datetime.datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Compute confidence-weighted, exponentially time-decayed per-track and per-artist
+    adjustments strictly for `user_id` (no cross-user leakage).
+    A single `skip` NEVER permanently suppresses/buries a track.
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {
+            "user_id": "",
+            "track_adjustments": {},
+            "artist_adjustments": {},
+            "vocal_preference": None,
+            "suppressed_track_ids": [],
+            "event_count": 0,
+        }
+
+    ref_now = now or _utcnow_naive()
+    if ref_now.tzinfo is not None:
+        ref_now = ref_now.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+    with _FEEDBACK_LOCK:
+        mem_events = list(_USER_FEEDBACK_STORE.get(uid, []))
+        vocal_pref = _USER_VOCAL_PREF_STORE.get(uid)
+
+    events: List[Dict[str, Any]] = list(mem_events)
+    seen_event_ids: Set[str] = {str(e.get("event_id") or "") for e in mem_events if e.get("event_id")}
+
+    # Optionally merge DB events strictly filtered by user_id == uid
+    if db is not None:
+        fb_model = _get_optional_model("PreferenceFeedbackEvent")
+        if fb_model is not None:
+            try:
+                rows = db.query(fb_model).filter(fb_model.user_id == uid).all()
+                for r in rows:
+                    eid = str(getattr(r, "id", "") or "")
+                    if eid and eid in seen_event_ids:
+                        continue
+                    feats = _parse_json_obj(getattr(r, "track_features_json", None))
+                    events.append({
+                        "event_id": eid,
+                        "user_id": uid,
+                        "signal_kind": getattr(r, "signal_kind", None),
+                        "track_id": getattr(r, "track_id", None),
+                        "track_name": getattr(r, "track_name", None),
+                        "artist_name": getattr(r, "artist_name", None),
+                        "vocal_preference": feats.get("vocal_preference"),
+                        "track_features": feats,
+                        "confidence": None,
+                        "created_at": getattr(r, "created_at", None),
+                    })
+                    if feats.get("vocal_preference") in _VOCAL_PREFERENCES_5:
+                        vocal_pref = str(feats["vocal_preference"])
+            except Exception:
+                pass
+
+    target_ids = {str(tid).strip() for tid in (track_ids or ()) if str(tid).strip()}
+    per_track: Dict[str, Dict[str, Any]] = {}
+    artist_scores: Dict[str, float] = {}
+
+    for ev in events:
+        if str(ev.get("user_id") or "").strip() != uid:
+            continue
+        sig = str(ev.get("signal_kind") or "").strip().lower()
+        cfg = _FEEDBACK_SIGNAL_CONFIG.get(sig)
+        if cfg is None:
+            continue
+
+        if ev.get("vocal_preference") in _VOCAL_PREFERENCES_5:
+            vocal_pref = str(ev["vocal_preference"])
+        if sig == "vocal_preference":
+            continue
+
+        ev_dt = _parse_event_dt(ev.get("created_at"), ref_now)
+        age_days = max(0.0, (ref_now - ev_dt).total_seconds() / 86400.0)
+        half_life = float(cfg["half_life_days"])
+        decay = math.exp(-math.log(2.0) * age_days / max(1.0, half_life))
+        conf = _clamp01(ev.get("confidence"), cfg["confidence"])
+        delta = float(cfg["weight"]) * conf * decay
+
+        tid = str(ev.get("track_id") or "").strip()
+        if tid:
+            entry = per_track.setdefault(tid, {
+                "score_delta": 0.0,
+                "confidence_sum": 0.0,
+                "event_count": 0,
+                "skip_count": 0,
+                "dislike_count": 0,
+                "positive_count": 0,
+                "signals": {},
+            })
+            entry["score_delta"] += delta
+            entry["confidence_sum"] += conf * decay
+            entry["event_count"] += 1
+            entry["signals"][sig] = entry["signals"].get(sig, 0) + 1
+            if sig == "skip":
+                entry["skip_count"] += 1
+            elif sig in {"dislike", "less_like_this"}:
+                entry["dislike_count"] += 1
+            elif cfg["weight"] > 0:
+                entry["positive_count"] += 1
+
+        art_key = str(ev.get("artist_name") or "").strip().lower()
+        if art_key and art_key != "unknown artist":
+            if sig != "skip":
+                artist_scores[art_key] = max(-0.20, min(0.15, artist_scores.get(art_key, 0.0) + delta * 0.25))
+
+    track_adjustments: Dict[str, Dict[str, Any]] = {}
+    suppressed_ids: List[str] = []
+
+    all_tids = target_ids | set(per_track.keys())
+    for tid in all_tids:
+        raw_entry = per_track.get(tid)
+        if raw_entry is None:
+            continue
+        skips = raw_entry["skip_count"]
+        dislikes = raw_entry["dislike_count"]
+        positives = raw_entry["positive_count"]
+        raw_delta = raw_entry["score_delta"]
+
+        # Single skip NEVER permanently suppresses or buries a track
+        if dislikes == 0 and skips == 1 and positives == 0:
+            bounded_delta = max(-0.015, raw_delta)
+            suppressed = False
+        else:
+            suppressed = bool(dislikes > 0 or (skips >= 3 and positives == 0 and raw_delta <= -0.03))
+            bounded_delta = max(-0.60, min(0.35, raw_delta))
+
+        if suppressed:
+            suppressed_ids.append(tid)
+
+        track_adjustments[tid] = {
+            "score_delta": round(bounded_delta, 4),
+            "confidence": round(min(1.0, raw_entry["confidence_sum"] / max(1, raw_entry["event_count"])), 4),
+            "suppressed": suppressed,
+            "skip_count": skips,
+            "dislike_count": dislikes,
+            "positive_count": positives,
+            "signals": dict(raw_entry["signals"]),
+        }
+
+    return {
+        "user_id": uid,
+        "track_adjustments": track_adjustments,
+        "artist_adjustments": {k: round(v, 4) for k, v in artist_scores.items()},
+        "vocal_preference": vocal_pref,
+        "suppressed_track_ids": sorted(suppressed_ids),
+        "event_count": len(events),
+    }
+
+
+# ── 6-Stage Source-Independent Recommendation Ensemble (M11.3) ───────────────
+
+
+def discover_candidates(
+    sources: Sequence[Any] | Mapping[str, Sequence[Any]],
+    *,
+    query: Optional[str] = None,
+    limit_per_source: int = 25,
+    router: Optional[Any] = None,
+    registry: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Normalize external discovery tracks (`ProviderTrack` dicts) through SonicDNA's
-    deduplication, vocal/instrumental classification, 16D affinity scoring, and
-    diversity pipeline while preserving `availability_state`, `playback_mode`,
-    `embed_url`, and `external_url`.
+    Stage 1: Discover and gather raw candidate records from heterogeneous sources
+    without applying any provider-based score or priority bias.
     """
-    capped_limit = max(1, min(50, int(limit or 12)))
-    norm_profile = _normalize_profile_dims_map(profile_dims)
-    req_vocal = str(vocal_preference or "").strip().lower() or None
+    gathered: List[Dict[str, Any]] = []
+    cap = max(1, int(limit_per_source or 25))
 
+    if isinstance(sources, Mapping):
+        for src_name, items in sources.items():
+            for raw in list(items or ())[:cap]:
+                coerced = _coerce_provider_dict(raw)
+                if coerced is not None:
+                    coerced.setdefault("provider_id", str(src_name))
+                    coerced.setdefault("source_id", str(src_name))
+                    gathered.append(coerced)
+        return gathered
+
+    # Sequence of track dicts OR provider_ids when `query` is provided
+    provider_ids: List[str] = []
+    for item in sources or ():
+        if isinstance(item, str):
+            provider_ids.append(item.strip())
+        else:
+            coerced = _coerce_provider_dict(item)
+            if coerced is not None:
+                gathered.append(coerced)
+
+    if provider_ids and query:
+        q_str = str(query).strip()
+        if "local_catalog" in provider_ids:
+            try:
+                loaded = load_real_catalog(include_invalid=False, include_extended=True)
+                for row in list(loaded.get("tracks") or [])[:cap]:
+                    d = dict(row)
+                    d.setdefault("provider_id", "local_catalog")
+                    d.setdefault("source_id", "local_catalog")
+                    gathered.append(d)
+            except Exception:
+                pass
+
+        ext_pids = [p for p in provider_ids if p != "local_catalog"]
+        if ext_pids:
+            eff_router = router
+            eff_registry = registry
+            if eff_router is None and eff_registry is None:
+                try:
+                    import music_providers
+
+                    r_get = getattr(music_providers, "get_default_router", None)
+                    if callable(r_get):
+                        eff_router = r_get()
+                    else:
+                        reg_get = getattr(music_providers, "get_default_registry", None)
+                        if callable(reg_get):
+                            eff_registry = reg_get()
+                except Exception:
+                    pass
+
+            if eff_router is not None and callable(getattr(eff_router, "search", None)):
+                try:
+                    res = eff_router.search(q_str, limit=cap)
+                    items = res.get("tracks", []) if isinstance(res, Mapping) else (getattr(res, "tracks", None) or res or [])
+                    for it in items:
+                        coerced = _coerce_provider_dict(it)
+                        if coerced is not None:
+                            gathered.append(coerced)
+                except Exception:
+                    pass
+            elif eff_registry is not None and callable(getattr(eff_registry, "search_all", None)):
+                try:
+                    res = eff_registry.search_all(q_str, provider_ids=ext_pids, limit=cap)
+                    items = res.get("tracks", []) if isinstance(res, Mapping) else (res or [])
+                    for it in items:
+                        coerced = _coerce_provider_dict(it)
+                        if coerced is not None:
+                            gathered.append(coerced)
+                except Exception:
+                    pass
+
+    return gathered
+
+
+def normalize_candidates(
+    raw_candidates: Sequence[Any],
+    *,
+    vocal_classifier: Optional[Any] = None,
+    version_detector: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Stage 2: Normalize heterogeneous candidates into canonical 16D SonicDNA records,
+    enforce 5-class vocal classification (never defaulting `unknown` to `instrumental`),
+    detect recording versions, pin safe YouTube embed URLs, and deduplicate without
+    collapsing distinct recording versions.
+    """
     dedup_by_id: Dict[str, Dict[str, Any]] = {}
-    dedup_by_name: Dict[Tuple[str, str], str] = {}
+    dedup_by_key: Dict[Tuple[str, str, str], str] = {}
 
-    for item in provider_tracks or ():
+    for item in raw_candidates or ():
         raw = _coerce_provider_dict(item)
         if not raw or _is_spotify_contaminated_provider_track(raw):
             continue
@@ -2878,15 +3377,20 @@ def merge_and_score_provider_tracks(
         provider_name = str(
             raw.get("provider_id") or raw.get("provider") or raw.get("source_id") or "external_discovery"
         ).strip()
-        video_id = str(raw.get("external_id") or raw.get("video_id") or "").strip()
+        ext_id = str(raw.get("external_id") or raw.get("video_id") or "").strip()
         track_id = str(
             raw.get("track_id")
             or raw.get("id")
-            or (f"{provider_name}:{video_id}" if video_id else f"{provider_name}:{hashlib.sha1(f'{artist_name}:{track_name}'.encode('utf-8')).hexdigest()[:12]}")
+            or (
+                f"{provider_name}:{ext_id}"
+                if ext_id
+                else f"{provider_name}:{hashlib.sha1(f'{artist_name}:{track_name}'.encode('utf-8')).hexdigest()[:12]}"
+            )
         ).strip()
 
         raw_dims = raw.get("dimensions_16d") or raw.get("dimensions")
-        if isinstance(raw_dims, Mapping) and raw_dims:
+        has_rich_features = bool(isinstance(raw_dims, Mapping) and raw_dims)
+        if has_rich_features:
             dims_16d = {dim: _clamp01(raw_dims.get(dim, 0.5)) for dim in DIMENSION_NAMES}
         else:
             feats = dict(raw.get("audio_features") or raw.get("track_features") or {})
@@ -2896,51 +3400,64 @@ def merge_and_score_provider_tracks(
                 feats["valence"] = raw.get("valence")
             if "tempo" not in feats and raw.get("tempo_bpm") is not None:
                 feats["tempo"] = raw.get("tempo_bpm")
+            has_rich_features = bool(feats)
             dims_16d = normalize_track_features_to_16d(feats)
 
-        vocal_status = _classify_provider_vocal_status(raw, dims_16d)
-        if vocal_status == "instrumental" and dims_16d.get("vocal_vs_instrumental", 0.5) > 0.32:
-            dims_16d["vocal_vs_instrumental"] = 0.18
-        elif vocal_status == "vocal" and dims_16d.get("vocal_vs_instrumental", 0.5) < 0.55:
-            dims_16d["vocal_vs_instrumental"] = 0.72
+        vocal_status = _classify_provider_vocal_status(raw, dims_16d, vocal_classifier=vocal_classifier)
+        if vocal_status == "instrumental" and dims_16d.get("vocal_vs_instrumental", 0.5) > 0.28:
+            dims_16d["vocal_vs_instrumental"] = 0.16
+        elif vocal_status == "minimal_vocal" and dims_16d.get("vocal_vs_instrumental", 0.5) > 0.44:
+            dims_16d["vocal_vs_instrumental"] = 0.36
+        elif vocal_status == "vocal" and dims_16d.get("vocal_vs_instrumental", 0.5) < 0.58:
+            dims_16d["vocal_vs_instrumental"] = 0.74
+
+        if callable(version_detector):
+            try:
+                rec_version = str(version_detector(dict(raw)) or "original").strip().lower()
+            except Exception:
+                rec_version = _detect_recording_version_recs(raw)
+        else:
+            rec_version = _detect_recording_version_recs(raw)
 
         raw_embed_url = str(raw.get("embed_url") or "").strip()
-        embed_url = (
-            raw_embed_url
-            if raw_embed_url
-            and re.match(r"^https://www\.(?:youtube-nocookie|youtube)\.com/embed/[A-Za-z0-9_-]{6,32}(?:[?#].*)?$", raw_embed_url)
-            else None
+        embed_match = re.match(
+            r"^https://www\.(?:youtube-nocookie|youtube)\.com/embed/([A-Za-z0-9_-]{6,32})(?:[?#].*)?$",
+            raw_embed_url,
         )
+        embed_url = f"https://www.youtube-nocookie.com/embed/{embed_match.group(1)}" if embed_match else None
         external_url = str(raw.get("external_url") or raw.get("source_url") or "").strip() or None
+        local_audio_url = str(raw.get("local_audio_url") or "").strip() or None
+        direct_audio_url = str(raw.get("audio_url") or raw.get("playback_url") or raw.get("stream_url") or "").strip() or None
+
         playback_mode = str(raw.get("playback_mode") or "").strip() or (
-            "youtube_embed" if embed_url else "external_handoff"
+            "direct_audio"
+            if (local_audio_url or direct_audio_url)
+            else ("youtube_embed" if embed_url else "external_handoff")
         )
         if playback_mode == "youtube_embed" and not embed_url:
             playback_mode = "external_handoff"
+
         avail_state = str(raw.get("availability_state") or "").strip() or (
-            "verified_playable" if playback_mode == "youtube_embed" and embed_url else "metadata_only"
+            "verified_playable"
+            if (playback_mode in {"youtube_embed", "direct_audio"} and (embed_url or local_audio_url or direct_audio_url))
+            else "metadata_only"
         )
         is_playable = bool(
             raw.get("playable")
             if raw.get("playable") is not None
-            else (playback_mode == "youtube_embed" and bool(embed_url))
+            else (playback_mode in {"youtube_embed", "direct_audio"} and bool(embed_url or local_audio_url or direct_audio_url))
         )
 
-        # Vocal preference filtering
-        vvi = _clamp01(dims_16d.get("vocal_vs_instrumental", 0.5))
-        if req_vocal == "instrumental" and vocal_status != "instrumental":
-            continue
-        if req_vocal == "minimal_vocal" and (vocal_status == "vocal" or vvi > 0.50):
-            continue
-        if req_vocal == "vocal" and vocal_status not in {"vocal", "mixed"}:
-            continue
+        # Feature/metadata confidence (strictly provider-independent)
+        conf_signals = [
+            1.0 if has_rich_features else 0.35,
+            1.0 if vocal_status != "unknown" else 0.45,
+            1.0 if raw.get("tempo_bpm") is not None or raw.get("bpm") is not None else 0.5,
+            1.0 if raw.get("genre") else 0.5,
+        ]
+        metadata_confidence = round(sum(conf_signals) / len(conf_signals), 4)
 
-        sim_16d, dim_matches = RecommendationService._compute_16d_similarity(norm_profile, dims_16d)
-        match_score = RecommendationService._compute_match_score(sim_16d, 0.0)
-        if playback_mode == "youtube_embed" and embed_url:
-            match_score = min(99, match_score + 2)
-
-        normalized = {
+        normalized: Dict[str, Any] = {
             "id": track_id,
             "track_id": track_id,
             "track_name": track_name,
@@ -2950,72 +3467,373 @@ def merge_and_score_provider_tracks(
             "album": raw.get("album"),
             "language": str(raw.get("language") or ("Instrumental" if vocal_status == "instrumental" else "Unspecified")),
             "vocal_status": vocal_status,
+            "recording_version": rec_version,
             "mood_tags": list(raw.get("mood_tags") or []),
             "duration_sec": float(raw["duration_sec"]) if raw.get("duration_sec") is not None else None,
-            "tempo_bpm": int(round(float(raw["tempo_bpm"]))) if raw.get("tempo_bpm") is not None else None,
+            "tempo_bpm": int(round(float(raw.get("tempo_bpm") or raw.get("bpm"))))
+            if (raw.get("tempo_bpm") is not None or raw.get("bpm") is not None)
+            else None,
             "provider": provider_name,
+            "provider_id": provider_name,
             "source_id": str(raw.get("source_id") or provider_name),
             "provenance": str(raw.get("provenance") or f"{provider_name}_discovery"),
+            "license_id": raw.get("license_id") or raw.get("license"),
+            "license_url": raw.get("license_url"),
+            "asset_class": raw.get("asset_class"),
             "availability_state": avail_state,
             "playback_mode": playback_mode,
             "embed_url": embed_url,
             "external_url": external_url,
+            "local_audio_url": local_audio_url,
+            "audio_url": direct_audio_url,
+            "playback_url": direct_audio_url or local_audio_url,
             "playable": is_playable,
-            "playback_url": None,
-            "audio_url": None,
             "dimensions_16d": dims_16d,
             "dimensions": dict(dims_16d),
-            "alignment_16d": round(sim_16d, 4),
-            "match_score": int(match_score),
-            "matched_dimensions": [d for d, _ in dim_matches[:3]],
-            "source": "external_discovery",
+            "metadata_confidence": metadata_confidence,
+            "source": str(raw.get("source") or ("local_catalog" if provider_name == "local_catalog" else "external_discovery")),
         }
 
-        name_key = (artist_name.lower(), track_name.lower())
-        existing_id = dedup_by_id.get(track_id) or (
-            dedup_by_id.get(dedup_by_name[name_key]) if name_key in dedup_by_name else None
+        name_key = (artist_name.lower(), track_name.lower(), rec_version)
+        existing = dedup_by_id.get(track_id) or (
+            dedup_by_id.get(dedup_by_key[name_key]) if name_key in dedup_by_key else None
         )
-        if existing_id is not None:
-            new_rank = (1 if playback_mode == "youtube_embed" else 0, normalized["match_score"])
-            old_rank = (1 if existing_id.get("playback_mode") == "youtube_embed" else 0, existing_id.get("match_score", 0))
+        if existing is not None:
+            new_rank = (1 if normalized["playable"] else 0, normalized["metadata_confidence"])
+            old_rank = (1 if existing.get("playable") else 0, existing.get("metadata_confidence", 0.0))
             if new_rank <= old_rank:
                 continue
-            old_id = existing_id["track_id"]
-            dedup_by_id.pop(old_id, None)
+            dedup_by_id.pop(existing["track_id"], None)
 
         dedup_by_id[track_id] = normalized
-        dedup_by_name[name_key] = track_id
+        dedup_by_key[name_key] = track_id
 
-    ranked = sorted(
-        dedup_by_id.values(),
+    return list(dedup_by_id.values())
+
+
+def _vocal_compatibility_score(vocal_status: str, vocal_preference: str) -> float:
+    vs = str(vocal_status or "unknown").strip().lower()
+    pref = str(vocal_preference or "any").strip().lower()
+    if pref in {"", "any", "all"}:
+        return 1.0
+    table: Dict[str, Dict[str, float]] = {
+        "vocal": {"vocal": 1.0, "mixed": 0.72, "unknown": 0.45, "minimal_vocal": 0.25, "instrumental": 0.05},
+        "instrumental": {"instrumental": 1.0, "minimal_vocal": 0.40, "unknown": 0.35, "mixed": 0.15, "vocal": 0.05},
+        "minimal_vocal": {"minimal_vocal": 1.0, "instrumental": 0.85, "mixed": 0.60, "unknown": 0.45, "vocal": 0.15},
+        "mixed": {"mixed": 1.0, "vocal": 0.82, "instrumental": 0.82, "minimal_vocal": 0.75, "unknown": 0.50},
+    }
+    return table.get(pref, {}).get(vs, 0.50)
+
+
+def score_musical_relevance(
+    candidates: Sequence[Mapping[str, Any]],
+    profile_dims: Optional[Mapping[str, Any]],
+    *,
+    mood: Optional[str] = None,
+    genres: Sequence[str] = (),
+    energy_target: Optional[float] = None,
+    tempo_target: Optional[float] = None,
+    vocal_preference: Optional[str] = "any",
+    feedback_adjustments: Optional[Mapping[str, Any]] = None,
+    seen_track_ids: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Stage 3: Strictly provider-independent musical relevance scoring.
+    `provider_id` / `source_id` / `playback_mode` NEVER receive any musical score bonus.
+    """
+    norm_profile = _normalize_profile_dims_map(profile_dims)
+    mood_norm = RecommendationService._normalize_mood(mood)
+    req_genres = {str(g).strip().lower() for g in (genres or ()) if str(g).strip()}
+    req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+    seen_set = {str(x).strip().lower() for x in (seen_track_ids or set()) if str(x).strip()}
+
+    fb_tracks = (feedback_adjustments or {}).get("track_adjustments") or {}
+    fb_artists = (feedback_adjustments or {}).get("artist_adjustments") or {}
+    if req_vocal == "any" and (feedback_adjustments or {}).get("vocal_preference"):
+        req_vocal = str(feedback_adjustments["vocal_preference"]).strip().lower()
+
+    scored: List[Dict[str, Any]] = []
+    for item in candidates or ():
+        tr = dict(item)
+        dims_16d = tr.get("dimensions_16d") or {d: 0.5 for d in DIMENSION_NAMES}
+
+        # 1. 16D Sonic DNA similarity (0.55)
+        sim_16d, dim_matches = RecommendationService._compute_16d_similarity(norm_profile, dims_16d)
+
+        # 2. Mood / genre / tempo / energy / instrumentation fit (0.22)
+        mood_fit_raw = RecommendationService._compute_mood_fit(tr, mood_norm) if mood_norm else 0.0
+        mood_component = _clamp01(0.55 + mood_fit_raw)
+
+        genre_blob = f"{tr.get('genre', '')} {tr.get('subgenre', '')}".lower()
+        genre_component = 0.65
+        if req_genres:
+            genre_component = 1.0 if any(g in genre_blob for g in req_genres) else 0.30
+
+        energy_component = 0.70
+        if energy_target is not None:
+            t_energy = _clamp01(dims_16d.get("energy", 0.5))
+            energy_component = max(0.0, 1.0 - abs(t_energy - _clamp01(energy_target)))
+
+        tempo_component = 0.70
+        if tempo_target is not None and tr.get("tempo_bpm") is not None:
+            bpm_diff = abs(float(tr["tempo_bpm"]) - float(tempo_target))
+            tempo_component = max(0.0, 1.0 - (bpm_diff / 80.0))
+
+        fit_component = (
+            0.35 * mood_component
+            + 0.25 * genre_component
+            + 0.20 * energy_component
+            + 0.20 * tempo_component
+        )
+
+        # 3. 5-class vocal compatibility (0.13)
+        vocal_comp = _vocal_compatibility_score(tr.get("vocal_status", "unknown"), req_vocal)
+
+        # 4. Novelty (0.05)
+        tid = str(tr.get("track_id") or tr.get("id") or "").strip()
+        novelty_comp = 0.25 if tid.lower() in seen_set else 0.85
+
+        # 5. Confidence (0.05) — metadata completeness only, never provider_id
+        conf_comp = _clamp01(tr.get("metadata_confidence", 0.65))
+
+        # 6. User feedback adjustments
+        fb_entry = fb_tracks.get(tid) or {}
+        fb_delta = float(fb_entry.get("score_delta", 0.0))
+        art_key = str(tr.get("artist_name") or "").strip().lower()
+        art_delta = float(fb_artists.get(art_key, 0.0))
+
+        musical_score = (
+            0.55 * sim_16d
+            + 0.22 * fit_component
+            + 0.13 * vocal_comp
+            + 0.05 * novelty_comp
+            + 0.05 * conf_comp
+            + fb_delta
+            + art_delta
+        )
+        musical_score = max(0.0, min(1.0, musical_score))
+        match_score = max(1, min(99, int(round(musical_score * 100))))
+
+        tr["alignment_16d"] = round(sim_16d, 4)
+        tr["musical_score"] = round(musical_score, 4)
+        tr["match_score"] = match_score
+        tr["vocal_compatibility"] = round(vocal_comp, 4)
+        tr["matched_dimensions"] = [d for d, _ in dim_matches[:3]]
+        tr["feedback_suppressed"] = bool(fb_entry.get("suppressed", False))
+        scored.append(tr)
+
+    scored.sort(
         key=lambda t: (
-            1 if t.get("playback_mode") == "youtube_embed" and t.get("embed_url") else 0,
-            t.get("match_score", 0),
+            t.get("musical_score", 0.0),
             t.get("alignment_16d", 0.0),
+            t.get("track_name", ""),
         ),
         reverse=True,
     )
+    return scored
 
-    # Diversity pass: cap at 2 tracks per artist first, then fill if needed
+
+def select_diverse_candidates(
+    scored_candidates: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = 12,
+    vocal_preference: Optional[str] = "any",
+    max_per_artist: int = 2,
+    max_per_subgenre: int = 3,
+) -> List[Dict[str, Any]]:
+    """
+    Stage 4: Select diverse candidates while allowing the same artist to produce
+    both vocal and instrumental tracks when matching.
+    """
+    capped_limit = max(1, min(50, int(limit or 12)))
+    req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+    pool = [dict(c) for c in (scored_candidates or ()) if not c.get("feedback_suppressed")]
+
     selected: List[Dict[str, Any]] = []
     selected_ids: Set[str] = set()
-    artist_counts: Dict[str, int] = {}
+    # Track per-(artist, vocal_bucket) so an artist can contribute both vocal and instrumental tracks
+    artist_vocal_counts: Dict[Tuple[str, str], int] = {}
+    subgenre_counts: Dict[str, int] = {}
 
-    for t in ranked:
+    def _vocal_bucket(tr: Mapping[str, Any]) -> str:
+        vs = str(tr.get("vocal_status") or "unknown").strip().lower()
+        return "instrumental" if vs in {"instrumental", "minimal_vocal"} else "vocal"
+
+    def _try_pick(tr: Dict[str, Any], enforce_subgenre: bool = True) -> bool:
+        tid = str(tr.get("track_id") or "").strip()
+        if tid in selected_ids:
+            return False
+        art_key = str(tr.get("artist_name") or "").strip().lower()
+        v_bucket = _vocal_bucket(tr)
+        if artist_vocal_counts.get((art_key, v_bucket), 0) >= max(1, max_per_artist):
+            return False
+        sub_key = str(tr.get("subgenre") or tr.get("genre") or "indie").strip().lower()
+        if enforce_subgenre and subgenre_counts.get(sub_key, 0) >= max(1, max_per_subgenre):
+            return False
+        selected.append(tr)
+        selected_ids.add(tid)
+        artist_vocal_counts[(art_key, v_bucket)] = artist_vocal_counts.get((art_key, v_bucket), 0) + 1
+        subgenre_counts[sub_key] = subgenre_counts.get(sub_key, 0) + 1
+        return True
+
+    if req_vocal in {"mixed", "both"}:
+        voc = [t for t in pool if _vocal_bucket(t) == "vocal"]
+        inst = [t for t in pool if _vocal_bucket(t) == "instrumental"]
+        vi, ii = 0, 0
+        while len(selected) < capped_limit and (vi < len(voc) or ii < len(inst)):
+            if vi < len(voc):
+                _try_pick(voc[vi])
+                vi += 1
+            if len(selected) < capped_limit and ii < len(inst):
+                _try_pick(inst[ii])
+                ii += 1
+
+    for tr in pool:
         if len(selected) >= capped_limit:
             break
-        art_key = str(t.get("artist_name") or "").strip().lower()
-        if artist_counts.get(art_key, 0) < 2:
-            selected.append(t)
-            selected_ids.add(t["track_id"])
-            artist_counts[art_key] = artist_counts.get(art_key, 0) + 1
+        _try_pick(tr, enforce_subgenre=True)
 
     if len(selected) < capped_limit:
-        for t in ranked:
+        for tr in pool:
             if len(selected) >= capped_limit:
                 break
-            if t["track_id"] not in selected_ids:
-                selected.append(t)
-                selected_ids.add(t["track_id"])
+            _try_pick(tr, enforce_subgenre=False)
+
+    if len(selected) < capped_limit:
+        for tr in pool:
+            if len(selected) >= capped_limit:
+                break
+            tid = str(tr.get("track_id") or "").strip()
+            if tid not in selected_ids:
+                selected.append(tr)
+                selected_ids.add(tid)
 
     return selected
+
+
+def filter_playback_eligibility(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    require_playable: bool = False,
+    allow_external_handoff: bool = True,
+    vocal_preference: Optional[str] = "any",
+    strict_vocal_filter: bool = False,
+    verify_embed: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Stage 5: Filter candidates by playback eligibility & vocal constraints using
+    `playback_service.select_playback_route` (never masquerading unplayable tracks).
+    """
+    from playback_service import select_playback_route
+
+    req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+    eligible: List[Dict[str, Any]] = []
+
+    for item in candidates or ():
+        tr = dict(item)
+        if tr.get("feedback_suppressed"):
+            continue
+
+        if strict_vocal_filter and req_vocal not in {"any", "all", "mixed", "both"}:
+            vs = str(tr.get("vocal_status") or "unknown").strip().lower()
+            vvi = _clamp01((tr.get("dimensions_16d") or {}).get("vocal_vs_instrumental", 0.5))
+            if req_vocal == "instrumental" and vs != "instrumental":
+                continue
+            if req_vocal == "minimal_vocal" and vs not in {"instrumental", "minimal_vocal"} and vvi > 0.44:
+                continue
+            if req_vocal == "vocal" and vs not in {"vocal", "mixed"}:
+                continue
+
+        route_info = select_playback_route(tr, verify_embed=verify_embed)
+        route = route_info.get("route")
+        if route_info.get("availability_state") in {"quarantined", "rights_unverified"}:
+            continue
+        if require_playable and not route_info.get("playable"):
+            continue
+        if not allow_external_handoff and route == "external_handoff":
+            continue
+
+        tr["playback_route"] = route
+        tr["playable"] = bool(route_info.get("playable"))
+        tr["playback_mode"] = route_info.get("playback_mode") or tr.get("playback_mode")
+        tr["playback_url"] = route_info.get("playback_url")
+        tr["embed_url"] = route_info.get("embed_url")
+        tr["external_url"] = route_info.get("external_url") or tr.get("external_url")
+        tr["availability_state"] = route_info.get("availability_state") or tr.get("availability_state")
+        eligible.append(tr)
+
+    return eligible
+
+
+def deliver_recommendations(
+    eligible_candidates: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = 12,
+    profile_dims: Optional[Mapping[str, Any]] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Stage 6: Package final recommendation slate with observability distributions
+    (source/route/vocal distributions are reported for diagnostics only).
+    """
+    capped_limit = max(1, min(50, int(limit or 12)))
+    tracks = [dict(t) for t in list(eligible_candidates or ())[:capped_limit]]
+
+    source_dist: Dict[str, int] = {}
+    route_dist: Dict[str, int] = {}
+    vocal_dist: Dict[str, int] = {}
+    for t in tracks:
+        src = str(t.get("provider_id") or t.get("provider") or t.get("source") or "unknown")
+        rt = str(t.get("playback_route") or t.get("playback_mode") or "unknown")
+        vs = str(t.get("vocal_status") or "unknown")
+        source_dist[src] = source_dist.get(src, 0) + 1
+        route_dist[rt] = route_dist.get(rt, 0) + 1
+        vocal_dist[vs] = vocal_dist.get(vs, 0) + 1
+
+    return {
+        "tracks": tracks,
+        "track_count": len(tracks),
+        "shortfall": len(tracks) < capped_limit,
+        "source_distribution": source_dist,
+        "route_distribution": route_dist,
+        "vocal_distribution": vocal_dist,
+        "profile_dimensions_used": bool(profile_dims),
+        "metadata": dict(metadata or {}),
+    }
+
+
+def merge_and_score_provider_tracks(
+    provider_tracks: Sequence[Any],
+    profile_dims: Optional[Mapping[str, Any]],
+    vocal_preference: Optional[str] = None,
+    limit: int = 12,
+) -> List[Dict[str, Any]]:
+    """
+    Normalize external discovery tracks (`ProviderTrack` dicts) through SonicDNA's
+    6-stage source-independent ensemble while preserving `availability_state`,
+    `playback_mode`, `embed_url`, and `external_url`.
+    """
+    capped_limit = max(1, min(50, int(limit or 12)))
+    req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+
+    normalized = normalize_candidates(provider_tracks)
+    scored = score_musical_relevance(
+        normalized,
+        profile_dims,
+        vocal_preference=req_vocal,
+    )
+    eligible = filter_playback_eligibility(
+        scored,
+        require_playable=False,
+        allow_external_handoff=True,
+        vocal_preference=req_vocal,
+        strict_vocal_filter=(req_vocal != "any"),
+    )
+    diverse = select_diverse_candidates(
+        eligible,
+        limit=capped_limit,
+        vocal_preference=req_vocal,
+        max_per_artist=2,
+    )
+    delivered = deliver_recommendations(diverse, limit=capped_limit, profile_dims=profile_dims)
+    return delivered["tracks"]
