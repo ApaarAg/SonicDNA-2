@@ -3458,6 +3458,19 @@ def normalize_candidates(
         ]
         metadata_confidence = round(sum(conf_signals) / len(conf_signals), 4)
 
+        raw_bucket = str(raw.get("discovery_bucket") or "").strip().lower()
+        if raw_bucket in _VALID_DISCOVERY_BUCKETS:
+            discovery_bucket = raw_bucket
+        elif raw.get("is_classic") or raw.get("song_category") == "classic_vocal_song":
+            discovery_bucket = "classic"
+        else:
+            discovery_bucket = "standard"
+
+        raw_reasons = raw.get("personalization_reasons")
+        personalization_reasons: List[str] = [
+            str(r).strip() for r in (raw_reasons or ()) if str(r).strip()
+        ] if isinstance(raw_reasons, (list, tuple)) else []
+
         normalized: Dict[str, Any] = {
             "id": track_id,
             "track_id": track_id,
@@ -3498,6 +3511,9 @@ def normalize_candidates(
             "dimensions_16d": dims_16d,
             "dimensions": dict(dims_16d),
             "metadata_confidence": metadata_confidence,
+            "discovery_bucket": discovery_bucket,
+            "personalization_reasons": personalization_reasons,
+            "hidden_gem_score": raw.get("hidden_gem_score"),
             "source": str(raw.get("source") or ("local_catalog" if provider_name == "local_catalog" else "external_discovery")),
         }
 
@@ -3784,18 +3800,30 @@ def deliver_recommendations(
     (source/route/vocal distributions are reported for diagnostics only).
     """
     capped_limit = max(1, min(50, int(limit or 12)))
-    tracks = [dict(t) for t in list(eligible_candidates or ())[:capped_limit]]
+    tracks: List[Dict[str, Any]] = []
+    for t in list(eligible_candidates or ())[:capped_limit]:
+        td = dict(t)
+        bucket = str(td.get("discovery_bucket") or "").strip().lower()
+        td["discovery_bucket"] = bucket if bucket in _VALID_DISCOVERY_BUCKETS else "standard"
+        reasons = td.get("personalization_reasons")
+        td["personalization_reasons"] = [
+            str(r).strip() for r in (reasons or ()) if str(r).strip()
+        ] if isinstance(reasons, (list, tuple)) else []
+        tracks.append(td)
 
     source_dist: Dict[str, int] = {}
     route_dist: Dict[str, int] = {}
     vocal_dist: Dict[str, int] = {}
+    bucket_dist: Dict[str, int] = {}
     for t in tracks:
         src = str(t.get("provider_id") or t.get("provider") or t.get("source") or "unknown")
         rt = str(t.get("playback_route") or t.get("playback_mode") or "unknown")
         vs = str(t.get("vocal_status") or "unknown")
+        bk = str(t.get("discovery_bucket") or "standard")
         source_dist[src] = source_dist.get(src, 0) + 1
         route_dist[rt] = route_dist.get(rt, 0) + 1
         vocal_dist[vs] = vocal_dist.get(vs, 0) + 1
+        bucket_dist[bk] = bucket_dist.get(bk, 0) + 1
 
     return {
         "tracks": tracks,
@@ -3804,6 +3832,7 @@ def deliver_recommendations(
         "source_distribution": source_dist,
         "route_distribution": route_dist,
         "vocal_distribution": vocal_dist,
+        "bucket_distribution": bucket_dist,
         "profile_dimensions_used": bool(profile_dims),
         "metadata": dict(metadata or {}),
     }
@@ -3860,6 +3889,15 @@ def merge_and_score_provider_tracks(
 
 
 # ── M11.4 Default Real-Song-First Ranking Policy, Classics & 6 Feed Modes ────
+
+_VALID_DISCOVERY_BUCKETS: frozenset[str] = frozenset({
+    "latest_release",
+    "hidden_gem",
+    "core_match",
+    "trending",
+    "classic",
+    "standard",
+})
 
 _VALID_SONG_CATEGORIES: frozenset[str] = frozenset({
     "mainstream_vocal_song",
@@ -4719,6 +4757,390 @@ def discover_classic_tracks(
     }
 
 
+# ── M11.5 Personalized Compatible Artists, Hidden Gems & For-You Blending ──
+
+def _build_artist_dims(
+    *,
+    energy: float = 0.55,
+    emotional_valence: float = 0.55,
+    acoustic_vs_electronic: float = 0.50,
+    vocal_vs_instrumental: float = 0.85,
+    rhythmic_complexity: float = 0.55,
+    melodic_complexity: float = 0.65,
+    tempo_preference: float = 0.55,
+    lyrical_importance: float = 0.65,
+    cultural_openness: float = 0.55,
+    novelty_tolerance: float = 0.50,
+    atmospheric_preference: float = 0.55,
+    production_density: float = 0.55,
+) -> Dict[str, float]:
+    dims = {d: 0.5 for d in DIMENSION_NAMES}
+    dims.update({
+        "energy": energy,
+        "emotional_valence": emotional_valence,
+        "acoustic_vs_electronic": acoustic_vs_electronic,
+        "vocal_vs_instrumental": vocal_vs_instrumental,
+        "rhythmic_complexity": rhythmic_complexity,
+        "melodic_complexity": melodic_complexity,
+        "tempo_preference": tempo_preference,
+        "lyrical_importance": lyrical_importance,
+        "cultural_openness": cultural_openness,
+        "novelty_tolerance": novelty_tolerance,
+        "atmospheric_preference": atmospheric_preference,
+        "production_density": production_density,
+    })
+    return dims
+
+
+_FAMOUS_ARTIST_PROFILES: Tuple[Dict[str, Any], ...] = (
+    # Hindi / Bollywood / Indian Indie
+    {
+        "artist": "Arijit Singh",
+        "languages": ("hindi",),
+        "genres": ("bollywood", "romantic", "acoustic", "pop"),
+        "dims": _build_artist_dims(energy=0.42, emotional_valence=0.40, acoustic_vs_electronic=0.22, melodic_complexity=0.78, tempo_preference=0.40, lyrical_importance=0.86, cultural_openness=0.75, atmospheric_preference=0.68, production_density=0.40),
+    },
+    {
+        "artist": "A. R. Rahman",
+        "languages": ("hindi", "tamil", "telugu"),
+        "genres": ("bollywood", "soundtrack", "world", "electronic", "sufi"),
+        "dims": _build_artist_dims(energy=0.62, emotional_valence=0.58, acoustic_vs_electronic=0.48, melodic_complexity=0.88, rhythmic_complexity=0.74, cultural_openness=0.90, atmospheric_preference=0.78, production_density=0.72),
+    },
+    {
+        "artist": "Shreya Ghoshal",
+        "languages": ("hindi", "bengali", "tamil"),
+        "genres": ("bollywood", "romantic", "classical", "melodic"),
+        "dims": _build_artist_dims(energy=0.40, emotional_valence=0.52, acoustic_vs_electronic=0.20, melodic_complexity=0.86, tempo_preference=0.38, lyrical_importance=0.84, cultural_openness=0.78, production_density=0.38),
+    },
+    {
+        "artist": "Prateek Kuhad",
+        "languages": ("hindi", "english"),
+        "genres": ("indie", "acoustic", "folk", "singer-songwriter"),
+        "dims": _build_artist_dims(energy=0.32, emotional_valence=0.42, acoustic_vs_electronic=0.14, melodic_complexity=0.68, tempo_preference=0.34, lyrical_importance=0.88, novelty_tolerance=0.60, atmospheric_preference=0.72, production_density=0.24),
+    },
+    {
+        "artist": "The Local Train",
+        "languages": ("hindi",),
+        "genres": ("indie rock", "rock", "alternative", "hindi rock"),
+        "dims": _build_artist_dims(energy=0.74, emotional_valence=0.48, acoustic_vs_electronic=0.32, melodic_complexity=0.70, tempo_preference=0.66, lyrical_importance=0.80, cultural_openness=0.70, production_density=0.62),
+    },
+    # Regional Indian (Punjabi / Tamil / Telugu)
+    {
+        "artist": "Diljit Dosanjh",
+        "languages": ("punjabi", "hindi"),
+        "genres": ("punjabi", "pop", "bhangra", "hip-hop", "dance"),
+        "dims": _build_artist_dims(energy=0.84, emotional_valence=0.80, acoustic_vs_electronic=0.64, rhythmic_complexity=0.72, tempo_preference=0.78, cultural_openness=0.78, production_density=0.72),
+    },
+    {
+        "artist": "AP Dhillon",
+        "languages": ("punjabi", "hindi"),
+        "genres": ("punjabi", "synth-pop", "hip-hop", "r&b"),
+        "dims": _build_artist_dims(energy=0.72, emotional_valence=0.52, acoustic_vs_electronic=0.76, tempo_preference=0.68, atmospheric_preference=0.68, novelty_tolerance=0.64, production_density=0.66),
+    },
+    {
+        "artist": "Anirudh Ravichander",
+        "languages": ("tamil", "telugu", "hindi"),
+        "genres": ("kollywood", "electronic", "pop", "dance"),
+        "dims": _build_artist_dims(energy=0.88, emotional_valence=0.74, acoustic_vs_electronic=0.74, rhythmic_complexity=0.78, tempo_preference=0.82, cultural_openness=0.84, production_density=0.80),
+    },
+    # Electronic / Synth-Pop / Dance
+    {
+        "artist": "Daft Punk",
+        "languages": ("english",),
+        "genres": ("electronic", "house", "synth-pop", "dance"),
+        "dims": _build_artist_dims(energy=0.84, emotional_valence=0.66, acoustic_vs_electronic=0.92, vocal_vs_instrumental=0.58, rhythmic_complexity=0.76, tempo_preference=0.80, novelty_tolerance=0.72, atmospheric_preference=0.64, production_density=0.82),
+    },
+    {
+        "artist": "Fred again..",
+        "languages": ("english",),
+        "genres": ("electronic", "house", "uk garage", "indie electronic"),
+        "dims": _build_artist_dims(energy=0.82, emotional_valence=0.56, acoustic_vs_electronic=0.88, rhythmic_complexity=0.78, tempo_preference=0.78, novelty_tolerance=0.80, atmospheric_preference=0.76, production_density=0.76),
+    },
+    {
+        "artist": "Disclosure",
+        "languages": ("english",),
+        "genres": ("electronic", "house", "dance", "pop"),
+        "dims": _build_artist_dims(energy=0.82, emotional_valence=0.70, acoustic_vs_electronic=0.88, rhythmic_complexity=0.76, tempo_preference=0.78, novelty_tolerance=0.66, production_density=0.76),
+    },
+    {
+        "artist": "ODESZA",
+        "languages": ("english",),
+        "genres": ("electronic", "indie electronic", "chillwave", "ambient"),
+        "dims": _build_artist_dims(energy=0.72, emotional_valence=0.62, acoustic_vs_electronic=0.84, vocal_vs_instrumental=0.55, atmospheric_preference=0.88, novelty_tolerance=0.72, production_density=0.78),
+    },
+    # Indie / Alternative / Acoustic
+    {
+        "artist": "Tame Impala",
+        "languages": ("english",),
+        "genres": ("indie", "psychedelic", "electronic", "alternative"),
+        "dims": _build_artist_dims(energy=0.70, emotional_valence=0.54, acoustic_vs_electronic=0.70, melodic_complexity=0.74, rhythmic_complexity=0.68, novelty_tolerance=0.82, atmospheric_preference=0.84, production_density=0.76),
+    },
+    {
+        "artist": "Phoebe Bridgers",
+        "languages": ("english",),
+        "genres": ("indie", "folk", "acoustic", "singer-songwriter"),
+        "dims": _build_artist_dims(energy=0.28, emotional_valence=0.26, acoustic_vs_electronic=0.18, melodic_complexity=0.70, tempo_preference=0.32, lyrical_importance=0.92, novelty_tolerance=0.68, atmospheric_preference=0.82, production_density=0.28),
+    },
+    {
+        "artist": "Arctic Monkeys",
+        "languages": ("english",),
+        "genres": ("indie rock", "rock", "alternative"),
+        "dims": _build_artist_dims(energy=0.76, emotional_valence=0.52, acoustic_vs_electronic=0.32, rhythmic_complexity=0.70, tempo_preference=0.72, lyrical_importance=0.78, novelty_tolerance=0.64, production_density=0.62),
+    },
+    {
+        "artist": "Bon Iver",
+        "languages": ("english",),
+        "genres": ("indie", "folk", "ambient", "acoustic"),
+        "dims": _build_artist_dims(energy=0.34, emotional_valence=0.38, acoustic_vs_electronic=0.34, melodic_complexity=0.76, lyrical_importance=0.82, novelty_tolerance=0.84, atmospheric_preference=0.90, production_density=0.44),
+    },
+    # Classic Rock
+    {
+        "artist": "Queen",
+        "languages": ("english",),
+        "genres": ("classic rock", "rock", "pop rock"),
+        "dims": _build_artist_dims(energy=0.78, emotional_valence=0.62, acoustic_vs_electronic=0.32, melodic_complexity=0.88, lyrical_importance=0.78, production_density=0.74),
+    },
+    {
+        "artist": "Fleetwood Mac",
+        "languages": ("english",),
+        "genres": ("classic rock", "soft rock", "folk rock"),
+        "dims": _build_artist_dims(energy=0.52, emotional_valence=0.58, acoustic_vs_electronic=0.26, melodic_complexity=0.74, lyrical_importance=0.80, atmospheric_preference=0.66, production_density=0.50),
+    },
+    {
+        "artist": "Pink Floyd",
+        "languages": ("english",),
+        "genres": ("classic rock", "progressive rock", "psychedelic"),
+        "dims": _build_artist_dims(energy=0.48, emotional_valence=0.36, acoustic_vs_electronic=0.46, melodic_complexity=0.84, novelty_tolerance=0.82, atmospheric_preference=0.92, production_density=0.70),
+    },
+    # International Pop / R&B / Hip-Hop
+    {
+        "artist": "The Weeknd",
+        "languages": ("english",),
+        "genres": ("pop", "r&b", "synth-pop"),
+        "dims": _build_artist_dims(energy=0.72, emotional_valence=0.46, acoustic_vs_electronic=0.76, tempo_preference=0.68, atmospheric_preference=0.74, production_density=0.72),
+    },
+    {
+        "artist": "Dua Lipa",
+        "languages": ("english",),
+        "genres": ("pop", "dance", "disco", "electronic"),
+        "dims": _build_artist_dims(energy=0.84, emotional_valence=0.78, acoustic_vs_electronic=0.74, tempo_preference=0.78, production_density=0.72),
+    },
+    {
+        "artist": "Billie Eilish",
+        "languages": ("english",),
+        "genres": ("pop", "indie pop", "alternative", "electronic"),
+        "dims": _build_artist_dims(energy=0.38, emotional_valence=0.32, acoustic_vs_electronic=0.62, lyrical_importance=0.84, novelty_tolerance=0.74, atmospheric_preference=0.82, production_density=0.44),
+    },
+    {
+        "artist": "Taylor Swift",
+        "languages": ("english",),
+        "genres": ("pop", "singer-songwriter", "acoustic", "indie pop"),
+        "dims": _build_artist_dims(energy=0.58, emotional_valence=0.62, acoustic_vs_electronic=0.40, melodic_complexity=0.72, lyrical_importance=0.90, production_density=0.54),
+    },
+    {
+        "artist": "Kendrick Lamar",
+        "languages": ("english",),
+        "genres": ("hip-hop", "rap", "jazz rap"),
+        "dims": _build_artist_dims(energy=0.78, emotional_valence=0.44, acoustic_vs_electronic=0.56, rhythmic_complexity=0.88, lyrical_importance=0.94, novelty_tolerance=0.76, production_density=0.68),
+    },
+)
+
+
+def _extract_profile_16d_vector(profile_dims: Optional[Mapping[str, Any]]) -> Dict[str, float]:
+    """Normalize flat or nested `{dim: {'value': x}}` SonicDNA 16D dicts."""
+    if not isinstance(profile_dims, Mapping) or not profile_dims:
+        return {d: 0.5 for d in DIMENSION_NAMES}
+    raw = profile_dims.get("dimensions") if isinstance(profile_dims.get("dimensions"), Mapping) else profile_dims
+    vec: Dict[str, float] = {}
+    for d in DIMENSION_NAMES:
+        val = raw.get(d, 0.5)
+        if isinstance(val, Mapping):
+            val = val.get("value", 0.5)
+        vec[d] = _clamp01(val, 0.5)
+    return vec
+
+
+def _sonicdna_16d_similarity(vec_a: Mapping[str, float], vec_b: Mapping[str, float]) -> float:
+    """Compute bounded [0, 1] similarity between two 16D SonicDNA vectors."""
+    if not vec_a or not vec_b:
+        return 0.5
+    total_diff = 0.0
+    for d in DIMENSION_NAMES:
+        total_diff += abs(_clamp01(vec_a.get(d, 0.5)) - _clamp01(vec_b.get(d, 0.5)))
+    return max(0.0, min(1.0, 1.0 - (total_diff / max(1, len(DIMENSION_NAMES)))))
+
+
+def select_compatible_famous_artists(
+    profile_dims: Optional[Mapping[str, Any]],
+    *,
+    preferred_genres: Optional[Sequence[str]] = None,
+    preferred_languages: Optional[Sequence[str]] = None,
+    seed_artists: Optional[Sequence[str]] = None,
+    limit: int = 6,
+) -> List[str]:
+    """
+    Map a user's SonicDNA 16D test results plus language/genre affinity to
+    recognizable famous artists across international, Hindi, regional Indian,
+    electronic, classic rock, and indie catalogs.
+    """
+    capped_limit = max(1, min(20, int(limit or 6)))
+    user_vec = _extract_profile_16d_vector(profile_dims)
+
+    pref_langs = {
+        str(x).strip().lower()
+        for x in (preferred_languages or ())
+        if str(x).strip() and str(x).strip().lower() not in {"unspecified", "any", "all"}
+    }
+    pref_genres = {
+        str(x).strip().lower()
+        for x in (preferred_genres or ())
+        if str(x).strip()
+    }
+    seed_list = [str(x).strip() for x in (seed_artists or ()) if str(x).strip()]
+    seed_low = {s.lower() for s in seed_list}
+
+    elec_bias = user_vec.get("acoustic_vs_electronic", 0.5)
+    energy_bias = user_vec.get("energy", 0.5)
+    cultural_open = user_vec.get("cultural_openness", 0.5)
+    lang_pref = user_vec.get("language_preference", 0.5)
+
+    scored_artists: List[Tuple[float, str]] = []
+    for entry in _FAMOUS_ARTIST_PROFILES:
+        artist_name = str(entry["artist"])
+        art_langs = set(entry["languages"])
+        art_genres = set(entry["genres"])
+        sim = _sonicdna_16d_similarity(user_vec, entry["dims"])
+
+        lang_adj = 0.0
+        if pref_langs:
+            if art_langs & pref_langs:
+                lang_adj = 0.34
+            elif "english" in art_langs and cultural_open >= 0.65:
+                lang_adj = 0.02
+            else:
+                lang_adj = -0.18
+        else:
+            if lang_pref >= 0.68 and ("hindi" in art_langs or "punjabi" in art_langs or "tamil" in art_langs):
+                lang_adj = 0.10
+            elif lang_pref <= 0.32 and "english" in art_langs:
+                lang_adj = 0.08
+
+        genre_adj = 0.0
+        if pref_genres:
+            overlap = sum(1 for pg in pref_genres if any(pg in ag or ag in pg for ag in art_genres))
+            genre_adj = 0.24 if overlap > 0 else -0.06
+        else:
+            if elec_bias >= 0.68 and ({"electronic", "house", "synth-pop", "dance"} & art_genres):
+                genre_adj += 0.12
+            elif elec_bias <= 0.34 and ({"acoustic", "folk", "romantic", "singer-songwriter"} & art_genres):
+                genre_adj += 0.12
+            if energy_bias <= 0.38 and ({"indie", "acoustic", "romantic", "folk"} & art_genres):
+                genre_adj += 0.08
+
+        seed_adj = 0.28 if artist_name.lower() in seed_low else 0.0
+        total = sim + lang_adj + genre_adj + seed_adj
+        scored_artists.append((total, artist_name))
+
+    scored_artists.sort(key=lambda pair: (-pair[0], pair[1]))
+
+    selected: List[str] = []
+    seen_low: set[str] = set()
+    for s in seed_list:
+        if s.lower() not in seen_low:
+            selected.append(s)
+            seen_low.add(s.lower())
+    for _, name in scored_artists:
+        if len(selected) >= capped_limit:
+            break
+        if name.lower() not in seen_low:
+            selected.append(name)
+            seen_low.add(name.lower())
+    return selected[:capped_limit]
+
+
+def score_hidden_gem_candidate(
+    track: Mapping[str, Any],
+    profile_dims: Optional[Mapping[str, Any]],
+) -> float:
+    """
+    Score a candidate track [0.0, 1.0] as a personalized hidden gem:
+      - High 16D SonicDNA compatibility
+      - Moderate/lower popularity or indie/regional provenance
+      - Non-beat real-song classification
+    """
+    if not isinstance(track, Mapping):
+        return 0.0
+
+    cat = _classify_song_category(track)
+    if cat in _EXCLUDED_BY_DEFAULT_CATEGORIES:
+        return 0.0
+
+    vocal_status = str(track.get("vocal_status") or "unknown").strip().lower()
+    if vocal_status == "instrumental":
+        vocal_factor = 0.25
+    elif vocal_status in {"vocal", "mixed"}:
+        vocal_factor = 1.0
+    elif vocal_status == "minimal_vocal":
+        vocal_factor = 0.55
+    else:
+        vocal_factor = 0.65
+
+    user_vec = _extract_profile_16d_vector(profile_dims)
+    raw_dims = track.get("dimensions_16d") or track.get("dimensions")
+    if isinstance(raw_dims, Mapping) and raw_dims:
+        track_vec = _extract_profile_16d_vector(raw_dims)
+    else:
+        feats = dict(track.get("audio_features") or track.get("track_features") or {})
+        if "energy" not in feats and track.get("energy") is not None:
+            feats["energy"] = track.get("energy")
+        if "valence" not in feats and track.get("valence") is not None:
+            feats["valence"] = track.get("valence")
+        if "tempo" not in feats and track.get("tempo_bpm") is not None:
+            feats["tempo"] = track.get("tempo_bpm")
+        track_vec = normalize_track_features_to_16d(feats)
+
+    sim_16d = _sonicdna_16d_similarity(user_vec, track_vec)
+
+    raw_pop = track.get("popularity_score") if track.get("popularity_score") is not None else track.get("popularity")
+    pop_tier = str(track.get("popularity_tier") or "").strip().lower()
+    if raw_pop is not None:
+        try:
+            pop_val = float(raw_pop)
+            if pop_val <= 1.0:
+                pop_val *= 100.0
+        except (TypeError, ValueError):
+            pop_val = 45.0
+        if 15.0 <= pop_val <= 68.0:
+            obscurity_score = 0.92
+        elif pop_val < 15.0:
+            obscurity_score = 0.78
+        elif pop_val <= 82.0:
+            obscurity_score = 0.55
+        else:
+            obscurity_score = 0.25
+    elif pop_tier in {"hidden_gem", "indie", "emerging", "underground"}:
+        obscurity_score = 0.95
+    elif pop_tier in {"mid_tier", "regional"}:
+        obscurity_score = 0.80
+    elif pop_tier in {"mainstream", "mega_hit"}:
+        obscurity_score = 0.25
+    else:
+        obscurity_score = 0.70
+
+    provider_id = str(track.get("provider_id") or track.get("provider") or track.get("source_id") or "").strip().lower()
+    provenance = str(track.get("provenance") or "").strip().lower()
+    is_indie_prov = (
+        provider_id in {"jamendo", "local_catalog", "archive_org", "bandcamp", "hidden_gems"}
+        or "indie" in provenance
+        or "cc" in provenance
+        or cat == "independent_vocal_song"
+    )
+    prov_bonus = 0.92 if is_indie_prov else 0.55
+
+    raw_score = (0.50 * sim_16d + 0.30 * obscurity_score + 0.20 * prov_bonus) * vocal_factor
+    return round(max(0.0, min(1.0, raw_score)), 4)
+
+
 def _derive_seed_centroid(seed_tracks: Sequence[Mapping[str, Any]]) -> Dict[str, float]:
     if not seed_tracks:
         return {d: 0.5 for d in DIMENSION_NAMES}
@@ -4742,6 +5164,9 @@ def generate_discovery_feed(
     user_id: Optional[str] = None,
     profile_dims: Optional[Mapping[str, Any]] = None,
     seed_tracks: Sequence[Mapping[str, Any]] = (),
+    seed_artists: Optional[Sequence[str]] = None,
+    preferred_genres: Optional[Sequence[str]] = None,
+    preferred_languages: Optional[Sequence[str]] = None,
     region: Optional[str] = None,
     language: Optional[str] = None,
     genre: Optional[str] = None,
@@ -4782,19 +5207,131 @@ def generate_discovery_feed(
     raw_candidates: List[Dict[str, Any]] = []
     eff_song_pref = "vocal"
     eff_vocal_pref = "vocal"
+    compatible_artists: List[str] = []
 
     if eff_mode == "for_you":
-        # Personalized vocal-first blend of external vocal songs + recognized vocal songs + local vocal catalog
-        if include_external:
-            q_bits = [p for p in (genre, language, region, "vocal songs") if p]
-            raw_candidates.extend(
-                _query_external_providers(
-                    " ".join(str(x) for x in q_bits),
-                    limit=max(capped_limit, 12),
+        eff_genres = list(preferred_genres or ()) or ([genre] if genre else [])
+        eff_langs = list(preferred_languages or ()) or ([language] if language else [])
+        compatible_artists = select_compatible_famous_artists(
+            profile_dims,
+            preferred_genres=eff_genres,
+            preferred_languages=eff_langs,
+            seed_artists=seed_artists,
+            limit=6,
+        )
+
+        # (a) Latest Releases of Famous/Compatible Artists
+        latest_fn = None
+        hidden_gems_fn = None
+        try:
+            import music_providers
+
+            latest_fn = getattr(music_providers, "get_latest_tracks_by_artists", None)
+            hidden_gems_fn = getattr(music_providers, "discover_hidden_gems_candidates", None)
+        except Exception:
+            latest_fn = None
+            hidden_gems_fn = None
+
+        latest_added = 0
+        if include_external and callable(latest_fn) and compatible_artists:
+            try:
+                try:
+                    l_res = latest_fn(compatible_artists, limit=max(6, capped_limit // 2))
+                except TypeError:
+                    l_res = latest_fn(artists=compatible_artists, limit=max(6, capped_limit // 2))
+                l_items = (l_res.get("tracks") if isinstance(l_res, Mapping) else getattr(l_res, "tracks", None)) or (
+                    l_res if isinstance(l_res, (list, tuple)) else ()
+                )
+                for item in l_items:
+                    coerced = _coerce_provider_dict(item)
+                    if coerced is not None:
+                        coerced["discovery_bucket"] = "latest_release"
+                        reasons = list(coerced.get("personalization_reasons") or ())
+                        art = str(coerced.get("artist_name") or "compatible artist")
+                        if not reasons:
+                            reasons = [f"Latest release from {art}", "Matches your SonicDNA taste profile"]
+                        coerced["personalization_reasons"] = reasons
+                        raw_candidates.append(coerced)
+                        latest_added += 1
+            except (RuntimeError, ValueError, OSError, LookupError):
+                pass
+
+        if include_external and latest_added == 0 and compatible_artists:
+            for art in compatible_artists[:3]:
+                ext_latest = _query_external_providers(
+                    f"{art} latest song",
+                    limit=3,
                     router=router,
                     registry=registry,
                 )
-            )
+                for item in ext_latest:
+                    item["discovery_bucket"] = "latest_release"
+                    item["personalization_reasons"] = [
+                        f"Latest release from {item.get('artist_name') or art}",
+                        "Matches your SonicDNA taste profile",
+                    ]
+                    raw_candidates.append(item)
+
+        # (b) Hidden Gems (provider hidden gems + compatible vocal local_catalog / jamendo indie)
+        if include_external and callable(hidden_gems_fn):
+            try:
+                try:
+                    hg_res = hidden_gems_fn(
+                        profile_dims=profile_dims,
+                        genres=eff_genres,
+                        language=language,
+                        limit=max(6, capped_limit // 2),
+                    )
+                except TypeError:
+                    hg_res = hidden_gems_fn(limit=max(6, capped_limit // 2))
+                hg_items = (hg_res.get("tracks") if isinstance(hg_res, Mapping) else getattr(hg_res, "tracks", None)) or (
+                    hg_res if isinstance(hg_res, (list, tuple)) else ()
+                )
+                for item in hg_items:
+                    coerced = _coerce_provider_dict(item)
+                    if coerced is not None:
+                        coerced["discovery_bucket"] = "hidden_gem"
+                        coerced["hidden_gem_score"] = score_hidden_gem_candidate(coerced, profile_dims)
+                        reasons = list(coerced.get("personalization_reasons") or ())
+                        if not reasons:
+                            reasons = ["Hidden gem aligned with your SonicDNA profile"]
+                        coerced["personalization_reasons"] = reasons
+                        raw_candidates.append(coerced)
+            except (RuntimeError, ValueError, OSError, LookupError):
+                pass
+
+        gem_local_pool: List[Tuple[float, Dict[str, Any]]] = []
+        for tr in local_tracks:
+            if str(tr.get("vocal_status") or "").lower() in {"vocal", "mixed"}:
+                row = dict(tr)
+                row.setdefault("provider_id", "local_catalog")
+                row.setdefault("source_id", "local_catalog")
+                row.setdefault("song_category", "independent_vocal_song")
+                g_score = score_hidden_gem_candidate(row, profile_dims)
+                row["hidden_gem_score"] = g_score
+                row["discovery_bucket"] = "hidden_gem"
+                row["personalization_reasons"] = [
+                    "Hidden gem aligned with your SonicDNA profile",
+                    f"Independent {row.get('genre') or 'vocal'} discovery",
+                ]
+                gem_local_pool.append((g_score, row))
+        gem_local_pool.sort(key=lambda pair: -pair[0])
+        for _, g_row in gem_local_pool[:max(6, capped_limit // 2)]:
+            raw_candidates.append(g_row)
+
+        # (c) Core SonicDNA Compatible Vocal Songs
+        if include_external:
+            q_bits = [p for p in (genre, language, region, "vocal songs") if p]
+            for item in _query_external_providers(
+                " ".join(str(x) for x in q_bits),
+                limit=max(capped_limit, 12),
+                router=router,
+                registry=registry,
+            ):
+                item.setdefault("discovery_bucket", "core_match")
+                if not item.get("personalization_reasons"):
+                    item["personalization_reasons"] = ["Core SonicDNA vocal match"]
+                raw_candidates.append(item)
         for entry in _CURATED_CLASSIC_CATALOG:
             row = dict(entry)
             row.setdefault("provider_id", "curated_classics")
@@ -4802,13 +5339,14 @@ def generate_discovery_feed(
             row.setdefault("playback_mode", "external_handoff")
             row.setdefault("availability_state", "metadata_only")
             row.setdefault("playable", False)
+            row["discovery_bucket"] = "core_match"
+            row["personalization_reasons"] = ["Core SonicDNA vocal match"]
             raw_candidates.append(row)
-        for tr in local_tracks:
-            if str(tr.get("vocal_status") or "").lower() in {"vocal", "mixed"}:
-                row = dict(tr)
-                row.setdefault("provider_id", "local_catalog")
-                row.setdefault("source_id", "local_catalog")
-                raw_candidates.append(row)
+        for _, g_row in gem_local_pool[max(6, capped_limit // 2):]:
+            c_row = dict(g_row)
+            c_row["discovery_bucket"] = "core_match"
+            c_row["personalization_reasons"] = ["Core SonicDNA vocal match"]
+            raw_candidates.append(c_row)
 
     elif eff_mode == "trending":
         # Trending / popular songs via get_trending_tracks (Workstream A) or trending queries
@@ -4968,27 +5506,44 @@ def generate_discovery_feed(
         max_per_artist=2,
     )
     if eff_mode == "for_you" and len(policy_ranked) > 1:
-        # Ensure `for_you` blends independent/local vocal songs with recognized
-        # vocal songs rather than collapsing into a classics-only list.
-        indie_rows = [t for t in policy_ranked if t.get("song_category") == "independent_vocal_song"]
-        other_rows = [t for t in policy_ranked if t.get("song_category") != "independent_vocal_song"]
-        if indie_rows and other_rows:
+        # Blend latest_release, hidden_gem, and core_match round-robin so all
+        # available personalized buckets appear in `for_you`.
+        latest_rows = [t for t in policy_ranked if t.get("discovery_bucket") == "latest_release"]
+        gem_rows = sorted(
+            [t for t in policy_ranked if t.get("discovery_bucket") == "hidden_gem"],
+            key=lambda t: (float(t.get("hidden_gem_score") or 0.0), float(t.get("policy_score") or 0.0)),
+            reverse=True,
+        )
+        core_rows = [
+            t for t in policy_ranked
+            if t.get("discovery_bucket") not in {"latest_release", "hidden_gem"}
+        ]
+        bucket_queues = [q for q in (latest_rows, gem_rows, core_rows) if q]
+        if len(bucket_queues) > 1:
             blended_fy: List[Dict[str, Any]] = []
-            for idx in range(max(len(other_rows), len(indie_rows))):
-                if idx < len(other_rows):
-                    blended_fy.append(other_rows[idx])
-                if idx < len(indie_rows):
-                    blended_fy.append(indie_rows[idx])
+            max_q = max(len(q) for q in bucket_queues)
+            for idx in range(max_q):
+                for q in bucket_queues:
+                    if idx < len(q):
+                        blended_fy.append(q[idx])
             diverse = select_diverse_candidates(
                 blended_fy,
                 limit=capped_limit,
                 vocal_preference=eff_vocal_pref,
                 max_per_artist=2,
             )
+
+    bucket_dist: Dict[str, int] = {}
+    for tr in diverse:
+        bk = str(tr.get("discovery_bucket") or "standard")
+        bucket_dist[bk] = bucket_dist.get(bk, 0) + 1
+
     return {
         "mode": eff_mode,
         "tracks": diverse,
         "track_count": len(diverse),
         "shortfall": len(diverse) < capped_limit,
         "song_type_preference": eff_song_pref,
+        "bucket_distribution": bucket_dist,
+        "compatible_artists": compatible_artists,
     }
