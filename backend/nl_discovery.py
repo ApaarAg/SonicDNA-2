@@ -23,7 +23,13 @@ from gemini_service import gemini_service
 from playlist_generator import PlaylistGenerator
 from preference_schema import DIMENSION_NAMES, normalize_track_features_to_16d
 from real_catalog import load_real_catalog
-from recommendations import RecRequest, RecommendationService, merge_and_score_provider_tracks
+from recommendations import (
+    DefaultRankingPolicy,
+    RecRequest,
+    RecommendationService,
+    apply_default_ranking_policy,
+    merge_and_score_provider_tracks,
+)
 
 try:
     import music_providers
@@ -286,15 +292,19 @@ def run_nl_discovery(
     limit: int = 12,
     disliked_tracks: Sequence[str] = (),
     disliked_artists: Sequence[str] = (),
-    include_external_discovery: bool = False,
+    include_external_discovery: bool = True,
 ) -> Dict[str, Any]:
     """
     Execute Natural-Language Discovery:
       1. Parse sanitized query into structured musical intent via Gemini (no Spotify data).
-      2. Run deterministic RecommendationService over verified real catalog tracks.
-      3. Optionally enrich with external discovery (`ytmusic_discovery`) via
-         `merge_and_score_provider_tracks` when `include_external_discovery=True`.
-      4. Explain ONLY the returned eligible tracks via Gemini and attach status.
+      2. Run deterministic RecommendationService over verified real catalog tracks
+         (preserving `strict_real_only=True` when `include_external_discovery=False`).
+      3. By default (`include_external_discovery=True`), blend external real vocal
+         songs via `AdaptiveQueryRouter` / `get_default_registry` and
+         `merge_and_score_provider_tracks`.
+      4. Apply M11.4 `apply_default_ranking_policy` so generic beats/backing tracks
+         are excluded unless the user explicitly asks for instrumentals/beats.
+      5. Explain ONLY the returned eligible tracks via Gemini and attach status.
     """
     raw_query = str(query or "").strip()
     if not raw_query:
@@ -305,6 +315,30 @@ def run_nl_discovery(
     intent_model = gemini_service.parse_nl_music_request(raw_query, profile_summary=profile_summary)
     intent_dict = intent_model.model_dump()
     sanitized_focus = (intent_model.sanitized_focus or raw_query).strip()
+
+    raw_q_low = raw_query.lower()
+    allow_beats = any(
+        kw in raw_q_low
+        for kw in (
+            "type beat",
+            "backing track",
+            "karaoke",
+            "hip hop beat",
+            "trap beat",
+            "lofi beat",
+            "lo-fi beat",
+            "study beat",
+            "beats to study",
+            "instrumental beat",
+        )
+    )
+    eff_vocal_pref = str(intent_model.vocal_preference or "any").strip().lower() or "any"
+    if eff_vocal_pref == "instrumental":
+        eff_song_type_pref = "instrumental"
+    elif eff_vocal_pref in {"mixed", "both"}:
+        eff_song_type_pref = "any"
+    else:
+        eff_song_type_pref = "vocal"
 
     fam_mode = intent_model.familiarity_mode
     legacy_intent = (
@@ -357,6 +391,14 @@ def run_nl_discovery(
         except Exception:
             raw_ext_tracks = []
 
+        if intent_model.language and raw_ext_tracks:
+            req_lang_low = str(intent_model.language).strip().lower()
+            if req_lang_low != "instrumental":
+                raw_ext_tracks = [
+                    t for t in raw_ext_tracks
+                    if str((t.get("language") if isinstance(t, Mapping) else getattr(t, "language", "")) or "").strip().lower() == req_lang_low
+                ]
+
         if raw_ext_tracks:
             prof_dims = (
                 profile_16d.get("dimensions")
@@ -368,39 +410,71 @@ def run_nl_discovery(
                 profile_dims=prof_dims,
                 vocal_preference=intent_model.vocal_preference,
                 limit=capped_limit,
+                song_type_preference=eff_song_type_pref,
+                allow_beats_and_backing=allow_beats,
             )
-            seen_ids = {
-                str(t.get("track_id") or t.get("id") or "").strip().lower()
-                for t in selected_tracks
-                if str(t.get("track_id") or t.get("id") or "").strip()
-            }
-            seen_names = {
-                (
-                    str(t.get("artist_name") or t.get("artist") or "").strip().lower(),
-                    str(t.get("track_name") or t.get("name") or "").strip().lower(),
-                )
-                for t in selected_tracks
-            }
             disliked_t_set = {str(x).strip().lower() for x in (disliked_tracks or ()) if str(x).strip()}
             disliked_a_set = {str(x).strip().lower() for x in (disliked_artists or ()) if str(x).strip()}
 
-            for ext_t in scored_ext:
-                if len(selected_tracks) >= capped_limit:
-                    break
-                ext_id = str(ext_t.get("track_id") or "").strip().lower()
-                ext_name_key = (
-                    str(ext_t.get("artist_name") or "").strip().lower(),
-                    str(ext_t.get("track_name") or "").strip().lower(),
-                )
-                if ext_id in seen_ids or ext_name_key in seen_names:
-                    continue
-                if ext_id in disliked_t_set or ext_name_key[1] in disliked_t_set or ext_name_key[0] in disliked_a_set:
-                    continue
-                selected_tracks.append(ext_t)
-                seen_ids.add(ext_id)
-                seen_names.add(ext_name_key)
+            # Blend external real songs with local catalog tracks so external
+            # vocal songs are surfaced even when local catalog already has `capped_limit` items.
+            blended: List[Dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            seen_names: set[Tuple[str, str]] = set()
+            max_idx = max(len(scored_ext), len(selected_tracks))
+            for i in range(max_idx):
+                for pool_item in (
+                    scored_ext[i] if i < len(scored_ext) else None,
+                    selected_tracks[i] if i < len(selected_tracks) else None,
+                ):
+                    if pool_item is None:
+                        continue
+                    t_dict = dict(pool_item)
+                    tid = str(t_dict.get("track_id") or t_dict.get("id") or "").strip().lower()
+                    name_key = (
+                        str(t_dict.get("artist_name") or t_dict.get("artist") or "").strip().lower(),
+                        str(t_dict.get("track_name") or t_dict.get("name") or "").strip().lower(),
+                    )
+                    if (tid and tid in seen_ids) or name_key in seen_names:
+                        continue
+                    if tid in disliked_t_set or name_key[1] in disliked_t_set or name_key[0] in disliked_a_set:
+                        continue
+                    blended.append(t_dict)
+                    if tid:
+                        seen_ids.add(tid)
+                    seen_names.add(name_key)
 
-            shortfall_flag = len(selected_tracks) < capped_limit
+            selected_tracks = blended
+
+    # Apply M11.4 default real-song-first policy (excludes beats/backing/karaoke by default)
+    if eff_vocal_pref in {"mixed", "both"}:
+        policy_filtered = apply_default_ranking_policy(
+            selected_tracks,
+            policy=DefaultRankingPolicy(
+                song_type_preference="any",
+                keep_instrumental_secondary=False,
+                allow_beats_and_backing=allow_beats,
+            ),
+        )
+        voc_items = [t for t in policy_filtered if str(t.get("vocal_status") or "").lower() in {"vocal", "mixed"}]
+        inst_items = [t for t in policy_filtered if str(t.get("vocal_status") or "").lower() == "instrumental"]
+        other_items = [t for t in policy_filtered if str(t.get("vocal_status") or "").lower() not in {"vocal", "mixed", "instrumental"}]
+        mixed_out: List[Dict[str, Any]] = []
+        for idx in range(max(len(voc_items), len(inst_items))):
+            if idx < len(voc_items):
+                mixed_out.append(voc_items[idx])
+            if idx < len(inst_items):
+                mixed_out.append(inst_items[idx])
+        mixed_out.extend(other_items)
+        selected_tracks = mixed_out[:capped_limit]
+    else:
+        selected_tracks = apply_default_ranking_policy(
+            selected_tracks,
+            song_type_preference=eff_song_type_pref,
+            allow_beats_and_backing=allow_beats,
+        )[:capped_limit]
+
+    shortfall_flag = len(selected_tracks) < capped_limit
 
     clean_selected = _project_tracks_for_gemini(selected_tracks)
 

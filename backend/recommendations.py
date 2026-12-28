@@ -7,6 +7,7 @@ import math
 import re
 import threading
 import uuid
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -3807,14 +3808,22 @@ def merge_and_score_provider_tracks(
     profile_dims: Optional[Mapping[str, Any]],
     vocal_preference: Optional[str] = None,
     limit: int = 12,
+    *,
+    song_type_preference: Optional[str] = None,
+    allow_beats_and_backing: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Normalize external discovery tracks (`ProviderTrack` dicts) through SonicDNA's
     6-stage source-independent ensemble while preserving `availability_state`,
-    `playback_mode`, `embed_url`, and `external_url`.
+    `playback_mode`, `embed_url`, and `external_url`, then apply the M11.4
+    default real-song-first ranking policy.
     """
     capped_limit = max(1, min(50, int(limit or 12)))
     req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+    eff_song_pref = str(
+        song_type_preference
+        or ("instrumental" if req_vocal == "instrumental" else ("any" if req_vocal in {"mixed", "both"} else "vocal"))
+    ).strip().lower()
 
     normalized = normalize_candidates(provider_tracks)
     scored = score_musical_relevance(
@@ -3822,8 +3831,13 @@ def merge_and_score_provider_tracks(
         profile_dims,
         vocal_preference=req_vocal,
     )
-    eligible = filter_playback_eligibility(
+    policy_ranked = apply_default_ranking_policy(
         scored,
+        song_type_preference=eff_song_pref,
+        allow_beats_and_backing=allow_beats_and_backing,
+    )
+    eligible = filter_playback_eligibility(
+        policy_ranked,
         require_playable=False,
         allow_external_handoff=True,
         vocal_preference=req_vocal,
@@ -3837,3 +3851,1114 @@ def merge_and_score_provider_tracks(
     )
     delivered = deliver_recommendations(diverse, limit=capped_limit, profile_dims=profile_dims)
     return delivered["tracks"]
+
+
+# ── M11.4 Default Real-Song-First Ranking Policy, Classics & 6 Feed Modes ────
+
+_VALID_SONG_CATEGORIES: frozenset[str] = frozenset({
+    "mainstream_vocal_song",
+    "popular_vocal_song",
+    "classic_vocal_song",
+    "independent_vocal_song",
+    "instrumental_song",
+    "instrumental_beat",
+    "backing_track",
+    "karaoke",
+    "unknown",
+})
+
+_EXCLUDED_BY_DEFAULT_CATEGORIES: frozenset[str] = frozenset({
+    "instrumental_beat",
+    "backing_track",
+    "karaoke",
+})
+
+_VOCAL_SONG_CATEGORIES: frozenset[str] = frozenset({
+    "mainstream_vocal_song",
+    "popular_vocal_song",
+    "classic_vocal_song",
+    "independent_vocal_song",
+})
+
+_KARAOKE_PATTERNS: Tuple[str, ...] = (
+    "karaoke",
+    "sing along",
+    "sing-along",
+    "vocal removed",
+    "no vocals",
+    "minus vocals",
+)
+
+_BACKING_TRACK_PATTERNS: Tuple[str, ...] = (
+    "backing track",
+    "jam track",
+    "play along",
+    "play-along",
+    "accompaniment track",
+    "minus one",
+)
+
+_BEAT_PATTERNS: Tuple[str, ...] = (
+    "type beat",
+    "free beat",
+    "hip hop beat",
+    "trap beat",
+    "rap beat",
+    "lofi beat",
+    "lo-fi beat",
+    "study beat",
+    "beats to study",
+    "instrumental beat",
+    "prod. by",
+    "beat tape",
+    "drum loop",
+    "riddim",
+)
+
+FEED_MODES: Tuple[str, ...] = (
+    "for_you",
+    "trending",
+    "classics",
+    "similar",
+    "instrumentals",
+    "independent",
+)
+
+_CLASSIC_ERAS: frozenset[str] = frozenset({
+    "1970s",
+    "1980s",
+    "1990s",
+    "2000s",
+    "all",
+})
+
+
+@dataclass(frozen=True)
+class DefaultRankingPolicy:
+    """
+    Real-song-first ranking policy for M11.4.
+    - Strongly prefers vocal song categories (`mainstream_vocal_song`,
+      `popular_vocal_song`, `classic_vocal_song`, `independent_vocal_song`).
+    - Deprioritizes `unknown` and keeps `instrumental_song` secondary by default.
+    - Excludes `instrumental_beat`, `backing_track`, and `karaoke` unless
+      `allow_beats_and_backing=True` or explicit beat mode.
+    """
+
+    song_type_preference: str = "vocal"  # "vocal" | "instrumental" | "any"
+    allow_beats_and_backing: bool = False
+    prefer_mainstream_vocal: bool = True
+    deprioritize_unknown: bool = True
+    keep_instrumental_secondary: bool = True
+    mode: Optional[str] = None
+
+
+def _classify_song_category(raw: Mapping[str, Any]) -> str:
+    """
+    Classify a track into M11.4 song categories using duck-typed integration
+    with `music_providers.classify_song_category` when available, with a
+    clean standalone fallback.
+    """
+    explicit = str(raw.get("song_category") or "").strip().lower()
+    if explicit in _VALID_SONG_CATEGORIES:
+        return explicit
+
+    try:
+        import music_providers
+
+        mp_cls = getattr(music_providers, "classify_song_category", None)
+        if callable(mp_cls):
+            val = str(mp_cls(dict(raw)) or "").strip().lower()
+            if val in _VALID_SONG_CATEGORIES:
+                return val
+    except Exception:
+        pass
+
+    text_blob = " ".join([
+        str(raw.get("track_name") or raw.get("title") or raw.get("name") or ""),
+        str(raw.get("subtitle") or raw.get("version_tag") or ""),
+        str(raw.get("genre") or ""),
+        str(raw.get("subgenre") or ""),
+        " ".join(str(t) for t in (raw.get("mood_tags") or [])),
+    ]).lower()
+
+    rec_ver = str(raw.get("recording_version") or "").strip().lower()
+    if any(kw in text_blob for kw in _KARAOKE_PATTERNS):
+        return "karaoke"
+    if any(kw in text_blob for kw in _BACKING_TRACK_PATTERNS):
+        return "backing_track"
+    if any(kw in text_blob for kw in _BEAT_PATTERNS):
+        return "instrumental_beat"
+
+    dims_16d = raw.get("dimensions_16d") or raw.get("dimensions") or {}
+    vocal_status = _classify_provider_vocal_status(raw, dims_16d if isinstance(dims_16d, Mapping) else {})
+
+    if vocal_status == "instrumental" or rec_ver == "instrumental":
+        return "instrumental_song"
+
+    if vocal_status in {"vocal", "mixed", "minimal_vocal"}:
+        era_val = str(raw.get("era") or "").strip().lower()
+        year_val = raw.get("release_year") or raw.get("year")
+        is_classic_year = False
+        try:
+            if year_val is not None and int(year_val) < 2010:
+                is_classic_year = True
+        except (TypeError, ValueError):
+            pass
+        if (
+            raw.get("is_classic")
+            or era_val in {"1970s", "1980s", "1990s", "2000s"}
+            or is_classic_year
+            or "classic" in text_blob
+            or "classic" in str(raw.get("provenance") or "").lower()
+        ):
+            return "classic_vocal_song"
+
+        try:
+            pop = float(raw.get("popularity") or 0)
+        except (TypeError, ValueError):
+            pop = 0.0
+        if pop >= 72 or "mainstream" in text_blob or "chart" in text_blob:
+            return "mainstream_vocal_song"
+        if pop >= 55 or "popular" in text_blob or "trending" in text_blob or "viral" in text_blob:
+            return "popular_vocal_song"
+        return "independent_vocal_song"
+
+    return "unknown"
+
+
+def apply_default_ranking_policy(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    policy: Optional[DefaultRankingPolicy] = None,
+    song_type_preference: Optional[str] = None,
+    allow_beats_and_backing: Optional[bool] = None,
+    mode: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Apply M11.4 Real-Song-First ranking policy to normalized/scored candidates.
+    - Excludes `instrumental_beat`, `backing_track`, and `karaoke` by default.
+    - Never lets instrumental audio feature similarity override an explicit or
+      default vocal-song preference.
+    """
+    pol = policy or DefaultRankingPolicy()
+    eff_pref = str(song_type_preference or pol.song_type_preference or "vocal").strip().lower()
+    if eff_pref not in {"vocal", "instrumental", "any"}:
+        eff_pref = "vocal"
+    eff_allow_beats = pol.allow_beats_and_backing if allow_beats_and_backing is None else bool(allow_beats_and_backing)
+    eff_mode = str(mode or pol.mode or "").strip().lower()
+
+    include_beats_mode = eff_allow_beats or eff_mode in {"beats", "beat"}
+
+    ranked: List[Dict[str, Any]] = []
+    for item in candidates or ():
+        tr = dict(item)
+        cat = _classify_song_category(tr)
+        tr["song_category"] = cat
+
+        if cat in _EXCLUDED_BY_DEFAULT_CATEGORIES and not include_beats_mode:
+            continue
+
+        base_score = float(tr.get("musical_score") if tr.get("musical_score") is not None else 0.5)
+        adj = 0.0
+
+        if eff_pref == "vocal":
+            if cat == "mainstream_vocal_song":
+                adj = 0.22 if pol.prefer_mainstream_vocal else 0.18
+            elif cat in {"popular_vocal_song", "classic_vocal_song"}:
+                adj = 0.20 if pol.prefer_mainstream_vocal else 0.18
+            elif cat == "independent_vocal_song":
+                adj = 0.17
+            elif cat == "unknown":
+                adj = -0.14 if pol.deprioritize_unknown else 0.0
+                if pol.deprioritize_unknown:
+                    tr["metadata_confidence"] = round(min(float(tr.get("metadata_confidence") or 0.5), 0.45), 4)
+            elif cat == "instrumental_song":
+                adj = -0.26 if pol.keep_instrumental_secondary else -0.10
+            elif cat in _EXCLUDED_BY_DEFAULT_CATEGORIES:
+                adj = -0.30
+        elif eff_pref == "instrumental":
+            if cat == "instrumental_song":
+                adj = 0.24
+            elif cat == "instrumental_beat":
+                adj = 0.08
+            elif cat == "unknown":
+                adj = -0.10
+            elif cat in _VOCAL_SONG_CATEGORIES:
+                adj = -0.26
+            else:
+                adj = -0.20
+        else:  # "any"
+            if cat in _VOCAL_SONG_CATEGORIES:
+                adj = 0.16
+            elif cat == "instrumental_song":
+                adj = -0.10 if pol.keep_instrumental_secondary else 0.12
+            elif cat == "unknown":
+                adj = -0.18 if pol.deprioritize_unknown else 0.0
+            elif cat in _EXCLUDED_BY_DEFAULT_CATEGORIES:
+                adj = -0.25
+
+        policy_score = max(0.0, min(1.0, base_score + adj))
+        tr["policy_adjustment"] = round(adj, 4)
+        tr["policy_score"] = round(policy_score, 4)
+        ranked.append(tr)
+
+    ranked.sort(
+        key=lambda t: (
+            t.get("policy_score", 0.0),
+            t.get("musical_score", 0.0),
+            t.get("alignment_16d", 0.0),
+            t.get("track_name", ""),
+        ),
+        reverse=True,
+    )
+    return ranked
+
+
+# ── Curated Iconic Classic Reference Pool (Metadata-Only, Zero Fabricated URLs) ─
+
+def _build_classic_dims(
+    *,
+    energy: float = 0.6,
+    valence: float = 0.6,
+    acoustic_electronic: float = 0.35,
+    danceability: float = 0.55,
+    vocal_vs_instrumental: float = 0.85,
+    melodic_complexity: float = 0.65,
+    rhythmic_drive: float = 0.6,
+    organic_warmth: float = 0.65,
+    experimental_vs_mainstream: float = 0.25,
+) -> Dict[str, float]:
+    dims = {d: 0.5 for d in DIMENSION_NAMES}
+    dims.update({
+        "energy": energy,
+        "valence": valence,
+        "acoustic_vs_electronic": acoustic_electronic,
+        "danceability": danceability,
+        "vocal_vs_instrumental": vocal_vs_instrumental,
+        "melodic_complexity": melodic_complexity,
+        "rhythmic_drive": rhythmic_drive,
+        "organic_warmth": organic_warmth,
+        "experimental_vs_mainstream": experimental_vs_mainstream,
+    })
+    return dims
+
+
+_CURATED_CLASSIC_CATALOG: Tuple[Dict[str, Any], ...] = (
+    # International Classic Rock / Pop (1970s-2000s)
+    {
+        "track_id": "classic:queen:bohemian_rhapsody",
+        "track_name": "Bohemian Rhapsody",
+        "artist_name": "Queen",
+        "genre": "rock",
+        "subgenre": "classic rock",
+        "era": "1970s",
+        "release_year": 1975,
+        "region": "international",
+        "language": "English",
+        "popularity": 92,
+        "tempo_bpm": 72,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["dramatic", "anthemic", "iconic"],
+        "dimensions_16d": _build_classic_dims(energy=0.72, valence=0.48, acoustic_electronic=0.35, melodic_complexity=0.88),
+    },
+    {
+        "track_id": "classic:fleetwood_mac:dreams",
+        "track_name": "Dreams",
+        "artist_name": "Fleetwood Mac",
+        "genre": "rock",
+        "subgenre": "soft rock",
+        "era": "1970s",
+        "release_year": 1977,
+        "region": "international",
+        "language": "English",
+        "popularity": 90,
+        "tempo_bpm": 120,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["dreamy", "warm", "nostalgic"],
+        "dimensions_16d": _build_classic_dims(energy=0.52, valence=0.58, acoustic_electronic=0.30, organic_warmth=0.82),
+    },
+    {
+        "track_id": "classic:michael_jackson:billie_jean",
+        "track_name": "Billie Jean",
+        "artist_name": "Michael Jackson",
+        "genre": "pop",
+        "subgenre": "synth-pop",
+        "era": "1980s",
+        "release_year": 1982,
+        "region": "international",
+        "language": "English",
+        "popularity": 95,
+        "tempo_bpm": 117,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["groovy", "dance", "iconic"],
+        "dimensions_16d": _build_classic_dims(energy=0.76, valence=0.66, acoustic_electronic=0.62, danceability=0.90),
+    },
+    {
+        "track_id": "classic:depeche_mode:enjoy_the_silence",
+        "track_name": "Enjoy the Silence",
+        "artist_name": "Depeche Mode",
+        "genre": "electronic",
+        "subgenre": "synth-pop",
+        "era": "1990s",
+        "release_year": 1990,
+        "region": "international",
+        "language": "English",
+        "popularity": 84,
+        "tempo_bpm": 113,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["atmospheric", "melancholic", "electronic"],
+        "dimensions_16d": _build_classic_dims(energy=0.68, valence=0.44, acoustic_electronic=0.78, danceability=0.72),
+    },
+    {
+        "track_id": "classic:nirvana:smells_like_teen_spirit",
+        "track_name": "Smells Like Teen Spirit",
+        "artist_name": "Nirvana",
+        "genre": "rock",
+        "subgenre": "alternative rock",
+        "era": "1990s",
+        "release_year": 1991,
+        "region": "international",
+        "language": "English",
+        "popularity": 91,
+        "tempo_bpm": 117,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["raw", "energetic", "grunge"],
+        "dimensions_16d": _build_classic_dims(energy=0.90, valence=0.38, acoustic_electronic=0.22, rhythmic_drive=0.84),
+    },
+    {
+        "track_id": "classic:radiohead:creep",
+        "track_name": "Creep",
+        "artist_name": "Radiohead",
+        "genre": "alternative",
+        "subgenre": "alternative rock",
+        "era": "1990s",
+        "release_year": 1992,
+        "region": "international",
+        "language": "English",
+        "popularity": 89,
+        "tempo_bpm": 92,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["melancholic", "emotional", "guitar"],
+        "dimensions_16d": _build_classic_dims(energy=0.56, valence=0.26, acoustic_electronic=0.28, organic_warmth=0.68),
+    },
+    {
+        "track_id": "classic:daft_punk:around_the_world",
+        "track_name": "Around the World",
+        "artist_name": "Daft Punk",
+        "genre": "electronic",
+        "subgenre": "french house",
+        "era": "1990s",
+        "release_year": 1997,
+        "region": "international",
+        "language": "English",
+        "popularity": 86,
+        "tempo_bpm": 121,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["groovy", "electronic", "dance"],
+        "dimensions_16d": _build_classic_dims(energy=0.78, valence=0.74, acoustic_electronic=0.88, danceability=0.92),
+    },
+    {
+        "track_id": "classic:coldplay:yellow",
+        "track_name": "Yellow",
+        "artist_name": "Coldplay",
+        "genre": "alternative",
+        "subgenre": "britpop",
+        "era": "2000s",
+        "release_year": 2000,
+        "region": "international",
+        "language": "English",
+        "popularity": 91,
+        "tempo_bpm": 87,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["warm", "emotional", "guitar"],
+        "dimensions_16d": _build_classic_dims(energy=0.58, valence=0.52, acoustic_electronic=0.30, organic_warmth=0.78),
+    },
+    {
+        "track_id": "classic:gorillaz:feel_good_inc",
+        "track_name": "Feel Good Inc.",
+        "artist_name": "Gorillaz",
+        "genre": "alternative",
+        "subgenre": "electronic rock",
+        "era": "2000s",
+        "release_year": 2005,
+        "region": "international",
+        "language": "English",
+        "popularity": 90,
+        "tempo_bpm": 139,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["groovy", "alternative", "electronic"],
+        "dimensions_16d": _build_classic_dims(energy=0.74, valence=0.60, acoustic_electronic=0.64, danceability=0.80),
+    },
+    # Hindi Classics (1970s-2000s)
+    {
+        "track_id": "classic:kishore_kumar:mere_sapnon_ki_rani",
+        "track_name": "Mere Sapnon Ki Rani",
+        "artist_name": "Kishore Kumar",
+        "genre": "film",
+        "subgenre": "hindi classic",
+        "era": "1970s",
+        "release_year": 1969,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 86,
+        "tempo_bpm": 112,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["joyful", "retro", "melodic"],
+        "dimensions_16d": _build_classic_dims(energy=0.66, valence=0.82, acoustic_electronic=0.20, organic_warmth=0.84),
+    },
+    {
+        "track_id": "classic:rd_burman:chura_liya_hai_tumne",
+        "track_name": "Chura Liya Hai Tumne Jo Dil Ko",
+        "artist_name": "Asha Bhosle & Mohammed Rafi",
+        "genre": "film",
+        "subgenre": "hindi classic",
+        "era": "1970s",
+        "release_year": 1973,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 88,
+        "tempo_bpm": 98,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["romantic", "acoustic", "retro"],
+        "dimensions_16d": _build_classic_dims(energy=0.52, valence=0.74, acoustic_electronic=0.22, organic_warmth=0.86),
+    },
+    {
+        "track_id": "classic:jagjit_singh:hothon_se_chhoo_lo_tum",
+        "track_name": "Hothon Se Chhoo Lo Tum",
+        "artist_name": "Jagjit Singh",
+        "genre": "ghazal",
+        "subgenre": "hindi ghazal",
+        "era": "1980s",
+        "release_year": 1981,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 84,
+        "tempo_bpm": 82,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["soulful", "intimate", "melancholic"],
+        "dimensions_16d": _build_classic_dims(energy=0.36, valence=0.44, acoustic_electronic=0.14, organic_warmth=0.90),
+    },
+    {
+        "track_id": "classic:ar_rahman:dil_se_re",
+        "track_name": "Dil Se Re",
+        "artist_name": "A.R. Rahman",
+        "genre": "film",
+        "subgenre": "hindi film",
+        "era": "1990s",
+        "release_year": 1998,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 87,
+        "tempo_bpm": 106,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["passionate", "cinematic", "sufi"],
+        "dimensions_16d": _build_classic_dims(energy=0.74, valence=0.52, acoustic_electronic=0.46, melodic_complexity=0.82),
+    },
+    {
+        "track_id": "classic:lucky_ali:o_sanam",
+        "track_name": "O Sanam",
+        "artist_name": "Lucky Ali",
+        "genre": "indie",
+        "subgenre": "indipop",
+        "era": "1990s",
+        "release_year": 1996,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 86,
+        "tempo_bpm": 96,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["nostalgic", "acoustic", "warm"],
+        "dimensions_16d": _build_classic_dims(energy=0.48, valence=0.56, acoustic_electronic=0.22, organic_warmth=0.86),
+    },
+    {
+        "track_id": "classic:atif_aslam:tera_hone_laga_hoon",
+        "track_name": "Tera Hone Laga Hoon",
+        "artist_name": "Atif Aslam",
+        "genre": "pop",
+        "subgenre": "hindi pop",
+        "era": "2000s",
+        "release_year": 2009,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 89,
+        "tempo_bpm": 104,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["romantic", "melodic", "pop"],
+        "dimensions_16d": _build_classic_dims(energy=0.60, valence=0.72, acoustic_electronic=0.38, organic_warmth=0.74),
+    },
+    {
+        "track_id": "classic:shankar_ehsaan_loy:kal_ho_naa_ho",
+        "track_name": "Kal Ho Naa Ho",
+        "artist_name": "Sonu Nigam",
+        "genre": "film",
+        "subgenre": "hindi film",
+        "era": "2000s",
+        "release_year": 2003,
+        "region": "india",
+        "language": "Hindi",
+        "popularity": 90,
+        "tempo_bpm": 94,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["emotional", "orchestral", "uplifting"],
+        "dimensions_16d": _build_classic_dims(energy=0.56, valence=0.46, acoustic_electronic=0.25, melodic_complexity=0.80),
+    },
+    # Indian Regional Classics (Tamil, Telugu, Punjabi, Bengali)
+    {
+        "track_id": "classic:ilaiyaraaja:ilaya_nila",
+        "track_name": "Ilaya Nila Pozhigirathe",
+        "artist_name": "Ilaiyaraaja & S.P. Balasubrahmanyam",
+        "genre": "film",
+        "subgenre": "tamil classic",
+        "era": "1980s",
+        "release_year": 1982,
+        "region": "india",
+        "language": "Tamil",
+        "popularity": 85,
+        "tempo_bpm": 92,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["guitar", "melodic", "nostalgic"],
+        "dimensions_16d": _build_classic_dims(energy=0.50, valence=0.72, acoustic_electronic=0.18, organic_warmth=0.88),
+    },
+    {
+        "track_id": "classic:ar_rahman:roja_jaaneman",
+        "track_name": "Roja Jaaneman",
+        "artist_name": "A.R. Rahman & S.P. Balasubrahmanyam",
+        "genre": "film",
+        "subgenre": "tamil film",
+        "era": "1990s",
+        "release_year": 1992,
+        "region": "india",
+        "language": "Tamil",
+        "popularity": 87,
+        "tempo_bpm": 88,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["romantic", "cinematic", "soulful"],
+        "dimensions_16d": _build_classic_dims(energy=0.46, valence=0.64, acoustic_electronic=0.32, melodic_complexity=0.84),
+    },
+    {
+        "track_id": "classic:gurdas_maan:challa",
+        "track_name": "Challa",
+        "artist_name": "Gurdas Maan",
+        "genre": "folk",
+        "subgenre": "punjabi folk",
+        "era": "1980s",
+        "release_year": 1985,
+        "region": "india",
+        "language": "Punjabi",
+        "popularity": 83,
+        "tempo_bpm": 108,
+        "vocal_status": "vocal",
+        "song_category": "classic_vocal_song",
+        "is_classic": True,
+        "mood_tags": ["folk", "soulful", "rhythmic"],
+        "dimensions_16d": _build_classic_dims(energy=0.64, valence=0.62, acoustic_electronic=0.15, organic_warmth=0.86),
+    },
+)
+
+
+def _normalize_era_filter(era: Optional[str]) -> str:
+    raw = str(era or "all").strip().lower()
+    aliases = {
+        "": "all",
+        "all": "all",
+        "70s": "1970s",
+        "1970s": "1970s",
+        "80s": "1980s",
+        "1980s": "1980s",
+        "90s": "1990s",
+        "1990s": "1990s",
+        "00s": "2000s",
+        "2000s": "2000s",
+    }
+    if raw not in aliases:
+        raise ValueError(f"Unsupported era '{era}'. Expected one of {sorted(_CLASSIC_ERAS)}")
+    return aliases[raw]
+
+
+def _query_external_providers(
+    query_text: str,
+    *,
+    limit: int = 12,
+    router: Optional[Any] = None,
+    registry: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    eff_router = router
+    eff_registry = registry
+    if eff_router is None and eff_registry is None:
+        try:
+            import music_providers
+
+            r_get = getattr(music_providers, "get_default_router", None)
+            if callable(r_get):
+                eff_router = r_get()
+            else:
+                reg_get = getattr(music_providers, "get_default_registry", None)
+                if callable(reg_get):
+                    eff_registry = reg_get()
+        except Exception:
+            return []
+
+    items: List[Any] = []
+    if eff_router is not None and callable(getattr(eff_router, "search", None)):
+        try:
+            res = eff_router.search(query_text, limit=limit)
+            items = list(res.get("tracks", []) if isinstance(res, Mapping) else (getattr(res, "tracks", None) or res or []))
+        except Exception:
+            items = []
+    elif eff_registry is not None and callable(getattr(eff_registry, "search_all", None)):
+        try:
+            res = eff_registry.search_all(query_text, limit=limit)
+            items = list(res.get("tracks", []) if isinstance(res, Mapping) else (res or []))
+        except Exception:
+            items = []
+
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        d = _coerce_provider_dict(it)
+        if d is not None:
+            out.append(d)
+    return out
+
+
+def discover_classic_tracks(
+    *,
+    region: Optional[str] = None,
+    language: Optional[str] = None,
+    genre: Optional[str] = None,
+    artist: Optional[str] = None,
+    era: Optional[str] = "all",
+    profile_dims: Optional[Mapping[str, Any]] = None,
+    limit: int = 12,
+    include_external: bool = True,
+    router: Optional[Any] = None,
+    registry: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Classic & Famous Song Discovery Pipeline (M11.4).
+    Supports `region`, `language`, `genre`, `artist`, `era` (`1970s`, `1980s`,
+    `1990s`, `2000s`, `all`), `profile_dims`, and `limit`, covering international
+    classics, Hindi classics, Indian film/regional classics, classic pop/rock,
+    and recognized electronic/alternative tracks personalized by SonicDNA.
+    """
+    eff_era = _normalize_era_filter(era)
+    capped_limit = max(1, min(50, int(limit or 12)))
+
+    reg_filter = str(region or "").strip().lower()
+    if reg_filter in {"indian", "south_asia"}:
+        reg_filter = "india"
+    lang_filter = str(language or "").strip().lower()
+    genre_filter = str(genre or "").strip().lower()
+    artist_filter = str(artist or "").strip().lower()
+
+    raw_pool: List[Dict[str, Any]] = []
+    for entry in _CURATED_CLASSIC_CATALOG:
+        row = dict(entry)
+        row.setdefault("provider_id", "curated_classics")
+        row.setdefault("source_id", "curated_classics")
+        row.setdefault("source", "curated_classics")
+        row.setdefault("provenance", "curated_classic_reference")
+        row.setdefault("playback_mode", "external_handoff")
+        row.setdefault("availability_state", "metadata_only")
+        row.setdefault("playable", False)
+        raw_pool.append(row)
+
+    if include_external:
+        q_parts = [p for p in (eff_era if eff_era != "all" else "", language, genre, artist, "classic songs") if p]
+        q_str = " ".join(str(x).strip() for x in q_parts if str(x).strip())
+        ext_items = _query_external_providers(q_str, limit=capped_limit, router=router, registry=registry)
+        for ext in ext_items:
+            ext.setdefault("is_classic", True)
+            if eff_era != "all":
+                ext.setdefault("era", eff_era)
+            if language and not ext.get("language"):
+                ext["language"] = language
+            if region and not ext.get("region"):
+                ext["region"] = region
+            raw_pool.append(ext)
+
+    # Filter before normalization while preserving era/region/release_year metadata
+    meta_by_id: Dict[str, Dict[str, Any]] = {}
+    filtered_raw: List[Dict[str, Any]] = []
+    for item in raw_pool:
+        item_era = str(item.get("era") or "").strip().lower()
+        if eff_era != "all" and item_era != eff_era:
+            continue
+
+        item_reg = str(item.get("region") or "").strip().lower()
+        if reg_filter:
+            if reg_filter == "india" and item_reg not in {"india", "indian", "indian_regional"}:
+                continue
+            if reg_filter != "india" and reg_filter not in item_reg:
+                continue
+
+        item_lang = str(item.get("language") or "").strip().lower()
+        if lang_filter and lang_filter != item_lang:
+            continue
+
+        item_genre_blob = f"{item.get('genre', '')} {item.get('subgenre', '')}".lower()
+        if genre_filter and genre_filter not in item_genre_blob:
+            continue
+
+        item_artist = str(item.get("artist_name") or item.get("artist") or "").strip().lower()
+        if artist_filter and artist_filter not in item_artist:
+            continue
+
+        tid = str(item.get("track_id") or "").strip()
+        if tid:
+            meta_by_id[tid] = {
+                "era": item.get("era"),
+                "release_year": item.get("release_year"),
+                "region": item.get("region"),
+                "popularity": item.get("popularity"),
+                "is_classic": True,
+                "song_category": item.get("song_category") or "classic_vocal_song",
+            }
+        filtered_raw.append(item)
+
+    normalized = normalize_candidates(filtered_raw)
+    for tr in normalized:
+        extra = meta_by_id.get(str(tr.get("track_id") or ""))
+        if extra:
+            tr.update(extra)
+
+    scored = score_musical_relevance(
+        normalized,
+        profile_dims,
+        genres=[genre_filter] if genre_filter else (),
+        vocal_preference="vocal",
+    )
+    policy_ranked = apply_default_ranking_policy(
+        scored,
+        song_type_preference="vocal",
+        allow_beats_and_backing=False,
+        mode="classics",
+    )
+    diverse = select_diverse_candidates(
+        policy_ranked,
+        limit=capped_limit,
+        vocal_preference="vocal",
+        max_per_artist=2,
+    )
+
+    return {
+        "mode": "classics",
+        "era": eff_era,
+        "filters": {
+            "region": region,
+            "language": language,
+            "genre": genre,
+            "artist": artist,
+            "era": eff_era,
+        },
+        "tracks": diverse,
+        "track_count": len(diverse),
+        "shortfall": len(diverse) < capped_limit,
+    }
+
+
+def _derive_seed_centroid(seed_tracks: Sequence[Mapping[str, Any]]) -> Dict[str, float]:
+    if not seed_tracks:
+        return {d: 0.5 for d in DIMENSION_NAMES}
+    acc = {d: 0.0 for d in DIMENSION_NAMES}
+    count = 0
+    for st in seed_tracks:
+        raw_dims = st.get("dimensions_16d") or st.get("dimensions")
+        if isinstance(raw_dims, Mapping) and raw_dims:
+            dims = {d: _clamp01(raw_dims.get(d, 0.5)) for d in DIMENSION_NAMES}
+        else:
+            dims = normalize_track_features_to_16d(st.get("audio_features") or st.get("track_features") or st)
+        for d in DIMENSION_NAMES:
+            acc[d] += dims[d]
+        count += 1
+    return {d: round(acc[d] / max(1, count), 4) for d in DIMENSION_NAMES}
+
+
+def generate_discovery_feed(
+    *,
+    mode: str = "for_you",
+    user_id: Optional[str] = None,
+    profile_dims: Optional[Mapping[str, Any]] = None,
+    seed_tracks: Sequence[Mapping[str, Any]] = (),
+    region: Optional[str] = None,
+    language: Optional[str] = None,
+    genre: Optional[str] = None,
+    era: Optional[str] = "all",
+    limit: int = 12,
+    include_external: bool = True,
+    allow_beats_and_backing: bool = False,
+    router: Optional[Any] = None,
+    registry: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Generate one of 6 distinct discovery feed modes (`for_you`, `trending`,
+    `classics`, `similar`, `instrumentals`, `independent`).
+    Each mode uses a genuinely distinct candidate-generation pipeline.
+    """
+    eff_mode = str(mode or "for_you").strip().lower()
+    if eff_mode not in FEED_MODES:
+        raise ValueError(f"Unsupported feed mode '{mode}'. Expected one of {FEED_MODES}")
+
+    capped_limit = max(1, min(50, int(limit or 12)))
+
+    if eff_mode == "classics":
+        return discover_classic_tracks(
+            region=region,
+            language=language,
+            genre=genre,
+            era=era,
+            profile_dims=profile_dims,
+            limit=capped_limit,
+            include_external=include_external,
+            router=router,
+            registry=registry,
+        )
+
+    fb_adjustments = get_user_feedback_adjustments(user_id) if user_id else None
+    loaded_catalog = load_real_catalog(include_invalid=False, include_extended=True)
+    local_tracks = list(loaded_catalog.get("tracks") or [])
+    raw_candidates: List[Dict[str, Any]] = []
+    eff_song_pref = "vocal"
+    eff_vocal_pref = "vocal"
+
+    if eff_mode == "for_you":
+        # Personalized vocal-first blend of external vocal songs + recognized vocal songs + local vocal catalog
+        if include_external:
+            q_bits = [p for p in (genre, language, region, "vocal songs") if p]
+            raw_candidates.extend(
+                _query_external_providers(
+                    " ".join(str(x) for x in q_bits),
+                    limit=max(capped_limit, 12),
+                    router=router,
+                    registry=registry,
+                )
+            )
+        for entry in _CURATED_CLASSIC_CATALOG:
+            row = dict(entry)
+            row.setdefault("provider_id", "curated_classics")
+            row.setdefault("source_id", "curated_classics")
+            row.setdefault("playback_mode", "external_handoff")
+            row.setdefault("availability_state", "metadata_only")
+            row.setdefault("playable", False)
+            raw_candidates.append(row)
+        for tr in local_tracks:
+            if str(tr.get("vocal_status") or "").lower() in {"vocal", "mixed"}:
+                row = dict(tr)
+                row.setdefault("provider_id", "local_catalog")
+                row.setdefault("source_id", "local_catalog")
+                raw_candidates.append(row)
+
+    elif eff_mode == "trending":
+        # Trending / popular songs via get_trending_tracks (Workstream A) or trending queries
+        trending_fn = None
+        try:
+            import music_providers
+
+            trending_fn = getattr(music_providers, "get_trending_tracks", None)
+        except Exception:
+            trending_fn = None
+
+        if include_external and callable(trending_fn):
+            try:
+                t_res = trending_fn(region=region, language=language, limit=max(capped_limit, 12))
+                for item in (t_res.get("tracks") if isinstance(t_res, Mapping) else t_res) or ():
+                    coerced = _coerce_provider_dict(item)
+                    if coerced is not None:
+                        coerced.setdefault("popularity", 85)
+                        raw_candidates.append(coerced)
+            except Exception:
+                pass
+
+        if include_external and not raw_candidates:
+            q_bits = [p for p in ("top trending", language, genre, "hit songs") if p]
+            ext_t = _query_external_providers(
+                " ".join(str(x) for x in q_bits),
+                limit=max(capped_limit, 12),
+                router=router,
+                registry=registry,
+            )
+            for item in ext_t:
+                item.setdefault("popularity", 80)
+                raw_candidates.append(item)
+
+        # Fallback / supplement with high-popularity vocal tracks (distinct from independent/instrumental)
+        for entry in _CURATED_CLASSIC_CATALOG:
+            if int(entry.get("popularity") or 0) >= 88:
+                row = dict(entry)
+                row["song_category"] = "popular_vocal_song"
+                row.setdefault("provider_id", "trending_reference")
+                row.setdefault("source_id", "trending_reference")
+                row.setdefault("playback_mode", "external_handoff")
+                row.setdefault("availability_state", "metadata_only")
+                row.setdefault("playable", False)
+                raw_candidates.append(row)
+
+    elif eff_mode == "similar":
+        # Seed-track or SonicDNA nearest-neighbor similarity
+        seed_ids = {str(s.get("track_id") or s.get("id") or "").strip().lower() for s in (seed_tracks or ())}
+        target_dims = _derive_seed_centroid(seed_tracks) if seed_tracks else profile_dims
+        if include_external:
+            seed_genres = [str(s.get("genre") or "") for s in (seed_tracks or ()) if s.get("genre")]
+            seed_artists = [str(s.get("artist_name") or "") for s in (seed_tracks or ()) if s.get("artist_name")]
+            q_str = " ".join((seed_artists[:1] + seed_genres[:2] + [genre or ""]).strip() for _ in [0]).strip() or "similar vocal songs"
+            if seed_artists or seed_genres:
+                q_str = f"similar to {' '.join(seed_artists[:1] + seed_genres[:2])}".strip()
+            raw_candidates.extend(
+                _query_external_providers(q_str, limit=max(capped_limit, 12), router=router, registry=registry)
+            )
+        for tr in local_tracks:
+            tid = str(tr.get("track_id") or tr.get("id") or "").strip().lower()
+            if tid and tid in seed_ids:
+                continue
+            row = dict(tr)
+            row.setdefault("provider_id", "local_catalog")
+            row.setdefault("source_id", "local_catalog")
+            raw_candidates.append(row)
+        for entry in _CURATED_CLASSIC_CATALOG:
+            tid = str(entry.get("track_id") or "").strip().lower()
+            if tid and tid in seed_ids:
+                continue
+            row = dict(entry)
+            row.setdefault("provider_id", "curated_classics")
+            row.setdefault("source_id", "curated_classics")
+            row.setdefault("playback_mode", "external_handoff")
+            row.setdefault("availability_state", "metadata_only")
+            row.setdefault("playable", False)
+            raw_candidates.append(row)
+        profile_dims = target_dims
+
+    elif eff_mode == "instrumentals":
+        # Explicit instrumental composition discovery
+        eff_song_pref = "instrumental"
+        eff_vocal_pref = "instrumental"
+        if include_external:
+            q_bits = [p for p in (genre, "instrumental music acoustic guitar ambient") if p]
+            raw_candidates.extend(
+                _query_external_providers(
+                    " ".join(str(x) for x in q_bits),
+                    limit=max(capped_limit, 12),
+                    router=router,
+                    registry=registry,
+                )
+            )
+        for tr in local_tracks:
+            if str(tr.get("vocal_status") or "").lower() == "instrumental":
+                row = dict(tr)
+                row.setdefault("provider_id", "local_catalog")
+                row.setdefault("source_id", "local_catalog")
+                raw_candidates.append(row)
+
+    elif eff_mode == "independent":
+        # Independent / Creative Commons / indie-artist vocal discovery
+        if include_external:
+            raw_candidates.extend(
+                _query_external_providers(
+                    f"independent indie {genre or ''} vocal".strip(),
+                    limit=max(capped_limit, 12),
+                    router=router,
+                    registry=registry,
+                )
+            )
+        for tr in local_tracks:
+            if str(tr.get("vocal_status") or "").lower() in {"vocal", "mixed"}:
+                row = dict(tr)
+                row["song_category"] = "independent_vocal_song"
+                row.setdefault("provider_id", "local_catalog")
+                row.setdefault("source_id", "local_catalog")
+                raw_candidates.append(row)
+
+    if language:
+        lang_low = str(language).strip().lower()
+        raw_candidates = [
+            c for c in raw_candidates
+            if not c.get("language") or str(c.get("language") or "").strip().lower() in {lang_low, "unspecified"}
+        ]
+    if genre:
+        g_low = str(genre).strip().lower()
+        filtered_g = [
+            c for c in raw_candidates
+            if g_low in f"{c.get('genre', '')} {c.get('subgenre', '')}".lower()
+        ]
+        if filtered_g:
+            raw_candidates = filtered_g
+
+    normalized = normalize_candidates(raw_candidates)
+    scored = score_musical_relevance(
+        normalized,
+        profile_dims,
+        genres=[genre] if genre else (),
+        vocal_preference=eff_vocal_pref,
+        feedback_adjustments=fb_adjustments,
+    )
+    policy_ranked = apply_default_ranking_policy(
+        scored,
+        song_type_preference=eff_song_pref,
+        allow_beats_and_backing=allow_beats_and_backing,
+        mode=eff_mode,
+    )
+    diverse = select_diverse_candidates(
+        policy_ranked,
+        limit=capped_limit,
+        vocal_preference=eff_vocal_pref,
+        max_per_artist=2,
+    )
+    if eff_mode == "for_you" and len(policy_ranked) > 1:
+        # Ensure `for_you` blends independent/local vocal songs with recognized
+        # vocal songs rather than collapsing into a classics-only list.
+        indie_rows = [t for t in policy_ranked if t.get("song_category") == "independent_vocal_song"]
+        other_rows = [t for t in policy_ranked if t.get("song_category") != "independent_vocal_song"]
+        if indie_rows and other_rows:
+            blended_fy: List[Dict[str, Any]] = []
+            for idx in range(max(len(other_rows), len(indie_rows))):
+                if idx < len(other_rows):
+                    blended_fy.append(other_rows[idx])
+                if idx < len(indie_rows):
+                    blended_fy.append(indie_rows[idx])
+            diverse = select_diverse_candidates(
+                blended_fy,
+                limit=capped_limit,
+                vocal_preference=eff_vocal_pref,
+                max_per_artist=2,
+            )
+    return {
+        "mode": eff_mode,
+        "tracks": diverse,
+        "track_count": len(diverse),
+        "shortfall": len(diverse) < capped_limit,
+        "song_type_preference": eff_song_pref,
+    }
