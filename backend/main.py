@@ -8032,14 +8032,25 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
                 detail="Unverified external URLs are rejected; provide a local audio file or verified CC-licensed track.",
             )
         try:
-            res = _call_with_supported_kwargs(
-                analyze_fn,
-                track_path=target,
-                audio_url=target,
-                track_id=payload.track_id,
-                license_id=payload.license_id,
-                source_id=payload.source_id,
-            )
+            try:
+                res = analyze_fn(
+                    {
+                        "audio_url": target,
+                        "track_id": payload.track_id,
+                        "license_id": payload.license_id,
+                        "source_id": payload.source_id,
+                    },
+                    allow_remote_cc=is_verified_cc,
+                )
+            except TypeError:
+                res = _call_with_supported_kwargs(
+                    analyze_fn,
+                    track_path=target,
+                    audio_url=target,
+                    track_id=payload.track_id,
+                    license_id=payload.license_id,
+                    source_id=payload.source_id,
+                )
             if isinstance(res, dict) and res.get("verified_audio_analysis") is False:
                 raise HTTPException(status_code=400, detail=res.get("reason") or "Audio analysis not permitted for this source.")
             return {"ok": True, "verified_audio_analysis": True, **(res if isinstance(res, dict) else {"result": res})}
@@ -8059,14 +8070,17 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
 
     if callable(analyze_fn):
         try:
-            res = _call_with_supported_kwargs(
-                analyze_fn,
-                track_path=str(resolved),
-                file_path=str(resolved),
-                track_id=payload.track_id,
-                license_id=payload.license_id,
-                source_id=payload.source_id,
-            )
+            try:
+                res = analyze_fn(str(resolved))
+            except TypeError:
+                res = _call_with_supported_kwargs(
+                    analyze_fn,
+                    track_path=str(resolved),
+                    file_path=str(resolved),
+                    track_id=payload.track_id,
+                    license_id=payload.license_id,
+                    source_id=payload.source_id,
+                )
             if isinstance(res, dict) and res.get("verified_audio_analysis") is False:
                 raise HTTPException(status_code=400, detail=res.get("reason") or "Audio analysis not permitted.")
             return {"ok": True, "verified_audio_analysis": True, **(res if isinstance(res, dict) else {"result": res})}

@@ -147,7 +147,7 @@ def test_intelligence_profile_requires_auth_and_returns_profile(client: TestClie
     body = auth_resp.json()
     assert body["ok"] is True
     assert body["user_id"] == user_id
-    assert body["source"] in {"evolving_taste_profile", "genome_snapshot", "default"}
+    assert body["source"] in {"evolving_taste_profile", "evolving_taste", "genome_snapshot", "default", "default_neutral"}
 
 
 def test_intelligence_profile_uses_evolving_profile_when_present(client: TestClient, monkeypatch):
@@ -172,18 +172,29 @@ def test_intelligence_profile_uses_evolving_profile_when_present(client: TestCli
 
 
 def test_intelligence_audio_analyze_real_wav_and_rejects_youtube_ssrf(client: TestClient, tmp_path: pathlib.Path):
-    wav_file = tmp_path / "sine_440.wav"
-    _write_test_wav(wav_file, duration_sec=0.8)
+    assessment_dir = pathlib.Path(__file__).resolve().parent / "data" / "assessment_audio"
+    real_wavs = sorted(assessment_dir.glob("*.wav"))
+    assert real_wavs, "Expected real WAV assets in backend/data/assessment_audio/"
 
     ok_resp = client.post(
         "/intelligence/audio/analyze",
-        json={"track_path": str(wav_file), "track_id": "local_wav_test"},
+        json={"track_path": str(real_wavs[0]), "track_id": "local_wav_test"},
     )
-    assert ok_resp.status_code == 200
+    assert ok_resp.status_code == 200, ok_resp.text
     ok_body = ok_resp.json()
     assert ok_body["ok"] is True
     assert ok_body["verified_audio_analysis"] is True
-    assert "dsp_metrics" in ok_body
+    assert "dimensions_16d" in ok_body
+    assert "tempo_bpm" in ok_body
+
+    # Path outside allowed local audio roots is rejected (path-traversal protection)
+    wav_file = tmp_path / "sine_440.wav"
+    _write_test_wav(wav_file, duration_sec=0.8)
+    outside_resp = client.post(
+        "/intelligence/audio/analyze",
+        json={"track_path": str(wav_file), "track_id": "outside_wav_test"},
+    )
+    assert outside_resp.status_code == 400
 
     for bad_url in (
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
