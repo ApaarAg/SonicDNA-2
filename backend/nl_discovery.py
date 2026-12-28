@@ -29,6 +29,7 @@ from recommendations import (
     RecommendationService,
     apply_default_ranking_policy,
     merge_and_score_provider_tracks,
+    select_compatible_famous_artists,
 )
 
 try:
@@ -391,6 +392,64 @@ def run_nl_discovery(
         except Exception:
             raw_ext_tracks = []
 
+        prof_dims = (
+            profile_16d.get("dimensions")
+            if isinstance(profile_16d, Mapping) and isinstance(profile_16d.get("dimensions"), Mapping)
+            else (profile_summary.get("dimensions") if isinstance(profile_summary, Mapping) else None)
+        )
+
+        # M11.5: Enrich non-instrumental NL discovery with personalized
+        # latest_release and hidden_gem signals from compatible famous artists
+        # when SonicDNA profile dimensions are available.
+        if prof_dims and eff_song_type_pref != "instrumental":
+            pref_langs = [intent_model.language] if intent_model.language else None
+            compat_artists = select_compatible_famous_artists(
+                prof_dims,
+                preferred_genres=list(intent_model.genres or ()),
+                preferred_languages=pref_langs,
+                limit=4,
+            )
+            latest_fn = getattr(music_providers, "get_latest_tracks_by_artists", None)
+            if callable(latest_fn) and compat_artists and intent_model.familiarity_mode != "unfamiliar":
+                try:
+                    try:
+                        l_res = latest_fn(compat_artists[:3], limit=4)
+                    except TypeError:
+                        l_res = latest_fn(artists=compat_artists[:3], limit=4)
+                    for item in _extract_provider_tracks_from_result(l_res):
+                        d = dict(item) if isinstance(item, Mapping) else dict(vars(item))
+                        d.setdefault("discovery_bucket", "latest_release")
+                        if not d.get("personalization_reasons"):
+                            art = d.get("artist_name") or d.get("artist") or "compatible artist"
+                            d["personalization_reasons"] = [
+                                f"Latest release from {art}",
+                                "Matches your SonicDNA taste profile",
+                            ]
+                        raw_ext_tracks.append(d)
+                except Exception:
+                    pass
+
+            gems_fn = getattr(music_providers, "discover_hidden_gems_candidates", None)
+            if callable(gems_fn):
+                try:
+                    try:
+                        hg_res = gems_fn(
+                            profile_dims=prof_dims,
+                            genres=list(intent_model.genres or ()),
+                            language=intent_model.language,
+                            limit=4,
+                        )
+                    except TypeError:
+                        hg_res = gems_fn(limit=4)
+                    for item in _extract_provider_tracks_from_result(hg_res):
+                        d = dict(item) if isinstance(item, Mapping) else dict(vars(item))
+                        d.setdefault("discovery_bucket", "hidden_gem")
+                        if not d.get("personalization_reasons"):
+                            d["personalization_reasons"] = ["Hidden gem aligned with your SonicDNA & prompt"]
+                        raw_ext_tracks.append(d)
+                except Exception:
+                    pass
+
         if intent_model.language and raw_ext_tracks:
             req_lang_low = str(intent_model.language).strip().lower()
             if req_lang_low != "instrumental":
@@ -400,11 +459,6 @@ def run_nl_discovery(
                 ]
 
         if raw_ext_tracks:
-            prof_dims = (
-                profile_16d.get("dimensions")
-                if isinstance(profile_16d, Mapping) and isinstance(profile_16d.get("dimensions"), Mapping)
-                else (profile_summary.get("dimensions") if isinstance(profile_summary, Mapping) else None)
-            )
             scored_ext = merge_and_score_provider_tracks(
                 raw_ext_tracks,
                 profile_dims=prof_dims,
