@@ -21,7 +21,7 @@ import traceback
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any, List, Optional, Dict
+from typing import Any, List, Optional, Dict, Sequence
 from datetime import datetime, timedelta
 from contextlib import asynccontextmanager, contextmanager
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -6669,9 +6669,10 @@ def feedback_signal(payload: FeedbackSignalPayload, request: Request):
 def _get_music_provider_registry():
     if music_providers is None:
         return None
-    getter = getattr(music_providers, "get_provider_registry", None)
-    if callable(getter):
-        return getter()
+    for attr in ("get_default_registry", "get_provider_registry"):
+        getter = getattr(music_providers, attr, None)
+        if callable(getter):
+            return getter()
     cls = getattr(music_providers, "ProviderRegistry", None)
     if callable(cls):
         return cls()
@@ -6764,7 +6765,15 @@ def search_music_providers(
     with _latency_span("providers_api", "search"):
         try:
             registry = _get_music_provider_registry()
-            if registry is None or not hasattr(registry, "search"):
+            if hasattr(registry, "search_all") and callable(registry.search_all):
+                pids = None if provider == "all" else [provider]
+                raw_res = registry.search_all(clean_q, provider_ids=pids, limit=limit, verify_embed=verify_embed)
+            elif hasattr(registry, "search") and callable(registry.search):
+                try:
+                    raw_res = registry.search(clean_q, provider=provider, limit=limit, verify_embed=verify_embed)
+                except TypeError:
+                    raw_res = registry.search(clean_q, provider=provider, limit=limit)
+            else:
                 return {
                     "query": clean_q,
                     "provider": provider,
@@ -6773,10 +6782,6 @@ def search_music_providers(
                     "available": False,
                     "degraded": True,
                 }
-            try:
-                raw_res = registry.search(clean_q, provider=provider, limit=limit, verify_embed=verify_embed)
-            except TypeError:
-                raw_res = registry.search(clean_q, provider=provider, limit=limit)
             raw_list = (
                 raw_res.get("tracks") or raw_res.get("results") or []
                 if isinstance(raw_res, dict)
@@ -6809,7 +6814,10 @@ def get_provider_charts(country: str = Query(default="ZZ", min_length=2, max_len
     with _latency_span("providers_api", "charts"):
         try:
             registry = _get_music_provider_registry()
-            fn = getattr(registry, "get_charts", None) if registry is not None else None
+            yt_prov = registry.get_provider("ytmusic_discovery") if (registry is not None and hasattr(registry, "get_provider")) else None
+            fn = getattr(yt_prov, "get_charts", None) if yt_prov is not None else None
+            if fn is None and registry is not None:
+                fn = getattr(registry, "get_charts", None)
             if fn is None and music_providers is not None:
                 fn = getattr(music_providers, "get_ytmusic_charts", None)
             if not callable(fn):
@@ -6828,7 +6836,10 @@ def get_provider_moods():
     with _latency_span("providers_api", "moods"):
         try:
             registry = _get_music_provider_registry()
-            fn = getattr(registry, "get_moods", None) if registry is not None else None
+            yt_prov = registry.get_provider("ytmusic_discovery") if (registry is not None and hasattr(registry, "get_provider")) else None
+            fn = getattr(yt_prov, "get_mood_categories", None) if yt_prov is not None else None
+            if fn is None and registry is not None:
+                fn = getattr(registry, "get_moods", None)
             if fn is None and music_providers is not None:
                 fn = getattr(music_providers, "get_ytmusic_moods", None)
             if not callable(fn):
@@ -6848,7 +6859,10 @@ def get_ytmusic_similar_tracks(video_id: str, limit: int = Query(default=10, ge=
     with _latency_span("providers_api", "ytmusic_similar"):
         try:
             registry = _get_music_provider_registry()
-            fn = getattr(registry, "get_similar", None) if registry is not None else None
+            yt_prov = registry.get_provider("ytmusic_discovery") if (registry is not None and hasattr(registry, "get_provider")) else None
+            fn = getattr(yt_prov, "get_similar_tracks", None) if yt_prov is not None else None
+            if fn is None and registry is not None:
+                fn = getattr(registry, "get_similar", None)
             if fn is None and music_providers is not None:
                 fn = getattr(music_providers, "get_ytmusic_similar", None)
             if not callable(fn):
@@ -6878,7 +6892,10 @@ def get_ytmusic_artist_info(browse_id: str):
     with _latency_span("providers_api", "ytmusic_artist"):
         try:
             registry = _get_music_provider_registry()
-            fn = getattr(registry, "get_artist", None) if registry is not None else None
+            yt_prov = registry.get_provider("ytmusic_discovery") if (registry is not None and hasattr(registry, "get_provider")) else None
+            fn = getattr(yt_prov, "get_artist", None) if yt_prov is not None else None
+            if fn is None and registry is not None:
+                fn = getattr(registry, "get_artist", None)
             if fn is None and music_providers is not None:
                 fn = getattr(music_providers, "get_ytmusic_artist", None)
             if not callable(fn):

@@ -8991,12 +8991,6 @@ in the songs."></h2>
     const prevBtn = document.getElementById('mini-prev-btn');
     const nextBtn = document.getElementById('mini-next-btn');
     const pulse = document.getElementById('np-pulse');
-    if (embedPlayBtn) {
-      embedPlayBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openYoutubeEmbedModal(track);
-      });
-    }
 
     if (playBtn) {
       playBtn.innerHTML = isPlaying
@@ -9507,12 +9501,6 @@ in the songs."></h2>
   function updateRecPlayUI(card, isPlaying) {
     if (!card) return;
     const playBtn = card.querySelector('.rec-play-btn');
-    if (embedPlayBtn) {
-      embedPlayBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openYoutubeEmbedModal(track);
-      });
-    }
 
     if (playBtn) {
       if (isPlaying) {
