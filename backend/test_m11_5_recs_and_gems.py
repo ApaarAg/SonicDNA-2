@@ -183,7 +183,7 @@ def test_for_you_blends_latest_hidden_gem_and_core_match_and_excludes_beats(
             ]
         }
 
-    def fake_gems(**kwargs: Any) -> Dict[str, Any]:
+    def fake_gems(*args: Any, **kwargs: Any) -> Dict[str, Any]:
         return {
             "tracks": [
                 {
@@ -369,7 +369,7 @@ def test_nl_discovery_enriches_with_personalized_buckets_and_preserves_strict_re
     monkeypatch.setattr(
         music_providers,
         "discover_hidden_gems_candidates",
-        lambda **kwargs: {
+        lambda *args, **kwargs: {
             "tracks": [
                 {
                     "track_id": "jamendo:nl-gem",

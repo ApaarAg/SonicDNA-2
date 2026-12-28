@@ -2546,7 +2546,11 @@ def get_latest_tracks_by_artists(
     sources_used: List[str] = []
 
     yt_v3 = registry.get_provider("youtube_data_v3")
-    if isinstance(yt_v3, YouTubeDataV3Provider) and yt_v3.capabilities.configured:
+    if (
+        isinstance(yt_v3, YouTubeDataV3Provider)
+        and yt_v3.capabilities.configured
+        and active_router.health_tracker.allow_request("youtube_data_v3")
+    ):
         v3_added = False
         for artist in clean_artists:
             try:
@@ -2556,6 +2560,8 @@ def get_latest_tracks_by_artists(
                     limit=per_artist_limit,
                     region_code=safe_region,
                 )
+                if not v3_tracks and not active_router.health_tracker.allow_request("youtube_data_v3"):
+                    break
                 for t in v3_tracks:
                     d = t.to_dict()
                     if _is_excluded_discovery_track(d):
@@ -2566,11 +2572,13 @@ def get_latest_tracks_by_artists(
                     raw_items.append(d)
                     v3_added = True
             except Exception as exc:
+                active_router.health_tracker.record_failure("youtube_data_v3", str(exc))
                 logger.warning(
                     "get_latest_tracks_by_artists youtube_data_v3 failed for %r: %s",
                     artist,
                     _redact_error_text(exc),
                 )
+                break
         if v3_added:
             sources_used.append("youtube_data_v3")
 
@@ -2621,11 +2629,14 @@ def get_latest_tracks_by_artists(
 
 
 def discover_hidden_gems_candidates(
-    query_or_tags: str,
+    query_or_tags: str = "",
     *,
     region: str = "IN",
     limit: int = 12,
     router: Optional[AdaptiveQueryRouter] = None,
+    genres: Optional[Sequence[str]] = None,
+    language: Optional[str] = None,
+    profile_dims: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Discover non-chart indie/regional/lesser-known vocal tracks ("hidden gems").
@@ -2638,7 +2649,12 @@ def discover_hidden_gems_candidates(
     registry = active_router.registry
     safe_region = str(region or "IN").strip().upper() or "IN"
     safe_limit = max(1, int(limit))
-    clean_query = str(query_or_tags or "").strip() or "indie acoustic vocal"
+    q_bits = [str(query_or_tags or "").strip()]
+    if genres:
+        q_bits.extend(str(g).strip() for g in genres if str(g).strip())
+    if language:
+        q_bits.append(str(language).strip())
+    clean_query = " ".join(b for b in q_bits if b).strip() or "indie acoustic vocal"
 
     per_source_limit = max(4, min(10, safe_limit))
     per_source_items: List[List[Dict[str, Any]]] = []

@@ -434,13 +434,14 @@ def run_nl_discovery(
                 try:
                     try:
                         hg_res = gems_fn(
+                            sanitized_focus or "indie hidden gems",
                             profile_dims=prof_dims,
                             genres=list(intent_model.genres or ()),
                             language=intent_model.language,
                             limit=4,
                         )
                     except TypeError:
-                        hg_res = gems_fn(limit=4)
+                        hg_res = gems_fn(sanitized_focus or "indie hidden gems", limit=4)
                     for item in _extract_provider_tracks_from_result(hg_res):
                         d = dict(item) if isinstance(item, Mapping) else dict(vars(item))
                         d.setdefault("discovery_bucket", "hidden_gem")

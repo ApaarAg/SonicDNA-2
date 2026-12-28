@@ -5275,15 +5275,22 @@ def generate_discovery_feed(
         # (b) Hidden Gems (provider hidden gems + compatible vocal local_catalog / jamendo indie)
         if include_external and callable(hidden_gems_fn):
             try:
+                hg_query = " ".join(
+                    str(x).strip()
+                    for x in (eff_genres[:2] + [language or "", "indie hidden gems"])
+                    if str(x).strip()
+                )
                 try:
                     hg_res = hidden_gems_fn(
-                        profile_dims=profile_dims,
+                        hg_query,
+                        region=region or "IN",
+                        limit=max(6, capped_limit // 2),
                         genres=eff_genres,
                         language=language,
-                        limit=max(6, capped_limit // 2),
+                        profile_dims=profile_dims,
                     )
                 except TypeError:
-                    hg_res = hidden_gems_fn(limit=max(6, capped_limit // 2))
+                    hg_res = hidden_gems_fn(hg_query, limit=max(6, capped_limit // 2))
                 hg_items = (hg_res.get("tracks") if isinstance(hg_res, Mapping) else getattr(hg_res, "tracks", None)) or (
                     hg_res if isinstance(hg_res, (list, tuple)) else ()
                 )
