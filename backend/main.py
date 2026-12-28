@@ -67,6 +67,7 @@ from app_database import (
     remove_track_from_playlist, reorder_playlist_tracks,
     duplicate_generated_playlist, delete_generated_playlist,
     get_or_create_user_from_spotify, update_user_genome_profile,
+    SpotifyAccountConflictError,
     get_taste_drift_history, get_database_status,
     create_assessment_session, get_assessment_session, save_assessment_session,
     log_assessment_event, save_profile_version, get_active_profile_version,
@@ -1322,7 +1323,11 @@ def _redirect_with_spotify_status(
     separator = "&" if "?" in base_url else "?"
     query_params = {"spotify": status}
     if detail:
-        query_params["detail"] = detail[:80]
+        safe_detail = re.sub(r"[^a-zA-Z0-9_-]", "_", detail.strip())[:64] if status == "error" else detail[:80]
+        if safe_detail:
+            query_params["detail"] = safe_detail
+            if status == "error":
+                query_params["spotify_error"] = safe_detail
     if session_token:
         query_params["session_token"] = session_token
     params = urllib.parse.urlencode(query_params)
@@ -4133,6 +4138,7 @@ def _normalize_user_recommendation_track(
         "duration_ms": track.get("duration_ms") or 180000,
         "album_image": track.get("album_image"),
         "popularity": track.get("popularity"),
+        "vocal_status": track.get("vocal_status"),
     }
 
 
@@ -5179,6 +5185,7 @@ def generate_trial_playlist(payload: PlaylistTrialPayload):
         return _fallback_playlist_response(payload, size, "spotify_error")
 @app.get("/auth/login")
 def auth_login(
+    request: Request,
     session_token: Optional[str] = None,
     return_to: Optional[str] = None,
     format: Optional[str] = None,
@@ -5191,7 +5198,8 @@ def auth_login(
     with _latency_span("auth_api", "auth_login"):
         if not spotify_oauth or not spotify_oauth.configured():
             raise HTTPException(status_code=503, detail="Spotify OAuth is not configured.")
-        state = spotify_oauth.make_state(session_token=session_token, return_to=return_to)
+        resolved_token = _extract_session_token(session_token, request)
+        state = spotify_oauth.make_state(session_token=resolved_token, return_to=return_to)
         url = spotify_oauth.authorization_url(state)
         if format == "json":
             return {"url": url, "state": state}
@@ -5203,6 +5211,7 @@ def auth_callback(
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
+    format: Optional[str] = None,
 ):
     """
     Handle Spotify OAuth callback.
@@ -5220,6 +5229,7 @@ def auth_callback(
         if not code:
             return _redirect_with_spotify_status(return_to, "error", "missing_code")
 
+        user_id: Optional[str] = None
         try:
             token_data = spotify_oauth.exchange_code(code, state)
             current_user = spotify_oauth.get_current_user(token_data["access_token"])
@@ -5255,6 +5265,17 @@ def auth_callback(
 
             session_token = make_session_token(user_id)
             return _redirect_with_spotify_status(return_to, "connected", session_token=session_token)
+        except SpotifyAccountConflictError:
+            print(f"[auth.callback.already_linked] user_id={user_id or 'unknown'}")
+            if format == "json":
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "detail": "This Spotify account is already linked to another SonicDNA user.",
+                        "spotify_error": "already_linked",
+                    },
+                )
+            return _redirect_with_spotify_status(return_to, "error", "already_linked")
         except Exception as e:
             print(f"[auth.callback.failed] error={_redact_for_log(e)}")
             return _redirect_with_spotify_status(return_to, "error", "connection_failed")
@@ -5262,11 +5283,12 @@ def auth_callback(
 
 @app.get("/spotify/login")
 def spotify_login(
+    request: Request,
     session_token: Optional[str] = None,
     return_to: Optional[str] = None,
     format: Optional[str] = None,
 ):
-    return auth_login(session_token=session_token, return_to=return_to, format=format)
+    return auth_login(request=request, session_token=session_token, return_to=return_to, format=format)
 
 
 @app.get("/spotify/callback")
@@ -5304,12 +5326,39 @@ def api_trigger_email_reminders(request: Request, min_days: int = 7, force: bool
         return result
 
 
+def _demo_endpoints_allowed() -> bool:
+    if _is_production_environment():
+        return False
+    explicit = os.getenv("SONICDNA_ALLOW_DEMO_ENDPOINTS", "").strip().lower()
+    if explicit in {"0", "false", "no", "off"}:
+        return False
+    if explicit in {"1", "true", "yes", "on"}:
+        return True
+    return True
+
+
 @app.get("/spotify/capabilities")
 def spotify_capabilities():
-    """Return whether live Spotify OAuth is configured and the available demo listening presets."""
+    """Return live Spotify OAuth setup state without exposing secret or env values."""
+    oauth_configured = bool(spotify_oauth and spotify_oauth.configured())
+    redirect_diag = (
+        spotify_oauth.validate_redirect_uri()
+        if spotify_oauth
+        else {"configured": False, "valid": False, "reason": "uninitialized"}
+    )
+    missing_vars = (
+        spotify_oauth.missing_env_vars()
+        if spotify_oauth
+        else ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REDIRECT_URI"]
+    )
+    demo_allowed = _demo_endpoints_allowed()
     return {
-        "oauth_configured": bool(spotify_oauth and spotify_oauth.configured()),
-        "demo_available": True,
+        "oauth_configured": oauth_configured,
+        "redirect_uri_configured": bool(redirect_diag.get("configured")),
+        "redirect_uri_valid": bool(redirect_diag.get("valid")),
+        "redirect_uri_status": redirect_diag.get("reason"),
+        "missing_env_vars": missing_vars,
+        "demo_available": demo_allowed,
         "access_tier_note": {
             "tier": "development_personal",
             "max_5_authorized_users": True,
@@ -5328,7 +5377,7 @@ def spotify_capabilities():
                 "genres": v["genres"],
             }
             for k, v in DEMO_LISTENING_PRESETS.items()
-        ],
+        ] if demo_allowed else [],
     }
 
 
@@ -5336,6 +5385,11 @@ def spotify_capabilities():
 def spotify_demo_connect(payload: DemoConnectPayload, request: Request):
     """Connect an explicit demo listening profile preset for the authenticated user."""
     with _latency_span("spotify_api", "spotify_demo_connect"):
+        if not _demo_endpoints_allowed():
+            raise HTTPException(
+                status_code=403,
+                detail="Demo mode is disabled in production.",
+            )
         user_id = _require_authenticated_user(payload.session_token, request)
         preset_key = (payload.preset or "nocturnal_ambient").strip()
         preset = DEMO_LISTENING_PRESETS.get(preset_key)
