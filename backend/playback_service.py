@@ -123,6 +123,15 @@ MIME_BY_EXT: Dict[str, str] = {
     ".m4a": "audio/mp4",
 }
 
+YOUTUBE_EMBED_HOSTS: frozenset[str] = frozenset({
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+    "youtube.com",
+    "www.youtube.com",
+})
+
+_YOUTUBE_EMBED_ID_RE = re.compile(r"^/embed/([A-Za-z0-9_-]{6,32})(?:[/?#].*)?$")
+
 
 @dataclass(frozen=True)
 class PlaybackResolution:
@@ -137,6 +146,9 @@ class PlaybackResolution:
     source_id: Optional[str]
     mime_type: Optional[str]
     error_reason: Optional[str] = None
+    playback_mode: Optional[str] = None
+    embed_url: Optional[str] = None
+    external_url: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -266,6 +278,30 @@ def _validate_public_http_url(url: str) -> Optional[str]:
         pass
 
     return None
+
+
+def _is_valid_youtube_embed_url(url: Optional[str]) -> bool:
+    """Return True iff `url` is a public HTTPS/HTTP YouTube embed URL."""
+    if not url or not str(url).strip():
+        return False
+    raw = str(url).strip()
+    if _validate_public_http_url(raw) is not None:
+        return False
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host not in YOUTUBE_EMBED_HOSTS:
+        return False
+    return bool(_YOUTUBE_EMBED_ID_RE.match(parsed.path or ""))
+
+
+def _sanitize_public_external_url(url: Optional[str]) -> Optional[str]:
+    """Return `url` if it passes SSRF and public HTTP/HTTPS validation, else None."""
+    if not url or not str(url).strip():
+        return None
+    raw = str(url).strip()
+    if _validate_public_http_url(raw) is not None:
+        return None
+    return raw
 
 
 def _has_traversal_segments(raw_path: str) -> bool:
@@ -661,7 +697,14 @@ class PlaybackService:
             )
 
         # 3. Fail closed on unrecognized declared availability state
-        if declared_state and declared_state not in AVAILABILITY_STATES:
+        declared_playback_mode = str(record.get("playback_mode") or "").strip().lower()
+        raw_embed_url = str(record.get("embed_url") or "").strip() or None
+        raw_external_url = str(record.get("external_url") or record.get("source_url") or "").strip() or None
+        valid_embed_url = raw_embed_url if _is_valid_youtube_embed_url(raw_embed_url) else None
+        safe_external_url = _sanitize_public_external_url(raw_external_url)
+
+        is_external_discovery_state = declared_state in {"discovery_only", "external_handoff"}
+        if declared_state and declared_state not in AVAILABILITY_STATES and not is_external_discovery_state:
             return PlaybackResolution(
                 track_id=tid,
                 availability_state="quarantined",
@@ -676,22 +719,7 @@ class PlaybackService:
                 error_reason=f"unrecognized_availability_state:{declared_state}",
             )
 
-        # 4. Explicit metadata_only or temporarily_unavailable
-        if declared_state == "metadata_only":
-            return PlaybackResolution(
-                track_id=tid,
-                availability_state="metadata_only",
-                playable=False,
-                playback_url=None,
-                is_preview=False,
-                duration_sec=duration_sec,
-                license_id=license_id,
-                attribution=attribution,
-                source_id=source_id,
-                mime_type=None,
-                error_reason=record.get("error_reason") or "metadata_only_no_audio_rights",
-            )
-
+        # 4. Explicit temporarily_unavailable
         if declared_state == "temporarily_unavailable":
             return PlaybackResolution(
                 track_id=tid,
@@ -705,6 +733,81 @@ class PlaybackService:
                 source_id=source_id,
                 mime_type=None,
                 error_reason=record.get("error_reason") or "source_temporarily_unavailable",
+            )
+
+        # 4b. YouTube embed discovery tracks (never masquerade as direct .mp3/.wav audio_url)
+        if (declared_playback_mode == "youtube_embed" or valid_embed_url is not None) and declared_state != "rights_unverified":
+            if valid_embed_url is None:
+                return PlaybackResolution(
+                    track_id=tid,
+                    availability_state="metadata_only",
+                    playable=False,
+                    playback_url=None,
+                    is_preview=False,
+                    duration_sec=duration_sec,
+                    license_id=license_id,
+                    attribution=attribution,
+                    source_id=source_id,
+                    mime_type=None,
+                    error_reason="invalid_youtube_embed_url",
+                    playback_mode="external_handoff" if safe_external_url else None,
+                    embed_url=None,
+                    external_url=safe_external_url,
+                )
+            embed_state = declared_state if declared_state in PLAYABLE_STATES else "verified_playable"
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state=embed_state,
+                playable=True,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=None,
+                playback_mode="youtube_embed",
+                embed_url=valid_embed_url,
+                external_url=safe_external_url,
+            )
+
+        # 4c. Discovery-only / external_handoff tracks without embed
+        if is_external_discovery_state or declared_playback_mode == "external_handoff":
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="metadata_only",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=record.get("error_reason") or "discovery_only_external_handoff",
+                playback_mode="external_handoff",
+                embed_url=None,
+                external_url=safe_external_url,
+            )
+
+        # 4d. Explicit metadata_only
+        if declared_state == "metadata_only":
+            return PlaybackResolution(
+                track_id=tid,
+                availability_state="metadata_only",
+                playable=False,
+                playback_url=None,
+                is_preview=False,
+                duration_sec=duration_sec,
+                license_id=license_id,
+                attribution=attribution,
+                source_id=source_id,
+                mime_type=None,
+                error_reason=record.get("error_reason") or "metadata_only_no_audio_rights",
+                playback_mode="external_handoff" if safe_external_url else None,
+                embed_url=None,
+                external_url=safe_external_url,
             )
 
         # 5. Rights unverified / fail-closed license allowlist gate
@@ -809,4 +912,22 @@ class PlaybackService:
             source_id=source_id,
             mime_type=record.get("mime_type") or _infer_mime_type(candidate_url),
             error_reason=None,
+            playback_mode="direct_audio",
+            embed_url=None,
+            external_url=safe_external_url,
         )
+
+    def resolve_playback(
+        self,
+        track_id: Optional[str] = None,
+        track: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+    ) -> PlaybackResolution:
+        """Convenience wrapper resolving either an inline `track` dict or catalog `track_id`."""
+        if track is not None:
+            rec = dict(track)
+            tid = str(track_id or "").strip()
+            if tid and not rec.get("track_id") and not rec.get("asset_id"):
+                rec["track_id"] = tid
+            return self.resolve_track(rec, user_id=user_id)
+        return self.resolve_by_id(str(track_id or "").strip(), user_id=user_id)
