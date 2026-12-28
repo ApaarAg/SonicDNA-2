@@ -4251,8 +4251,8 @@ as you."></h2>
           <div class="flex flex-wrap items-center gap-3">
             <span class="mono text-[9px] tracking-[0.2em] text-white/45 uppercase">Source Ensemble</span>
             <label for="nl-include-external" class="inline-flex items-center gap-2 cursor-pointer select-none">
-              <input id="nl-include-external" type="checkbox" aria-label="Include YouTube Music Discovery" class="w-4 h-4 rounded border-white/25 bg-[#0A0A10] accent-violet-500 cursor-pointer" />
-              <span id="nl-source-label" class="text-xs text-white/85">Verified Local Audio <span class="text-white/45">(toggle to Include YouTube Music Discovery)</span></span>
+              <input id="nl-include-external" type="checkbox" checked aria-label="Include YouTube Music Discovery" class="w-4 h-4 rounded border-white/25 bg-[#0A0A10] accent-violet-500 cursor-pointer" />
+              <span id="nl-source-label" class="text-xs text-white/85">YouTube Music + Local Catalog <span class="text-white/45">(toggle YouTube Music Discovery)</span></span>
             </label>
           </div>
           <span id="nl-provider-status" class="mono text-[9px] tracking-[0.12em] text-white/50">Active source: Verified Local Audio</span>
@@ -4285,6 +4285,17 @@ as you."></h2>
           </div>
           <div id="nl-shortfall-notice" class="hidden rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"></div>
         </div>
+      </div>
+
+      <!-- Discovery Feed Mode Tabs (M11.4) -->
+      <div id="discovery-feed-tabs" class="reveal flex flex-wrap items-center gap-2 mb-5" role="tablist" aria-label="Discovery Feed Modes">
+        <span class="mono text-[9px] tracking-[0.22em] text-white/45 uppercase mr-1">Feed</span>
+        <button type="button" role="tab" aria-selected="true" data-feed-mode="for_you" class="discovery-feed-tab active px-3.5 py-1.5 rounded-full text-xs border border-violet-400/50 bg-violet-500/25 text-white transition">For You</button>
+        <button type="button" role="tab" aria-selected="false" data-feed-mode="trending" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Trending</button>
+        <button type="button" role="tab" aria-selected="false" data-feed-mode="classics" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Classics</button>
+        <button type="button" role="tab" aria-selected="false" data-feed-mode="similar" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Similar</button>
+        <button type="button" role="tab" aria-selected="false" data-feed-mode="instrumentals" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Instrumentals</button>
+        <button type="button" role="tab" aria-selected="false" data-feed-mode="independent" class="discovery-feed-tab px-3.5 py-1.5 rounded-full text-xs border border-white/15 bg-white/[0.03] text-white/75 hover:bg-white/[0.08] transition">Independent</button>
       </div>
 
       <!-- Genre filter chips -->
@@ -9826,6 +9837,18 @@ in the songs."></h2>
       'spoken word': { label: 'SPOKEN WORD', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' },
     };
     const vocalBadge = vocalBadgeMap[rawVocalStatus] || null;
+    const rawYear = t.release_year;
+    const releaseYear = (rawYear != null && String(rawYear).trim() !== '') ? esc(String(rawYear).trim()) : '';
+    const rawPopTier = String(t.popularity_tier || '').trim().toLowerCase();
+    const rawSongCat = String(t.song_category || '').trim().toLowerCase();
+    const tierBadge = (rawPopTier === 'trending' || rawSongCat === 'trending')
+      ? { label: 'TRENDING', cls: 'border-amber-400/45 bg-amber-500/20 text-amber-100' }
+      : (rawPopTier === 'classic' || rawSongCat === 'classic' || rawSongCat === 'classics')
+        ? { label: 'CLASSIC', cls: 'border-yellow-400/45 bg-yellow-500/20 text-yellow-100' }
+        : null;
+    const songCategoryLabel = (rawSongCat && !['trending', 'classic', 'classics', ''].includes(rawSongCat))
+      ? esc(rawSongCat.replace(/_/g, ' ').toUpperCase())
+      : '';
 
     return `
     <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}" data-track-key="${esc(getTrackKey(t))}">
@@ -9851,6 +9874,8 @@ in the songs."></h2>
             <span class="rec-provider-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${providerBadge.cls}">${providerBadge.label}</span>
             ${versionLabel ? `<span class="rec-version-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur border-sky-400/40 bg-sky-500/20 text-sky-100">${esc(versionLabel)}</span>` : ''}
             ${vocalBadge ? `<span class="rec-vocal-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${vocalBadge.cls}">${vocalBadge.label}</span>` : ''}
+            ${tierBadge ? `<span class="rec-tier-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${tierBadge.cls}">${tierBadge.label}</span>` : ''}
+            ${songCategoryLabel ? `<span class="rec-category-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur border-purple-400/35 bg-purple-500/15 text-purple-100">${songCategoryLabel}</span>` : ''}
           </div>
           <div class="absolute top-3 right-3 flex items-center gap-1.5">
             ${!opts.catalogMode ? `<button type="button" class="rec-dislike-btn w-7 h-7 rounded-full bg-black/55 backdrop-blur border border-white/20 text-white/75 hover:text-rose-300 hover:border-rose-400/50 flex items-center justify-center text-xs transition" title="Dislike track" aria-label="Dislike">✕</button>` : ''}
@@ -9866,6 +9891,7 @@ in the songs."></h2>
             <div class="text-sm text-white/70 truncate" title="${artist}">${artist}${album ? ` <span class="text-white/40">· ${album}</span>` : ''}</div>
             <div class="mt-1.5 flex flex-wrap items-center gap-1.5 mono text-[9px] tracking-[0.15em] text-white/45">
               <span>${genreLabel.toUpperCase()}${subgenreLabel ? ` / ${subgenreLabel.toUpperCase()}` : ''}</span>
+              ${releaseYear ? `<span class="rec-release-year">· ${releaseYear}</span>` : ''}
               ${regionLabel ? `<span>· ${regionLabel.toUpperCase()}</span>` : ''}
               ${bpm !== '—' ? `<span>· ${bpm} BPM</span>` : ''}
             </div>
@@ -10337,6 +10363,51 @@ in the songs."></h2>
       showToast(err.message || 'Natural-language discovery failed.');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Ask SonicDNA'; }
+    }
+  }
+
+  async function loadDiscoveryFeed(mode = 'for_you') {
+    const cleanMode = String(mode || 'for_you').trim().toLowerCase();
+    const tabsWrap = document.getElementById('discovery-feed-tabs');
+    if (tabsWrap) {
+      tabsWrap.querySelectorAll('[data-feed-mode]').forEach(btn => {
+        const isAct = btn.dataset.feedMode === cleanMode;
+        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        btn.classList.toggle('active', isAct);
+        btn.classList.toggle('border-violet-400/50', isAct);
+        btn.classList.toggle('bg-violet-500/25', isAct);
+        btn.classList.toggle('text-white', isAct);
+        btn.classList.toggle('border-white/15', !isAct);
+        btn.classList.toggle('bg-white/[0.03]', !isAct);
+        btn.classList.toggle('text-white/75', !isAct);
+      });
+    }
+    sonicState.activeFeedMode = cleanMode;
+    try {
+      const token = await ensureSessionTokenSafe().catch(() => null);
+      const regionVal = String(sonicState.region_code || sonicState.region || 'IN').slice(0, 2).toUpperCase() || 'IN';
+      const qs = new URLSearchParams({
+        mode: cleanMode,
+        region: regionVal,
+        limit: '12',
+      });
+      if (token) qs.set('session_token', token);
+      const data = await api('GET', `/music/feed?${qs.toString()}`);
+      const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
+      sonicState.recommendations = tracks;
+      if (tracks.length > 0) {
+        renderRecommendations(tracks, {
+          queueSource: cleanMode.replace(/_/g, ' ').toUpperCase(),
+          separateMetadataOnly: true,
+        });
+      } else {
+        renderRecommendationsEmpty('noResults', `No verified tracks available for "${cleanMode.replace(/_/g, ' ')}" feed yet.`);
+      }
+      return data;
+    } catch (err) {
+      showToast(err.message || 'Could not load discovery feed.');
+      renderRecommendationsEmpty('failed', err.message || 'Could not load discovery feed.');
+      return null;
     }
   }
 
@@ -12210,6 +12281,14 @@ in the songs."></h2>
       refreshProviderCapabilities();
     }
 
+    document.querySelectorAll('#discovery-feed-tabs [data-feed-mode]').forEach(btn => {
+      if (btn.dataset.wired) return;
+      btn.dataset.wired = '1';
+      btn.addEventListener('click', () => {
+        loadDiscoveryFeed(btn.dataset.feedMode || 'for_you');
+      });
+    });
+
     const ytModalEl = document.getElementById('yt-embed-modal');
     const ytCloseBtn = document.getElementById('yt-embed-close-btn');
     if (ytCloseBtn && !ytCloseBtn.dataset.wired) {
@@ -13047,7 +13126,7 @@ in the songs."></h2>
   }
 
   // Expose for debugging
-  window.__sonicAPI = { api, sonicState, applyAnalysisResult, sendTrackFeedback, fetchRecommendations, runNlDiscovery, openSimilarTracks, loadRealCatalog, resolveTrackPlayback, recoverTrackPlayback, startTrackPlayback, refreshValidationPanel, fetchGlobalStats, fetchGeminiStatus, loadTimeline, loadSavedPlaylists, selectPlaylistById, generatePlaylistFromPrompt, addTrackToActiveOrNewPlaylist, loadProfileVersions, signOutUser };
+  window.__sonicAPI = { api, sonicState, applyAnalysisResult, sendTrackFeedback, fetchRecommendations, runNlDiscovery, loadDiscoveryFeed, openSimilarTracks, loadRealCatalog, resolveTrackPlayback, recoverTrackPlayback, startTrackPlayback, refreshValidationPanel, fetchGlobalStats, fetchGeminiStatus, loadTimeline, loadSavedPlaylists, selectPlaylistById, generatePlaylistFromPrompt, addTrackToActiveOrNewPlaylist, loadProfileVersions, signOutUser };
 
 })();
 </script>
