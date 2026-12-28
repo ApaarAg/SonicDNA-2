@@ -176,6 +176,38 @@ jobs:
         run: |
           pytest -v -rs test_m11_3_jamendo_live.py
 
+  youtube-data-v3-live-integration:
+    needs: backend-and-frontend
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run live YouTube Data API v3 integration verification
+        working-directory: backend
+        env:
+          SONICDNA_ENV: development
+          DISABLE_EMAIL_SCHEDULER: "1"
+          SONICDNA_ALLOW_SQLITE_PERSISTENCE: "1"
+          SONICDNA_RUN_LIVE_YT_DATA: "1"
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          pytest -v -rs test_m11_5_youtube_data_v3_live.py
+
   postgres16-schema-check:
     runs-on: ubuntu-latest
     services:

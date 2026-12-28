@@ -21,7 +21,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -96,10 +96,22 @@ VALID_POPULARITY_TIERS = frozenset({
     "standard",
 })
 
+VALID_DISCOVERY_BUCKETS = frozenset({
+    "standard",
+    "latest_release",
+    "hidden_gem",
+    "trending",
+    "classic",
+    "core_match",
+})
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
-_SECRET_KV_RE = re.compile(r"(client_id|api_key|token|secret|password|authorization)=([^&\s]+)", re.IGNORECASE)
+_SECRET_KV_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(key|client_id|api_key|token|secret|password|authorization)=([^&\s]+)",
+    re.IGNORECASE,
+)
 _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 
 _DEFAULT_TIMEOUT_SEC = 8.0
@@ -663,6 +675,8 @@ class ProviderTrack:
     chart_position: Optional[int] = None
     popularity_score: Optional[float] = None
     popularity_tier: str = "standard"
+    discovery_bucket: str = "standard"
+    personalization_reasons: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.availability_state not in VALID_AVAILABILITY_STATES:
@@ -677,6 +691,10 @@ class ProviderTrack:
             self.song_category = "unknown"
         if self.popularity_tier not in VALID_POPULARITY_TIERS:
             self.popularity_tier = "standard"
+        if self.discovery_bucket not in VALID_DISCOVERY_BUCKETS:
+            self.discovery_bucket = "standard"
+        if not isinstance(self.personalization_reasons, list):
+            self.personalization_reasons = list(self.personalization_reasons or [])
         self.vocal_confidence = max(0.0, min(1.0, float(self.vocal_confidence or 0.0)))
         self.category_confidence = max(0.0, min(1.0, float(self.category_confidence or 0.0)))
         if self.provider_id in {"ytmusic_discovery", "youtube_data_v3"}:
@@ -1111,6 +1129,43 @@ class YouTubeDataV3Provider(BaseMusicProvider):
             if len(results) >= limit:
                 break
         return results
+
+    def search_latest_by_artist(
+        self,
+        artist: str,
+        *,
+        days_back: int = 180,
+        limit: int = 5,
+        region_code: str = "IN",
+        verify_embed: bool = False,
+    ) -> List[ProviderTrack]:
+        """
+        Search latest music releases by an artist using YouTube Data API v3 (`order="date"`).
+
+        Metadata/search only (`direct_playback=False`); never logs or exposes `YOUTUBE_API_KEY`.
+        """
+        clean_artist = str(artist or "").strip()
+        if not self._api_key or not clean_artist or limit <= 0:
+            return []
+
+        safe_days = max(1, int(days_back))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=safe_days)
+        published_after = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        tracks = self.search(
+            clean_artist,
+            limit=limit,
+            order="date",
+            published_after=published_after,
+            region_code=region_code,
+            video_embeddable="true",
+            verify_embed=verify_embed,
+        )
+        for track in tracks:
+            track.discovery_bucket = "latest_release"
+            if not track.personalization_reasons:
+                track.personalization_reasons = [f"Recent release by {clean_artist}"]
+        return tracks
 
 
 class LocalCatalogProvider(BaseMusicProvider):
@@ -2406,4 +2461,272 @@ def get_trending_tracks(
         "buckets": buckets,
         "sources": sources_used,
         "total": len(limited),
+    }
+
+
+_EXCLUDED_DISCOVERY_CATEGORIES = frozenset({
+    "instrumental_beat",
+    "karaoke",
+    "backing_track",
+})
+
+
+def _is_excluded_discovery_track(track_dict: Dict[str, Any]) -> bool:
+    """Return True if track is a beat, karaoke, or backing track unsuitable for song discovery."""
+    cat = str(track_dict.get("song_category") or "unknown")
+    ver = str(track_dict.get("recording_version") or "original")
+    return cat in _EXCLUDED_DISCOVERY_CATEGORIES or ver == "karaoke"
+
+
+def _dedupe_track_dicts(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Deduplicate serialized `ProviderTrack` dicts by external_id and recording identity."""
+    deduped: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_identities: set[Tuple[str, str, str]] = set()
+    for entry in items:
+        ext_id = str(entry.get("external_id") or "").strip()
+        if ext_id and ext_id in seen_ids:
+            continue
+        ident = normalize_recording_identity(
+            str(entry.get("artist_name") or ""),
+            str(entry.get("track_name") or ""),
+            version=entry.get("recording_version"),
+        )
+        if (ident[0] or ident[1]) and ident in seen_identities:
+            continue
+        if ext_id:
+            seen_ids.add(ext_id)
+        if ident[0] or ident[1]:
+            seen_identities.add(ident)
+        deduped.append(entry)
+    return deduped
+
+
+def get_latest_tracks_by_artists(
+    artists: Sequence[str],
+    *,
+    region: str = "IN",
+    days_back: int = 180,
+    limit: int = 12,
+    router: Optional[AdaptiveQueryRouter] = None,
+) -> Dict[str, Any]:
+    """
+    Fetch latest releases for compatible/favorite artists.
+
+    Uses `YouTubeDataV3Provider.search_latest_by_artist` when configured and
+    supplements/falls back cleanly to `YTMusicDiscoveryProvider` song search so
+    latest releases of famous/compatible artists always work even when
+    `YOUTUBE_API_KEY` is absent locally. Excludes beats/karaoke/backing tracks
+    and tags all returned items with `discovery_bucket="latest_release"`.
+    """
+    active_router = router or get_default_router()
+    registry = active_router.registry
+    safe_region = str(region or "IN").strip().upper() or "IN"
+    safe_limit = max(1, int(limit))
+
+    clean_artists: List[str] = []
+    seen_artists: set[str] = set()
+    for raw_artist in artists:
+        name = str(raw_artist or "").strip()
+        if name and name.lower() not in seen_artists:
+            seen_artists.add(name.lower())
+            clean_artists.append(name)
+
+    if not clean_artists:
+        return {
+            "region": safe_region,
+            "artists": [],
+            "tracks": [],
+            "sources": [],
+            "total": 0,
+        }
+
+    per_artist_limit = max(2, min(6, safe_limit))
+    raw_items: List[Dict[str, Any]] = []
+    sources_used: List[str] = []
+
+    yt_v3 = registry.get_provider("youtube_data_v3")
+    if isinstance(yt_v3, YouTubeDataV3Provider) and yt_v3.capabilities.configured:
+        v3_added = False
+        for artist in clean_artists:
+            try:
+                v3_tracks = yt_v3.search_latest_by_artist(
+                    artist,
+                    days_back=days_back,
+                    limit=per_artist_limit,
+                    region_code=safe_region,
+                )
+                for t in v3_tracks:
+                    d = t.to_dict()
+                    if _is_excluded_discovery_track(d):
+                        continue
+                    d["discovery_bucket"] = "latest_release"
+                    if not d.get("personalization_reasons"):
+                        d["personalization_reasons"] = [f"Recent release by {artist}"]
+                    raw_items.append(d)
+                    v3_added = True
+            except Exception as exc:
+                logger.warning(
+                    "get_latest_tracks_by_artists youtube_data_v3 failed for %r: %s",
+                    artist,
+                    _redact_error_text(exc),
+                )
+        if v3_added:
+            sources_used.append("youtube_data_v3")
+
+    ytmusic = registry.get_provider("ytmusic_discovery")
+    if isinstance(ytmusic, YTMusicDiscoveryProvider):
+        ytm_added = False
+        for artist in clean_artists:
+            try:
+                ytm_tracks = ytmusic.search(f"{artist} new song", limit=per_artist_limit, filter="songs")
+                if not ytm_tracks:
+                    ytm_tracks = ytmusic.search(artist, limit=per_artist_limit, filter="songs")
+                for t in ytm_tracks:
+                    d = t.to_dict()
+                    if _is_excluded_discovery_track(d):
+                        continue
+                    d["discovery_bucket"] = "latest_release"
+                    if not d.get("personalization_reasons"):
+                        d["personalization_reasons"] = [f"Recent release by {artist}"]
+                    raw_items.append(d)
+                    ytm_added = True
+            except Exception as exc:
+                logger.warning(
+                    "get_latest_tracks_by_artists ytmusic_discovery failed for %r: %s",
+                    artist,
+                    _redact_error_text(exc),
+                )
+        if ytm_added:
+            sources_used.append("ytmusic_discovery")
+
+    deduped = _dedupe_track_dicts(raw_items)
+    deduped.sort(
+        key=lambda d: (
+            1 if d.get("provider_id") == "youtube_data_v3" else 0,
+            int(d.get("release_year") or 0),
+            float(d.get("popularity_score") or 0.0),
+        ),
+        reverse=True,
+    )
+    limited = deduped[:safe_limit]
+
+    return {
+        "region": safe_region,
+        "artists": clean_artists,
+        "tracks": limited,
+        "sources": sources_used,
+        "total": len(limited),
+    }
+
+
+def discover_hidden_gems_candidates(
+    query_or_tags: str,
+    *,
+    region: str = "IN",
+    limit: int = 12,
+    router: Optional[AdaptiveQueryRouter] = None,
+) -> Dict[str, Any]:
+    """
+    Discover non-chart indie/regional/lesser-known vocal tracks ("hidden gems").
+
+    Combines candidates from `ytmusic_discovery`, `jamendo`, and vocal
+    `local_catalog` tracks, excludes chart hits and beats/karaoke/backing tracks,
+    and tags all returned items with `discovery_bucket="hidden_gem"`.
+    """
+    active_router = router or get_default_router()
+    registry = active_router.registry
+    safe_region = str(region or "IN").strip().upper() or "IN"
+    safe_limit = max(1, int(limit))
+    clean_query = str(query_or_tags or "").strip() or "indie acoustic vocal"
+
+    per_source_limit = max(4, min(10, safe_limit))
+    per_source_items: List[List[Dict[str, Any]]] = []
+    sources_used: List[str] = []
+
+    def _accept_gem(d: Dict[str, Any], *, require_explicit_vocal: bool = False) -> bool:
+        if _is_excluded_discovery_track(d):
+            return False
+        if d.get("chart_position") is not None or d.get("popularity_tier") == "currently_trending":
+            return False
+        vocal_status = str(d.get("vocal_status") or "unknown")
+        if vocal_status == "instrumental":
+            return False
+        if str(d.get("song_category") or "") == "instrumental_song":
+            return False
+        if require_explicit_vocal and vocal_status not in {"vocal", "mixed", "minimal_vocal"}:
+            return False
+        return True
+
+    ytmusic = registry.get_provider("ytmusic_discovery")
+    if isinstance(ytmusic, YTMusicDiscoveryProvider):
+        ytm_query = clean_query if "indie" in clean_query.lower() else f"{clean_query} indie"
+        ytm_list: List[Dict[str, Any]] = []
+        try:
+            for t in ytmusic.search(ytm_query, limit=per_source_limit, filter="songs"):
+                d = t.to_dict()
+                if not _accept_gem(d):
+                    continue
+                d["discovery_bucket"] = "hidden_gem"
+                if not d.get("personalization_reasons"):
+                    d["personalization_reasons"] = ["Non-chart indie / lesser-known vocal discovery"]
+                ytm_list.append(d)
+        except Exception as exc:
+            logger.warning("discover_hidden_gems_candidates ytmusic_discovery failed: %s", _redact_error_text(exc))
+        if ytm_list:
+            sources_used.append("ytmusic_discovery")
+            per_source_items.append(ytm_list)
+
+    jamendo = registry.get_provider("jamendo")
+    if isinstance(jamendo, JamendoProvider) and jamendo.capabilities.configured:
+        jam_list: List[Dict[str, Any]] = []
+        try:
+            for t in jamendo.search(clean_query, limit=per_source_limit):
+                d = t.to_dict()
+                if not _accept_gem(d):
+                    continue
+                d["discovery_bucket"] = "hidden_gem"
+                if not d.get("personalization_reasons"):
+                    d["personalization_reasons"] = ["Independent Jamendo vocal discovery"]
+                jam_list.append(d)
+        except Exception as exc:
+            logger.warning("discover_hidden_gems_candidates jamendo failed: %s", _redact_error_text(exc))
+        if jam_list:
+            sources_used.append("jamendo")
+            per_source_items.append(jam_list)
+
+    local_provider = registry.get_provider("local_catalog")
+    if local_provider is not None:
+        local_list: List[Dict[str, Any]] = []
+        try:
+            for t in local_provider.search(clean_query, limit=per_source_limit):
+                d = t.to_dict()
+                if not _accept_gem(d, require_explicit_vocal=True):
+                    continue
+                d["discovery_bucket"] = "hidden_gem"
+                if not d.get("personalization_reasons"):
+                    d["personalization_reasons"] = ["Verified independent vocal catalog gem"]
+                local_list.append(d)
+        except Exception as exc:
+            logger.warning("discover_hidden_gems_candidates local_catalog failed: %s", _redact_error_text(exc))
+        if local_list:
+            sources_used.append("local_catalog")
+            per_source_items.append(local_list)
+
+    # Round-robin interleave across sources for balanced indie/regional/vocal coverage
+    interleaved: List[Dict[str, Any]] = []
+    max_len = max((len(lst) for lst in per_source_items), default=0)
+    for idx in range(max_len):
+        for lst in per_source_items:
+            if idx < len(lst):
+                interleaved.append(lst[idx])
+
+    deduped = _dedupe_track_dicts(interleaved)[:safe_limit]
+
+    return {
+        "query": clean_query,
+        "region": safe_region,
+        "tracks": deduped,
+        "sources": sources_used,
+        "total": len(deduped),
     }
