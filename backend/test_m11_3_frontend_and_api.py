@@ -190,13 +190,14 @@ def test_playback_select_local_and_jamendo_and_embed_pinning(client):
     assert r_local.json()["route"] == "local_audio"
     assert r_local.json()["playable"] is True
 
-    # Jamendo stream
+    # Jamendo stream (requires verified CC license)
     r_jam = client.post(
         "/providers/playback/select",
         json={
             "track": {
                 "track_id": "jam1",
                 "provider": "jamendo",
+                "license_id": "cc-by-4.0",
                 "playback_url": "https://prod-1.storage.jamendo.com/track123.mp3",
             }
         },
@@ -204,6 +205,21 @@ def test_playback_select_local_and_jamendo_and_embed_pinning(client):
     assert r_jam.status_code == 200
     assert r_jam.json()["route"] == "jamendo_stream"
     assert r_jam.json()["playable"] is True
+
+    # Jamendo without license metadata is safely marked unavailable
+    r_jam_unlicensed = client.post(
+        "/providers/playback/select",
+        json={
+            "track": {
+                "track_id": "jam_nolic",
+                "provider": "jamendo",
+                "playback_url": "https://prod-1.storage.jamendo.com/track123.mp3",
+            }
+        },
+    )
+    assert r_jam_unlicensed.status_code == 200
+    assert r_jam_unlicensed.json()["route"] == "unavailable"
+    assert r_jam_unlicensed.json()["playable"] is False
 
     # YouTube embed rewritten/pinned to youtube-nocookie.com
     r_yt = client.post(
