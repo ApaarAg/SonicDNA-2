@@ -180,6 +180,10 @@ class StoppingEvaluation(BaseModel):
 class AssessmentState(BaseModel):
     session_id: str = "session_default"
     audio_source: str = "synthetic_controlled"
+    seed_artists: list[str] = Field(default_factory=list)
+    preferred_languages: list[str] = Field(default_factory=list)
+    preferred_regions: list[str] = Field(default_factory=list)
+    mood_focus: Optional[str] = None
     dimensions: dict[str, DimensionEstimate] = Field(default_factory=create_empty_dimensions)
     comparisons_completed: int = 0
     skipped_count: int = 0
@@ -202,17 +206,43 @@ class AssessmentState(BaseModel):
     config: AssessmentConfig = Field(default_factory=AssessmentConfig)
 
 
+def _normalize_context_list(values: Optional[Sequence[str]]) -> list[str]:
+    """Normalize optional string sequences into a clean, deduplicated list."""
+    if not values:
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for raw in values:
+        item = str(raw or "").strip()
+        if not item:
+            continue
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(item)
+    return cleaned
+
+
 def create_assessment_state(
     session_id: str = "session_default",
     config: Optional[AssessmentConfig] = None,
     audio_source: str = "synthetic_controlled",
+    seed_artists: Optional[Sequence[str]] = None,
+    preferred_languages: Optional[Sequence[str]] = None,
+    preferred_regions: Optional[Sequence[str]] = None,
+    mood_focus: Optional[str] = None,
 ) -> AssessmentState:
     """Create a fresh adaptive assessment state with symmetric Beta(1.5, 1.5) priors."""
     if audio_source not in ("real_music", "synthetic_controlled"):
         raise ValueError(f"Unsupported audio_source '{audio_source}'. Expected 'real_music' or 'synthetic_controlled'.")
+    clean_mood = str(mood_focus).strip() if mood_focus is not None and str(mood_focus).strip() else None
     return AssessmentState(
         session_id=session_id,
         audio_source=audio_source,
+        seed_artists=_normalize_context_list(seed_artists),
+        preferred_languages=_normalize_context_list(preferred_languages),
+        preferred_regions=_normalize_context_list(preferred_regions),
+        mood_focus=clean_mood,
         dimensions=create_empty_dimensions(),
         config=config or AssessmentConfig(),
     )
@@ -929,7 +959,38 @@ def score_pair(
             rep_penalty += 0.35
 
     score = (primary_gain + secondary_gain) * (0.65 + 0.35 * bt_entropy) - other_dim_l2_penalty - rep_penalty
-    return float(score), target_dims
+
+    # Gentle context-relevance boost when user provided language/region/artist/mood seeds
+    # (kept moderate so information gain & contradiction resolution remain primary).
+    context_bonus = 0.0
+    if state.preferred_languages:
+        pref_langs = {lang.lower() for lang in state.preferred_languages}
+        for clip in (clip_a, clip_b):
+            c_lang = str(getattr(clip, "language", "") or "").strip().lower()
+            if c_lang and c_lang in pref_langs:
+                context_bonus += 0.08
+        if "vocal_vs_instrumental" in target_dims or "cultural_openness" in target_dims:
+            context_bonus += 0.06
+    if state.preferred_regions:
+        pref_regs = {reg.lower() for reg in state.preferred_regions}
+        for clip in (clip_a, clip_b):
+            c_reg = str(getattr(clip, "region", "") or "").strip().lower()
+            if c_reg and c_reg in pref_regs:
+                context_bonus += 0.08
+    if state.seed_artists and ("vocal_vs_instrumental" in target_dims or "timbre" in target_dims):
+        context_bonus += 0.05
+    if state.mood_focus:
+        mood_l = state.mood_focus.lower()
+        if any(k in mood_l for k in ("focus", "study", "calm", "chill", "night")):
+            if "energy" in target_dims or "atmospheric_preference" in target_dims:
+                context_bonus += 0.07
+        elif any(k in mood_l for k in ("workout", "run", "gym", "energy", "party")):
+            if "energy" in target_dims or "tempo_preference" in target_dims:
+                context_bonus += 0.07
+        elif "emotional_valence" in target_dims:
+            context_bonus += 0.06
+
+    return float(score + context_bonus), target_dims
 
 
 def select_next_pair(
@@ -1225,6 +1286,18 @@ VALIDATED_QUESTION_BANK: list[AdaptiveQuestion] = [
             _opt("home_scene", "I mostly stick to the regional traditions I grew up with", {"cultural_openness": -0.34, "language_preference": -0.24}, {"cultural_openness": 0.18}),
             _opt("occasional_fusion", "I enjoy crossover fusions when the groove feels accessible", {"cultural_openness": 0.10, "rhythmic_complexity": 0.10}),
             _opt("global_crate_digger", "Very excited — Afrobeats, Latin, South Asian, Middle Eastern, East Asian scenes", {"cultural_openness": 0.36, "language_preference": 0.30, "rhythmic_complexity": 0.20}, {"cultural_openness": 0.88}),
+        ],
+    ),
+    AdaptiveQuestion(
+        question_id="cult_cross_border_depth",
+        prompt="Since you're open to global sounds, what draws you deepest into cross-cultural music?",
+        category="context_probe",
+        target_dimensions=["cultural_openness", "novelty_tolerance", "lyrical_importance"],
+        trigger_rule={"dimension": "cultural_openness", "op": "gt", "threshold": 0.55},
+        options=[
+            _opt("traditional_roots", "Traditional acoustic instruments and regional vocal phrasing", {"cultural_openness": 0.24, "acoustic_vs_electronic": -0.18, "lyrical_importance": 0.10}),
+            _opt("global_club_hybrid", "Modern club hybrids blending regional percussion with electronic bass", {"cultural_openness": 0.22, "novelty_tolerance": 0.18, "acoustic_vs_electronic": 0.16}),
+            _opt("indie_crossover", "Independent underground scenes in languages I don't even speak", {"cultural_openness": 0.32, "novelty_tolerance": 0.26, "language_preference": 0.24}),
         ],
     ),
     AdaptiveQuestion(
@@ -1686,7 +1759,42 @@ def select_next_question(state: AssessmentState) -> Optional[AdaptiveQuestion]:
         elif q.category == "context_probe" and state.comparisons_completed >= 4:
             category_bonus = 0.35
 
-        total_score = trigger_bonus + dim_score + category_bonus
+        # Context-relevant probe prioritization when user supplied seeds/preferences
+        context_probe_bonus = 0.0
+        target_set = set(q.target_dimensions)
+        if state.preferred_languages or state.preferred_regions:
+            if q.question_id in ("vocal_language_openness", "cult_cross_border_depth", "cult_regional_openness"):
+                context_probe_bonus += 1.15
+            elif target_set & {"cultural_openness", "language_preference"}:
+                context_probe_bonus += 0.75
+        if state.seed_artists:
+            if target_set & {"familiarity_preference", "timbre", "vocal_vs_instrumental"}:
+                context_probe_bonus += 0.40
+        if state.mood_focus:
+            mood_l = state.mood_focus.lower()
+            if any(k in mood_l for k in ("focus", "study")) and q.question_id == "ctx_focus_study":
+                context_probe_bonus += 1.15
+            elif any(k in mood_l for k in ("workout", "run", "gym", "exercise")) and q.question_id == "ctx_exercise_high_energy":
+                context_probe_bonus += 1.15
+            elif any(k in mood_l for k in ("night", "calm", "chill", "unwind", "sleep")) and q.question_id == "ctx_late_night_unwind":
+                context_probe_bonus += 1.15
+            elif any(k in mood_l for k in ("social", "commute", "drive", "party")) and q.question_id == "ctx_commute_social":
+                context_probe_bonus += 1.15
+            elif target_set & {"emotional_valence", "energy"}:
+                context_probe_bonus += 0.40
+
+        # Adaptive follow-up boost when user shows strong vocal/instrumental or cultural openness lean
+        vocal_est = state.dimensions["vocal_vs_instrumental"]
+        if vocal_est.evidence_count >= 1 and abs(vocal_est.value - 0.5) >= 0.15:
+            if vocal_est.value < 0.38 and q.category == "instrumental_branch":
+                context_probe_bonus += 0.55
+            elif vocal_est.value > 0.62 and q.category == "vocal_branch":
+                context_probe_bonus += 0.55
+        cult_est = state.dimensions["cultural_openness"]
+        if cult_est.evidence_count >= 1 and cult_est.value > 0.62 and q.question_id == "cult_cross_border_depth":
+            context_probe_bonus += 0.65
+
+        total_score = trigger_bonus + dim_score + category_bonus + context_probe_bonus
         candidates.append((total_score, -idx, q))
 
     if not candidates:
@@ -1936,3 +2044,110 @@ def build_assessment_profile(state: AssessmentState) -> SonicDNAProfileV2:
         observation_notes=state.observation_notes,
         implicit_signals={"skip": state.skipped_count, "replay": state.replay_count},
     )
+
+
+def get_personalized_assessment_insights(state: AssessmentState) -> dict[str, Any]:
+    """
+    Synthesize personalized discovery insights from the user's current
+    AssessmentState responses, dimensions, and optional context seeds.
+    """
+    dims = state.dimensions
+    vocal_val = dims["vocal_vs_instrumental"].value
+    lyric_val = dims["lyrical_importance"].value
+
+    if vocal_val <= 0.36:
+        vocal_preference_summary = (
+            "Instrumental-leaning — gravitates toward wordless textures, arrangement space, and timbre over lead vocals."
+        )
+    elif vocal_val >= 0.64:
+        if lyric_val >= 0.60:
+            vocal_preference_summary = (
+                "Vocal & lyric-forward — drawn to expressive singing, narrative phrasing, and upfront vocal presence."
+            )
+        else:
+            vocal_preference_summary = (
+                "Vocal-led — prefers human voice and melodic phrasing as the central anchor of a track."
+            )
+    else:
+        vocal_preference_summary = (
+            "Balanced vocal/instrumental — equally receptive to vocal-led songs and atmospheric instrumental passages."
+        )
+
+    ranked_dims = sorted(
+        DIMENSION_NAMES,
+        key=lambda d: (abs(dims[d].value - 0.5) * (0.5 + 0.5 * dims[d].confidence), dims[d].confidence),
+        reverse=True,
+    )
+    top_dimensions: list[dict[str, Any]] = []
+    for dim in ranked_dims[:4]:
+        est = dims[dim]
+        meta = DIMENSION_METADATA.get(dim, {})
+        direction = (
+            meta.get("high_label", "high")
+            if est.value >= 0.5
+            else meta.get("low_label", "low")
+        )
+        top_dimensions.append(
+            {
+                "dimension": dim,
+                "label": meta.get("label", dim),
+                "value": round(est.value, 4),
+                "confidence": round(est.confidence, 4),
+                "direction": direction,
+            }
+        )
+
+    hidden_gem_traits: list[str] = []
+    if dims["novelty_tolerance"].value >= 0.58:
+        hidden_gem_traits.append("High novelty appetite — receptive to fresh, under-the-radar independent releases")
+    if dims["cultural_openness"].value >= 0.58 or state.preferred_languages:
+        hidden_gem_traits.append("Cross-cultural openness — explores regional scenes beyond mainstream charts")
+    if dims["atmospheric_preference"].value >= 0.58:
+        hidden_gem_traits.append("Atmospheric depth — values immersive mood and nocturnal production detail")
+    if dims["rhythmic_complexity"].value >= 0.58 or dims["melodic_complexity"].value >= 0.58:
+        hidden_gem_traits.append("Structural curiosity — welcomes intricate rhythms and unconventional arrangements")
+    if dims["familiarity_preference"].value <= 0.42:
+        hidden_gem_traits.append("Discovery-first mindset — prefers unfamiliar gems over well-worn radio staples")
+    if not hidden_gem_traits:
+        top_d = top_dimensions[0] if top_dimensions else {"label": "Sonic Balance", "direction": "balanced"}
+        hidden_gem_traits.append(
+            f"Curated {top_d['label'].lower()} focus ({top_d['direction']}) — tailored for selective deep-cut discovery"
+        )
+
+    prompt_parts: list[str] = []
+    if state.mood_focus:
+        prompt_parts.append(f"{state.mood_focus} mood")
+    if vocal_val <= 0.36:
+        prompt_parts.append("instrumental and textural tracks")
+    elif vocal_val >= 0.64:
+        prompt_parts.append("vocal-led tracks")
+    else:
+        prompt_parts.append("balanced vocal and instrumental tracks")
+
+    if dims["energy"].value >= 0.62:
+        prompt_parts.append("with driving energy")
+    elif dims["energy"].value <= 0.38:
+        prompt_parts.append("with calm, unhurried pacing")
+
+    if dims["acoustic_vs_electronic"].value <= 0.38:
+        prompt_parts.append("and warm acoustic instrumentation")
+    elif dims["acoustic_vs_electronic"].value >= 0.62:
+        prompt_parts.append("and sculpted electronic production")
+
+    if state.preferred_languages:
+        prompt_parts.append(f"in {', '.join(state.preferred_languages[:3])}")
+    if state.seed_artists:
+        prompt_parts.append(f"inspired by {', '.join(state.seed_artists[:3])}")
+
+    discovery_prompt = "Discover " + " ".join(prompt_parts) + "."
+
+    return {
+        "seed_artists": list(state.seed_artists),
+        "preferred_languages": list(state.preferred_languages),
+        "preferred_regions": list(state.preferred_regions),
+        "mood_focus": state.mood_focus,
+        "vocal_preference_summary": vocal_preference_summary,
+        "top_dimensions": top_dimensions,
+        "hidden_gem_traits": hidden_gem_traits,
+        "discovery_prompt": discovery_prompt,
+    }

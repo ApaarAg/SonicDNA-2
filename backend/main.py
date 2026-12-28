@@ -5,6 +5,7 @@
 
 import asyncio  # <--- Add this line
 import html
+import inspect
 import json
 import logging
 import base64
@@ -84,6 +85,7 @@ from adaptive_assessment import (
     build_assessment_profile,
     create_assessment_state,
     evaluate_stopping,
+    get_personalized_assessment_insights,
     load_assessment_catalog as aa_load_assessment_catalog,
     process_comparison_response,
     process_question_answer,
@@ -5537,6 +5539,10 @@ class AssessmentStartPayload(BaseModel):
     min_comparisons: int = 8
     max_comparisons: int = 30
     audio_source: Optional[str] = "real_music"
+    seed_artists: Optional[List[str]] = None
+    preferred_languages: Optional[List[str]] = None
+    preferred_regions: Optional[List[str]] = None
+    mood_focus: Optional[str] = None
 
 
 class PlaybackResolvePayload(BaseModel):
@@ -6097,6 +6103,10 @@ def assessment_start(payload: AssessmentStartPayload, request: Request):
         session_id=assessment_id,
         config=config,
         audio_source=effective_source,
+        seed_artists=payload.seed_artists,
+        preferred_languages=payload.preferred_languages,
+        preferred_regions=payload.preferred_regions,
+        mood_focus=payload.mood_focus,
     )
 
     catalog = aa_load_assessment_catalog(audio_source=state.audio_source)
@@ -6119,6 +6129,7 @@ def assessment_start(payload: AssessmentStartPayload, request: Request):
         "dimensions": _serialize_dimensions(state),
         "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
         "can_go_back": bool(state.history_stack),
+        "personalized_insights": get_personalized_assessment_insights(state),
     }
 
 
@@ -6451,6 +6462,7 @@ def assessment_get_state(
         "dimensions": _serialize_dimensions(state),
         "contradictions": [c.model_dump(mode="json") for c in state.contradictions],
         "can_go_back": bool(state.history_stack),
+        "personalized_insights": get_personalized_assessment_insights(state),
     }
 
 
@@ -6497,6 +6509,7 @@ def assessment_complete(payload: AssessmentCompletePayload, request: Request):
         stopping=stopping,
     )
     out["audio_source"] = state.audio_source
+    out["personalized_insights"] = get_personalized_assessment_insights(state)
     return out
 
 
@@ -7534,6 +7547,41 @@ def get_music_classics(
         }
 
 
+def _extract_user_personalization_context(user_id: Optional[str]) -> Dict[str, Any]:
+    """Safely extract active SonicDNA 16D dimensions, preferred_languages, and seed_artists for a user."""
+    ctx: Dict[str, Any] = {
+        "profile_16d": None,
+        "preferred_languages": [],
+        "seed_artists": [],
+    }
+    if not user_id:
+        return ctx
+    try:
+        active_pv = get_active_profile_version(user_id)
+        if isinstance(active_pv, dict):
+            prof = active_pv.get("profile") or {}
+            raw_dims = prof.get("dimensions") or {}
+            if isinstance(raw_dims, dict) and raw_dims:
+                parsed_dims: Dict[str, float] = {}
+                for k, v in raw_dims.items():
+                    if isinstance(v, dict) and "value" in v:
+                        parsed_dims[k] = float(v["value"])
+                    elif isinstance(v, (int, float)):
+                        parsed_dims[k] = float(v)
+                if parsed_dims:
+                    ctx["profile_16d"] = parsed_dims
+            assessment_id = active_pv.get("assessment_id")
+            if assessment_id:
+                session_row = get_assessment_session(assessment_id)
+                if session_row and session_row.get("state_json"):
+                    st = deserialize_assessment_state(session_row["state_json"])
+                    ctx["preferred_languages"] = list(getattr(st, "preferred_languages", []) or [])
+                    ctx["seed_artists"] = list(getattr(st, "seed_artists", []) or [])
+    except Exception:
+        pass
+    return ctx
+
+
 @app.get("/music/feed")
 def get_music_feed(
     request: Request,
@@ -7551,16 +7599,43 @@ def get_music_feed(
         )
     clean_region = str(region or "IN").strip().upper()
     user_id = _resolve_optional_user_id(session_token, request)
+    user_ctx = _extract_user_personalization_context(user_id)
 
     with _latency_span("music_discovery", f"feed_{clean_mode}"):
         try:
             rec_mod = _get_recommendations_module()
             fn = getattr(rec_mod, "generate_discovery_feed", None) if rec_mod is not None else None
             if callable(fn):
+                candidate_kwargs: Dict[str, Any] = {
+                    "mode": clean_mode,
+                    "region": clean_region,
+                    "limit": limit,
+                    "user_id": user_id,
+                }
+                if user_ctx["profile_16d"]:
+                    candidate_kwargs["profile_dims"] = user_ctx["profile_16d"]
+                if user_ctx["preferred_languages"]:
+                    candidate_kwargs["language"] = user_ctx["preferred_languages"][0]
+                if user_ctx["seed_artists"]:
+                    candidate_kwargs["seed_artists"] = user_ctx["seed_artists"]
+
                 try:
-                    res = fn(mode=clean_mode, region=clean_region, limit=limit, user_id=user_id)
+                    sig = inspect.signature(fn)
+                    accepts_var_kw = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                    call_kwargs = (
+                        candidate_kwargs
+                        if accepts_var_kw
+                        else {k: v for k, v in candidate_kwargs.items() if k in sig.parameters}
+                    )
+                    res = fn(**call_kwargs)
                 except TypeError:
-                    res = fn(mode=clean_mode, region=clean_region, limit=limit)
+                    try:
+                        res = fn(mode=clean_mode, region=clean_region, limit=limit, user_id=user_id)
+                    except TypeError:
+                        res = fn(mode=clean_mode, region=clean_region, limit=limit)
                 raw_list = (
                     res.get("tracks") or res.get("results") or []
                     if isinstance(res, dict)

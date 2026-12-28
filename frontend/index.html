@@ -1467,6 +1467,8 @@ One genome."></h2>
         selectedRegion: localStorage.getItem('sonic_dna_region') || 'global_english',
         clipCount: parseInt(localStorage.getItem('sonic_dna_clip_count') || '8', 10) || 8,
         audioSource: localStorage.getItem('sonic_dna_audio_source') || 'real_music',
+        preferredLanguages: [],
+        seedArtists: [],
         assessmentId: null,
         assessmentState: null,
         lastCompletedPair: null,
@@ -2443,6 +2445,12 @@ One genome."></h2>
             min_comparisons: 8,
             max_comparisons: 30,
           };
+          if (Array.isArray(state.preferredLanguages) && state.preferredLanguages.length > 0) {
+            payload.preferred_languages = state.preferredLanguages;
+          }
+          if (Array.isArray(state.seedArtists) && state.seedArtists.length > 0) {
+            payload.seed_artists = state.seedArtists;
+          }
           const raw = await apiCall('POST', '/assessment/start', payload);
           const norm = normalizeAssessmentResponse(raw);
           state.assessmentId = norm.assessment_id;
@@ -3026,6 +3034,24 @@ One genome."></h2>
                   </div>
 
                 </div>
+
+                <!-- Optional Context Personalization -->
+                <div id="assessment-personalize-box" class="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="mono text-[8px] tracking-[0.25em] text-white/55">PERSONALIZE YOUR TEST (OPTIONAL)</span>
+                    <span class="mono text-[8px] tracking-[0.15em] text-violet-300/75">LANGUAGE &amp; FAVORITE ARTISTS</span>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label for="assess-pref-languages" class="mono text-[9px] text-white/45 block mb-1">Preferred Languages (optional)</label>
+                      <input id="assess-pref-languages" type="text" value="${(window.escapeHtml || (s => String(s ?? '')))(Array.isArray(state.preferredLanguages) ? state.preferredLanguages.join(', ') : '')}" placeholder="e.g. English, Hindi, Japanese" class="w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-violet-400/60" />
+                    </div>
+                    <div>
+                      <label for="assess-seed-artists" class="mono text-[9px] text-white/45 block mb-1">Favorite Artists (optional)</label>
+                      <input id="assess-seed-artists" type="text" value="${(window.escapeHtml || (s => String(s ?? '')))(Array.isArray(state.seedArtists) ? state.seedArtists.join(', ') : '')}" placeholder="e.g. Radiohead, Arijit Singh, Khruangbin" class="w-full rounded-lg border border-white/15 bg-black/40 px-3 py-2 text-xs text-white placeholder-white/30 focus:outline-none focus:border-violet-400/60" />
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <!-- Footer controls -->
@@ -3060,6 +3086,19 @@ One genome."></h2>
             state.step = 'spotify';
             renderStep();
           });
+
+          const prefLangInput = document.getElementById('assess-pref-languages');
+          if (prefLangInput) {
+            prefLangInput.addEventListener('input', () => {
+              state.preferredLanguages = prefLangInput.value.split(',').map(s => s.trim()).filter(Boolean);
+            });
+          }
+          const seedArtistsInput = document.getElementById('assess-seed-artists');
+          if (seedArtistsInput) {
+            seedArtistsInput.addEventListener('input', () => {
+              state.seedArtists = seedArtistsInput.value.split(',').map(s => s.trim()).filter(Boolean);
+            });
+          }
 
           const nextBtn = document.getElementById('btn-region-next');
           nextBtn.disabled = !state.selectedRegion;
@@ -3430,11 +3469,27 @@ One genome."></h2>
                   "${esc(reading.quote)}"
                 </p>
 
-                <div class="mt-8 grid grid-cols-2 gap-3 max-w-md">
-                  <a href="#scene-recommended" class="magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink py-3 text-sm">
+                ${reading.result?.personalized_insights ? `
+                  <div id="personalized-insights-summary" class="mt-6 rounded-2xl border border-violet-400/25 bg-violet-500/[0.06] p-4 space-y-2.5 text-xs">
+                    <div class="mono text-[9px] tracking-[0.25em] text-violet-200/80">PERSONALIZED SONICDNA SUMMARY</div>
+                    ${reading.result.personalized_insights.vocal_preference_summary ? `<p class="text-white/85 leading-relaxed">${esc(reading.result.personalized_insights.vocal_preference_summary)}</p>` : ''}
+                    ${Array.isArray(reading.result.personalized_insights.hidden_gem_traits) && reading.result.personalized_insights.hidden_gem_traits.length > 0 ? `
+                      <div class="flex flex-wrap gap-1.5">
+                        ${reading.result.personalized_insights.hidden_gem_traits.slice(0, 3).map(tr => `<span class="px-2.5 py-0.5 rounded-full border border-fuchsia-400/30 bg-fuchsia-500/15 text-[10px] text-fuchsia-100">${esc(tr)}</span>`).join('')}
+                      </div>
+                    ` : ''}
+                    ${reading.result.personalized_insights.discovery_prompt ? `<p class="mono text-[10px] text-white/55">${esc(reading.result.personalized_insights.discovery_prompt)}</p>` : ''}
+                  </div>
+                ` : ''}
+
+                <div class="mt-8 flex flex-wrap gap-3">
+                  <button id="btn-load-personalized-feed" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full bg-white text-ink px-5 py-3 text-sm font-medium hover:bg-white/95 transition">
+                    <span class="label">Load For You Feed ↓</span>
+                  </button>
+                  <a href="#scene-recommended" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-5 py-3 text-sm hover:bg-white/[0.12] transition">
                     <span class="label">See your songs ↓</span>
                   </a>
-                  <button id="quiz-restart" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] py-3 text-sm hover:bg-white/[0.08]">
+                  <button id="quiz-restart" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 py-3 text-sm hover:bg-white/[0.08]">
                     <span class="label">Recalibrate</span>
                   </button>
                 </div>
@@ -3457,6 +3512,14 @@ One genome."></h2>
               </div>
             </div>
           `;
+          const feedBtn = document.getElementById('btn-load-personalized-feed');
+          if (feedBtn) feedBtn.addEventListener('click', async () => {
+            if (typeof window.loadDiscoveryFeed === 'function') {
+              await window.loadDiscoveryFeed('for_you');
+            }
+            const recSection = document.getElementById('scene-recommended');
+            if (recSection) recSection.scrollIntoView({ behavior: 'smooth' });
+          });
           const r = document.getElementById('quiz-restart');
           if (r) r.addEventListener('click', () => {
             window.journeyState.step = 'spotify';
@@ -9859,6 +9922,15 @@ in the songs."></h2>
     const songCategoryLabel = (rawSongCat && !['trending', 'classic', 'classics', ''].includes(rawSongCat))
       ? esc(rawSongCat.replace(/_/g, ' ').toUpperCase())
       : '';
+    const rawBucket = String(t.discovery_bucket || '').trim().toLowerCase();
+    const bucketBadge = rawBucket === 'latest_release'
+      ? { label: 'LATEST', cls: 'border-emerald-400/45 bg-emerald-500/20 text-emerald-100' }
+      : rawBucket === 'hidden_gem'
+        ? { label: 'HIDDEN GEM', cls: 'border-fuchsia-400/45 bg-fuchsia-500/20 text-fuchsia-100' }
+        : null;
+    const personalizationReason = (Array.isArray(t.personalization_reasons) && t.personalization_reasons.length > 0 && t.personalization_reasons[0])
+      ? esc(String(t.personalization_reasons[0]))
+      : '';
 
     return `
     <article class="rec-card reveal group relative rounded-2xl border border-white/8 bg-[#0A0A10] overflow-hidden transition hover:-translate-y-1 hover:border-white/20 flex flex-col justify-between" style="transition-delay:${Math.min(i, 8)*35}ms" data-index="${i}" data-catalog="${opts.catalogMode ? '1' : '0'}" data-meta-only="${isMetaOnly ? '1' : '0'}" data-track-key="${esc(getTrackKey(t))}">
@@ -9885,6 +9957,7 @@ in the songs."></h2>
             ${versionLabel ? `<span class="rec-version-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur border-sky-400/40 bg-sky-500/20 text-sky-100">${esc(versionLabel)}</span>` : ''}
             ${vocalBadge ? `<span class="rec-vocal-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${vocalBadge.cls}">${vocalBadge.label}</span>` : ''}
             ${tierBadge ? `<span class="rec-tier-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${tierBadge.cls}">${tierBadge.label}</span>` : ''}
+            ${bucketBadge ? `<span class="rec-bucket-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${bucketBadge.cls}">${bucketBadge.label}</span>` : ''}
             ${songCategoryLabel ? `<span class="rec-category-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur border-purple-400/35 bg-purple-500/15 text-purple-100">${songCategoryLabel}</span>` : ''}
           </div>
           <div class="absolute top-3 right-3 flex items-center gap-1.5">
@@ -9960,6 +10033,7 @@ in the songs."></h2>
             </div>
           `)}
 
+          ${personalizationReason ? `<p class="rec-personalization-reason text-[11px] text-violet-200/85 line-clamp-1 leading-snug" title="${personalizationReason}">${personalizationReason}</p>` : ''}
           <p class="text-[11px] text-white/50 line-clamp-2 leading-snug" title="${reason}">${reason}</p>
         </div>
       </div>
@@ -10420,6 +10494,7 @@ in the songs."></h2>
       return null;
     }
   }
+  window.loadDiscoveryFeed = loadDiscoveryFeed;
 
   async function openSimilarTracks(seedTrack) {
     if (!seedTrack) return;
