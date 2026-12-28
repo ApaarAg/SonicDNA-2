@@ -1,5 +1,5 @@
 """
-music_providers.py — Capability-Separated Music Provider Registry (M11.2).
+music_providers.py — Capability-Separated Music Provider Registry & Adaptive Router (M11.2 / M11.3).
 
 Provides a unified, strictly capability-separated abstraction over:
 - `LocalCatalogProvider`: Verified local/direct licensed audio (`real_catalog.load_real_catalog`)
@@ -7,6 +7,7 @@ Provides a unified, strictly capability-separated abstraction over:
 - `YouTubeEmbedPlaybackAdapter`: Official YouTube oEmbed + `youtube-nocookie.com` iframe embed
 - `JamendoProvider`: Official Jamendo v3 API (enabled strictly when `JAMENDO_CLIENT_ID` is set)
 - `ProviderRegistry`: Cross-provider search, capability matrix, and deduplication
+- `AdaptiveQueryRouter`: Intent-aware parallel query routing, circuit breaker, TTL cache, and version-aware deduplication
 """
 
 from __future__ import annotations
@@ -17,9 +18,12 @@ import re
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 
 import httpx
 
@@ -39,14 +43,300 @@ VALID_PLAYBACK_MODES = frozenset({
     "external_handoff",
 })
 
+VALID_VOCAL_STATUSES = frozenset({
+    "vocal",
+    "instrumental",
+    "minimal_vocal",
+    "mixed",
+    "unknown",
+})
+
+VALID_RECORDING_VERSIONS = frozenset({
+    "original",
+    "remaster",
+    "remix",
+    "live",
+    "acoustic",
+    "instrumental",
+    "cover",
+})
+
+VALID_QUERY_INTENTS = frozenset({
+    "mainstream_artist",
+    "independent",
+    "instrumental",
+    "regional_indian",
+    "exact_track",
+    "similar_track",
+    "mood",
+    "general",
+})
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
+_SECRET_KV_RE = re.compile(r"(client_id|api_key|token|secret|password|authorization)=([^&\s]+)", re.IGNORECASE)
+_BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
 
 _DEFAULT_TIMEOUT_SEC = 8.0
 _DEFAULT_OEMBED_TTL_SEC = 3600.0
 _YOUTUBE_OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
 _JAMENDO_TRACKS_ENDPOINT = "https://api.jamendo.com/v3.0/tracks/"
+
+_NOISE_SUFFIX_RE = re.compile(
+    r"\s*[\(\[]"
+    r"(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|"
+    r"lyrics?|hd|4k|hq|full\s*audio|audio\s*only|video\s*clip|"
+    r"feat\.?\s+[^\)\]]+|ft\.?\s+[^\)\]]+|featuring\s+[^\)\]]+)"
+    r"[\)\]]",
+    re.IGNORECASE,
+)
+_DASH_NOISE_RE = re.compile(
+    r"\s*[-–—]\s*(?:official\s*(?:music\s*)?(?:video|audio)|lyric\s*video|lyrics?|visualizer)\s*$",
+    re.IGNORECASE,
+)
+_VERSION_PAREN_RE = re.compile(
+    r"\s*[\(\[]"
+    r"(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|"
+    r"live(?:\s+(?:at|from|in)\s+[^\)\]]+)?|unplugged|acoustic(?:\s+version)?|stripped|"
+    r"[^\)\]]*\b(?:remix|rework|vip\s*mix|dub\s*mix|club\s*mix|extended\s*mix)\b[^\)\]]*|"
+    r"instrumental(?:\s+version)?|karaoke|backing\s+track|"
+    r"[^\)\]]*\bcover\b[^\)\]]*)"
+    r"[\)\]]",
+    re.IGNORECASE,
+)
+_VERSION_DASH_RE = re.compile(
+    r"\s*[-–—]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|"
+    r"live(?:\s+(?:at|from|in)\s+.*)?|acoustic(?:\s+version)?|"
+    r".*\b(?:remix|rework)\b.*|instrumental(?:\s+version)?|cover)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _redact_error_text(value: Any, max_len: int = 200) -> str:
+    """Redact potential secrets/tokens from error messages before storing."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = _SECRET_KV_RE.sub(r"\1=[REDACTED]", text)
+    text = _BEARER_RE.sub("Bearer [REDACTED]", text)
+    if len(text) > max_len:
+        text = text[: max_len - 3] + "..."
+    return text
+
+
+def _is_valid_http_url(url: Any) -> bool:
+    """Return True if `url` is a well-formed http/https URL."""
+    text = str(url or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return False
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def detect_recording_version(
+    title: str,
+    album: Optional[str] = None,
+    tags: Optional[Sequence[str]] = None,
+) -> str:
+    """
+    Detect the recording version of a track from title, album, and tags.
+
+    Returns one of: `original`, `remaster`, `remix`, `live`, `acoustic`, `instrumental`, `cover`.
+    """
+    title_str = str(title or "").lower()
+    album_str = str(album or "").lower()
+    tags_str = " ".join(str(t or "").lower() for t in (tags or []))
+    combined = f"{title_str} {album_str} {tags_str}".strip()
+
+    if not combined:
+        return "original"
+
+    if re.search(r"\b(remix(?:ed|es)?|rework|vip\s+mix|dub\s+mix|club\s+mix|extended\s+mix)\b", combined):
+        return "remix"
+    if re.search(r"\b(live|live\s+at|live\s+from|live\s+in|in\s+concert)\b", title_str) or re.search(
+        r"\b(live\s+album|live\s+at|live\s+from|live\s+in)\b", combined
+    ):
+        return "live"
+    if re.search(r"\b(acoustic|unplugged|stripped)\b", combined):
+        return "acoustic"
+    if re.search(r"\b(instrumental|karaoke|backing\s+track|no\s+vocals)\b", combined):
+        return "instrumental"
+    if re.search(r"\b(cover|cover\s+version|tribute\s+to)\b", title_str) or re.search(
+        r"\bcover\s+version\b", combined
+    ):
+        return "cover"
+    if re.search(r"\b(remaster(?:ed)?|anniversary\s+edition)\b", combined):
+        return "remaster"
+    return "original"
+
+
+def normalize_recording_identity(
+    artist: str,
+    title: str,
+    version: Optional[str] = None,
+    duration_sec: Optional[float] = None,
+) -> Tuple[str, str, str]:
+    """
+    Normalize `(artist, title, version)` into a canonical cross-provider identity key.
+
+    Strips video/audio noise suffixes (e.g. `(Official Video)`) so identical recordings
+    deduplicate across Jamendo, YouTube, and Local, while preserving distinct recording
+    versions (`live` vs `original` vs `remix` vs `acoustic`) so they are NEVER merged.
+    """
+    raw_title = str(title or "").strip()
+    resolved_version = (
+        str(version).strip().lower()
+        if version and str(version).strip().lower() in VALID_RECORDING_VERSIONS
+        else detect_recording_version(raw_title)
+    )
+
+    cleaned_title = _NOISE_SUFFIX_RE.sub("", raw_title)
+    cleaned_title = _DASH_NOISE_RE.sub("", cleaned_title)
+    cleaned_title = _VERSION_PAREN_RE.sub("", cleaned_title)
+    cleaned_title = _VERSION_DASH_RE.sub("", cleaned_title)
+
+    # Also strip trailing `feat. ...` outside parentheses
+    cleaned_title = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", "", cleaned_title, flags=re.IGNORECASE)
+    norm_title = _normalize_text(cleaned_title) or _normalize_text(raw_title)
+
+    raw_artist = str(artist or "").strip()
+    cleaned_artist = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", "", raw_artist, flags=re.IGNORECASE)
+    norm_artist = _normalize_text(cleaned_artist) or _normalize_text(raw_artist)
+
+    _ = duration_sec  # Checked via duration compatibility helper during deduplication
+    return (norm_artist, norm_title, resolved_version)
+
+
+def _durations_compatible(d1: Optional[float], d2: Optional[float], tolerance_sec: float = 30.0) -> bool:
+    """Return True if durations are missing or within `tolerance_sec` of each other."""
+    if d1 is None or d2 is None:
+        return True
+    return abs(float(d1) - float(d2)) <= tolerance_sec
+
+
+def classify_vocal_status(
+    title: str = "",
+    *,
+    artist: str = "",
+    album: str = "",
+    tags: Optional[Sequence[str]] = None,
+    genre: str = "",
+    vocal_tag: Optional[str] = None,
+    lyrics: Optional[str] = None,
+    speechiness: Optional[float] = None,
+    instrumentalness: Optional[float] = None,
+    explicit_status: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Classify track vocal status into 5 classes:
+    `vocal`, `instrumental`, `minimal_vocal`, `mixed`, or `unknown`.
+
+    Never defaults `unknown` to `instrumental`. Returns:
+    `{"vocal_status": str, "vocal_confidence": float, "evidence": list[str]}`.
+    """
+    evidence: List[str] = []
+    scores: Dict[str, float] = {
+        "vocal": 0.0,
+        "instrumental": 0.0,
+        "minimal_vocal": 0.0,
+        "mixed": 0.0,
+    }
+
+    for source_name, raw_val in (("explicit_status", explicit_status), ("vocal_tag", vocal_tag)):
+        val = str(raw_val or "").strip().lower()
+        if val in {"vocal", "instrumental", "minimal_vocal", "mixed"}:
+            scores[val] += 0.85
+            evidence.append(f"{source_name}:{val}")
+
+    tag_text = " ".join(str(t or "").strip().lower() for t in (tags or []) if t)
+    text_blob = " ".join(
+        p for p in (str(title or "").lower(), str(album or "").lower(), str(genre or "").lower(), tag_text) if p
+    )
+
+    if re.search(
+        r"\b(instrumental|karaoke|backing\s+track|no\s+vocals|piano\s+solo|guitar\s+solo|solo\s+piano|orchestral|symphony|sonata|concerto|nocturne|type\s+beat)\b",
+        text_blob,
+    ):
+        scores["instrumental"] += 0.75
+        evidence.append("text_cue:instrumental")
+
+    if re.search(
+        r"\b(minimal\s+vocal|minimal_vocal|vocal\s+chops?|vocal\s+sample|wordless|humming|chant|mantra|spoken\s+intro|ad-?lib)\b",
+        text_blob,
+    ):
+        scores["minimal_vocal"] += 0.75
+        evidence.append("text_cue:minimal_vocal")
+
+    if re.search(
+        r"\b(mixed|vocal\s*\+\s*instrumental|partly\s+instrumental|half\s+instrumental)\b",
+        text_blob,
+    ):
+        scores["mixed"] += 0.75
+        evidence.append("text_cue:mixed")
+
+    if re.search(
+        r"\b(vocals?|a\s*cappella|acapella|lyrics?|singing|singer|choral|choir|rap|spoken\s+word|duet|feat\.?|ft\.?|featuring)\b",
+        text_blob,
+    ):
+        scores["vocal"] += 0.65
+        evidence.append("text_cue:vocal")
+
+    lyrics_clean = str(lyrics or "").strip()
+    if lyrics_clean:
+        if re.fullmatch(r"\[?\s*instrumental\s*\]?", lyrics_clean, flags=re.IGNORECASE):
+            scores["instrumental"] += 0.85
+            evidence.append("lyrics:instrumental_marker")
+        elif len(lyrics_clean.split()) >= 3:
+            scores["vocal"] += 0.80
+            evidence.append("lyrics:present")
+
+    if instrumentalness is not None:
+        inst_val = float(instrumentalness)
+        if inst_val >= 0.75:
+            scores["instrumental"] += 0.70
+            evidence.append(f"instrumentalness:{inst_val:.2f}")
+        elif inst_val >= 0.45:
+            scores["minimal_vocal"] += 0.45
+            scores["mixed"] += 0.40
+            evidence.append(f"instrumentalness_mid:{inst_val:.2f}")
+        elif inst_val <= 0.20:
+            scores["vocal"] += 0.45
+            evidence.append(f"instrumentalness_low:{inst_val:.2f}")
+
+    if speechiness is not None:
+        sp_val = float(speechiness)
+        if sp_val >= 0.33:
+            scores["vocal"] += 0.65
+            evidence.append(f"speechiness:{sp_val:.2f}")
+        elif sp_val >= 0.12:
+            scores["minimal_vocal"] += 0.35
+            evidence.append(f"speechiness_mid:{sp_val:.2f}")
+
+    # Mixed detection if both strong vocal and strong instrumental signals coexist
+    if scores["vocal"] >= 0.60 and scores["instrumental"] >= 0.60 and scores["mixed"] < 0.75:
+        scores["mixed"] = max(scores["mixed"], 0.72)
+        evidence.append("conflict:vocal_and_instrumental")
+
+    best_class = max(scores, key=lambda k: scores[k])
+    best_score = scores[best_class]
+
+    if best_score <= 0.0 or not evidence:
+        return {
+            "vocal_status": "unknown",
+            "vocal_confidence": 0.0,
+            "evidence": [],
+        }
+
+    confidence = round(min(1.0, best_score), 3)
+    return {
+        "vocal_status": best_class,
+        "vocal_confidence": confidence,
+        "evidence": evidence,
+    }
 
 
 def _normalize_text(value: Any) -> str:
@@ -153,12 +443,19 @@ class ProviderTrack:
     external_url: Optional[str] = None
     direct_audio_url: Optional[str] = None
     license_notes: Optional[str] = None
+    vocal_confidence: float = 0.0
+    recording_version: str = "original"
 
     def __post_init__(self) -> None:
         if self.availability_state not in VALID_AVAILABILITY_STATES:
             raise ValueError(f"Invalid availability_state: {self.availability_state}")
         if self.playback_mode not in VALID_PLAYBACK_MODES:
             raise ValueError(f"Invalid playback_mode: {self.playback_mode}")
+        if self.vocal_status not in VALID_VOCAL_STATUSES:
+            self.vocal_status = "unknown"
+        if self.recording_version not in VALID_RECORDING_VERSIONS:
+            self.recording_version = "original"
+        self.vocal_confidence = max(0.0, min(1.0, float(self.vocal_confidence or 0.0)))
         if self.provider_id == "ytmusic_discovery":
             self.direct_audio_url = None
 
@@ -369,15 +666,31 @@ class LocalCatalogProvider(BaseMusicProvider):
             availability_state = "discovery_only"
             playback_mode = "external_handoff"
 
+        track_name = str(rec.get("track_name") or "Unknown Track")
+        artist_name = str(rec.get("artist_name") or "Unknown Artist")
+        album_name = str(rec.get("album") or "")
+        tags = list(rec.get("mood_tags") or [])
+        vocal_info = classify_vocal_status(
+            track_name,
+            artist=artist_name,
+            album=album_name,
+            tags=tags,
+            genre=str(rec.get("genre") or ""),
+            explicit_status=rec.get("vocal_status"),
+        )
+        version = detect_recording_version(track_name, album=album_name, tags=tags)
+
         return ProviderTrack(
             provider_id="local_catalog",
             external_id=str(rec.get("track_id") or ""),
-            track_name=str(rec.get("track_name") or "Unknown Track"),
-            artist_name=str(rec.get("artist_name") or "Unknown Artist"),
-            album=str(rec.get("album") or ""),
+            track_name=track_name,
+            artist_name=artist_name,
+            album=album_name,
             duration_sec=_parse_duration_sec(rec.get("duration_sec")),
             artwork_url=None,
-            vocal_status=str(rec.get("vocal_status") or "unknown"),
+            vocal_status=vocal_info["vocal_status"],
+            vocal_confidence=vocal_info["vocal_confidence"],
+            recording_version=version,
             language=str(rec.get("language") or "unknown"),
             availability_state=availability_state,
             playback_mode=playback_mode,
@@ -493,15 +806,25 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         duration = _parse_duration_sec(
             item.get("duration_seconds") or item.get("duration") or item.get("length")
         )
+        artist_name = _extract_artists_str(item)
+        album_name = _extract_album_str(item)
+        vocal_info = classify_vocal_status(
+            title,
+            artist=artist_name,
+            album=album_name,
+        )
+        version = detect_recording_version(title, album=album_name)
         return ProviderTrack(
             provider_id="ytmusic_discovery",
             external_id=video_id,
             track_name=title,
-            artist_name=_extract_artists_str(item),
-            album=_extract_album_str(item),
+            artist_name=artist_name,
+            album=album_name,
             duration_sec=duration,
             artwork_url=_extract_artwork_url(item),
-            vocal_status="unknown",
+            vocal_status=vocal_info["vocal_status"],
+            vocal_confidence=vocal_info["vocal_confidence"],
+            recording_version=version,
             language=self._language or "unknown",
             availability_state=playback["availability_state"],
             playback_mode=playback["playback_mode"],
@@ -679,9 +1002,18 @@ class JamendoProvider(BaseMusicProvider):
         if not track_id or not track_name:
             return None
 
-        audio_url = str(item.get("audio") or "").strip() or None
+        raw_audio = str(item.get("audio") or "").strip()
+        raw_download = str(item.get("audiodownload") or "").strip()
+        download_allowed = item.get("audiodownload_allowed")
+        audio_url: Optional[str] = None
+        if _is_valid_http_url(raw_audio):
+            audio_url = raw_audio
+        elif _is_valid_http_url(raw_download) and (download_allowed is None or bool(download_allowed)):
+            audio_url = raw_download
+
         license_url = str(item.get("license_ccurl") or "").strip()
-        share_url = str(item.get("shareurl") or "").strip() or None
+        raw_share = str(item.get("shareurl") or "").strip()
+        share_url = raw_share if _is_valid_http_url(raw_share) else None
 
         if audio_url and (not license_url or self._is_commercial_safe_license(license_url)):
             availability_state = "verified_playable"
@@ -697,18 +1029,39 @@ class JamendoProvider(BaseMusicProvider):
 
         musicinfo = item.get("musicinfo") if isinstance(item.get("musicinfo"), dict) else {}
         vocal_inst = str(musicinfo.get("vocalinstrumental") or "").strip().lower()
-        vocal_status = vocal_inst if vocal_inst in {"vocal", "instrumental"} else "unknown"
+        tags_dict = musicinfo.get("tags") if isinstance(musicinfo.get("tags"), dict) else {}
+        raw_tags: List[str] = []
+        for tag_key in ("genres", "instruments", "vartags"):
+            vals = tags_dict.get(tag_key)
+            if isinstance(vals, list):
+                raw_tags.extend(str(v) for v in vals if v)
+
+        artist_name = str(item.get("artist_name") or "Unknown Artist").strip()
+        album_name = str(item.get("album_name") or "").strip()
+        vocal_info = classify_vocal_status(
+            track_name,
+            artist=artist_name,
+            album=album_name,
+            tags=raw_tags,
+            vocal_tag=vocal_inst,
+        )
+        version = detect_recording_version(track_name, album=album_name, tags=raw_tags)
         lang = str(musicinfo.get("lang") or "").strip() or "unknown"
+
+        raw_art = str(item.get("album_image") or item.get("image") or "").strip()
+        artwork_url = raw_art if _is_valid_http_url(raw_art) else None
 
         return ProviderTrack(
             provider_id="jamendo",
             external_id=track_id,
             track_name=track_name,
-            artist_name=str(item.get("artist_name") or "Unknown Artist").strip(),
-            album=str(item.get("album_name") or "").strip(),
+            artist_name=artist_name,
+            album=album_name,
             duration_sec=_parse_duration_sec(item.get("duration")),
-            artwork_url=str(item.get("album_image") or item.get("image") or "").strip() or None,
-            vocal_status=vocal_status,
+            artwork_url=artwork_url,
+            vocal_status=vocal_info["vocal_status"],
+            vocal_confidence=vocal_info["vocal_confidence"],
+            recording_version=version,
             language=lang,
             availability_state=availability_state,
             playback_mode=playback_mode,
@@ -718,7 +1071,13 @@ class JamendoProvider(BaseMusicProvider):
             license_notes=license_url or "Jamendo Creative Commons",
         )
 
-    def search(self, query: str, limit: int = 10, **kwargs: Any) -> List[ProviderTrack]:
+    def search(
+        self,
+        query: str,
+        limit: int = 10,
+        offset: int = 0,
+        **kwargs: Any,
+    ) -> List[ProviderTrack]:
         """Search Jamendo v3 tracks API when `JAMENDO_CLIENT_ID` is configured."""
         if not self._client_id:
             return []
@@ -730,6 +1089,7 @@ class JamendoProvider(BaseMusicProvider):
             "client_id": self._client_id,
             "format": "json",
             "limit": min(int(limit), 50),
+            "offset": max(0, int(offset)),
             "search": q,
             "include": "musicinfo",
         }
@@ -739,11 +1099,15 @@ class JamendoProvider(BaseMusicProvider):
             else:
                 with httpx.Client(timeout=self._timeout_sec) as client:
                     resp = client.get(_JAMENDO_TRACKS_ENDPOINT, params=params)
+            if resp.status_code == 429:
+                logger.warning("Jamendo API rate limited (429) for query %r; skipping retry loop.", q)
+                return []
             if resp.status_code != 200:
+                logger.debug("Jamendo API returned status %s for query %r.", resp.status_code, q)
                 return []
             payload = resp.json()
         except Exception as exc:
-            logger.warning("Jamendo search failed for %r: %s", q, exc)
+            logger.warning("Jamendo search failed for %r: %s", q, _redact_error_text(exc))
             return []
 
         results: List[ProviderTrack] = []
@@ -823,32 +1187,480 @@ class ProviderRegistry:
         # Sort highest-priority tracks first so deduplication preserves local direct audio
         candidates.sort(key=self._track_priority, reverse=True)
 
+        deduped = self._deduplicate_tracks(candidates)
+        return deduped[:limit]
+
+    @staticmethod
+    def _deduplicate_tracks(candidates: Sequence[ProviderTrack]) -> List[ProviderTrack]:
+        """Version-aware cross-provider deduplication preserving distinct versions."""
         deduped: List[ProviderTrack] = []
-        seen_artist_title: set[Tuple[str, str]] = set()
+        seen_identities: Dict[Tuple[str, str, str], List[Optional[float]]] = {}
         seen_video_ids: set[str] = set()
 
         for track in candidates:
-            at_key = (_normalize_text(track.artist_name), _normalize_text(track.track_name))
+            identity = normalize_recording_identity(
+                track.artist_name,
+                track.track_name,
+                version=track.recording_version,
+                duration_sec=track.duration_sec,
+            )
             vid = track.external_id.strip() if track.provider_id == "ytmusic_discovery" else ""
 
-            if at_key != ("", "") and at_key in seen_artist_title:
-                continue
             if vid and vid in seen_video_ids:
                 continue
 
-            if at_key != ("", ""):
-                seen_artist_title.add(at_key)
+            if identity[0] or identity[1]:
+                existing_durations = seen_identities.get(identity)
+                if existing_durations is not None and any(
+                    _durations_compatible(track.duration_sec, d) for d in existing_durations
+                ):
+                    continue
+                seen_identities.setdefault(identity, []).append(track.duration_sec)
+
             if vid:
                 seen_video_ids.add(vid)
             deduped.append(track)
-            if len(deduped) >= limit:
-                break
 
         return deduped
 
 
+@dataclass
+class _ProviderHealthRecord:
+    success_count: int = 0
+    failure_count: int = 0
+    consecutive_failures: int = 0
+    circuit_state: str = "closed"
+    last_error: Optional[str] = None
+    avg_latency_ms: float = 0.0
+    last_checked_at: Optional[float] = None
+    opened_at: Optional[float] = None
+    _samples: int = 0
+
+
+class ProviderHealthTracker:
+    """
+    Thread-safe per-provider health tracker and circuit breaker.
+
+    States: `closed` (normal), `open` (cooldown skip), `half_open` (single probe allowed).
+    """
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 3,
+        recovery_timeout_sec: float = 30.0,
+    ) -> None:
+        self._failure_threshold = max(1, int(failure_threshold))
+        self._recovery_timeout_sec = max(0.0, float(recovery_timeout_sec))
+        self._lock = threading.RLock()
+        self._records: Dict[str, _ProviderHealthRecord] = {}
+
+    def _get_or_create(self, provider_id: str) -> _ProviderHealthRecord:
+        rec = self._records.get(provider_id)
+        if rec is None:
+            rec = _ProviderHealthRecord()
+            self._records[provider_id] = rec
+        return rec
+
+    def allow_request(self, provider_id: str) -> bool:
+        """Return True if requests to `provider_id` are allowed under the circuit breaker."""
+        with self._lock:
+            rec = self._get_or_create(provider_id)
+            if rec.circuit_state == "closed":
+                return True
+            if rec.circuit_state == "open":
+                if rec.opened_at is not None and (time.monotonic() - rec.opened_at) >= self._recovery_timeout_sec:
+                    rec.circuit_state = "half_open"
+                    return True
+                return False
+            return True
+
+    def record_success(self, provider_id: str, latency_ms: float = 0.0) -> None:
+        """Record a successful provider call and close any open/half-open circuit."""
+        with self._lock:
+            rec = self._get_or_create(provider_id)
+            rec.success_count += 1
+            rec.consecutive_failures = 0
+            rec.circuit_state = "closed"
+            rec.opened_at = None
+            rec.last_checked_at = time.time()
+            lat = max(0.0, float(latency_ms))
+            rec._samples += 1
+            rec.avg_latency_ms = round(
+                rec.avg_latency_ms + (lat - rec.avg_latency_ms) / rec._samples, 2
+            )
+
+    def record_failure(
+        self,
+        provider_id: str,
+        error: Any = None,
+        latency_ms: float = 0.0,
+    ) -> None:
+        """Record a failed provider call, redact error text, and open circuit on threshold."""
+        with self._lock:
+            rec = self._get_or_create(provider_id)
+            rec.failure_count += 1
+            rec.consecutive_failures += 1
+            rec.last_error = _redact_error_text(error) or "provider_error"
+            rec.last_checked_at = time.time()
+            if latency_ms > 0:
+                lat = float(latency_ms)
+                rec._samples += 1
+                rec.avg_latency_ms = round(
+                    rec.avg_latency_ms + (lat - rec.avg_latency_ms) / rec._samples, 2
+                )
+            if rec.circuit_state == "half_open" or rec.consecutive_failures >= self._failure_threshold:
+                rec.circuit_state = "open"
+                rec.opened_at = time.monotonic()
+
+    def reset(self, provider_id: Optional[str] = None) -> None:
+        """Reset health state for one or all providers."""
+        with self._lock:
+            if provider_id is None:
+                self._records.clear()
+            else:
+                self._records.pop(provider_id, None)
+
+    def health_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        """Return a JSON-safe snapshot of all tracked provider health metrics."""
+        with self._lock:
+            snapshot: Dict[str, Dict[str, Any]] = {}
+            for pid, rec in self._records.items():
+                # Check if open circuit has naturally elapsed to half_open for display accuracy
+                state = rec.circuit_state
+                if (
+                    state == "open"
+                    and rec.opened_at is not None
+                    and (time.monotonic() - rec.opened_at) >= self._recovery_timeout_sec
+                ):
+                    state = "half_open"
+                snapshot[pid] = {
+                    "success_count": rec.success_count,
+                    "failure_count": rec.failure_count,
+                    "consecutive_failures": rec.consecutive_failures,
+                    "circuit_state": state,
+                    "last_error": rec.last_error,
+                    "avg_latency_ms": rec.avg_latency_ms,
+                    "last_checked_at": rec.last_checked_at,
+                }
+            return snapshot
+
+
+class AdaptiveQueryRouter:
+    """
+    Intent-aware parallel query router over `ProviderRegistry`.
+
+    Features:
+    - 8-class query intent classification (`classify_query_intent`)
+    - Bounded query expansion (`expand_query`)
+    - Parallel `ThreadPoolExecutor` dispatch with per-provider timeout isolation
+    - Circuit-breaker skipping via `ProviderHealthTracker`
+    - Bounded TTL cache for public catalog queries only (never per-user data)
+    - Bounded retry on transient errors
+    - Version-aware cross-provider deduplication
+    """
+
+    _REGIONAL_INDIAN_TERMS = (
+        "hindi", "bollywood", "punjabi", "tamil", "telugu", "malayalam",
+        "kannada", "marathi", "bengali", "gujarati", "bhojpuri", "carnatic",
+        "hindustani", "sufi", "qawwali", "ghazal", "bhangra", "desi",
+        "indian", "arijit", "rahman", "shreya", "diljit", "ap dhillon",
+        "prateek kuhad",
+    )
+    _INDEPENDENT_TERMS = (
+        "indie", "independent", "creative commons", "cc-by", "jamendo",
+        "unsigned", "underground", "royalty free", "open license",
+    )
+    _INSTRUMENTAL_TERMS = (
+        "instrumental", "no vocals", "without vocals", "karaoke",
+        "backing track", "study beats", "piano solo", "guitar solo",
+        "lofi beats", "orchestral", "soundtrack", "type beat",
+    )
+    _MOOD_TERMS = (
+        "chill", "relax", "relaxing", "sad", "happy", "energetic",
+        "workout", "focus", "sleep", "meditation", "party", "romantic",
+        "melancholy", "upbeat", "calm", "dreamy", "study", "late night",
+    )
+    _MAINSTREAM_TERMS = (
+        "taylor swift", "drake", "the weeknd", "weeknd", "billie eilish",
+        "ariana grande", "ed sheeran", "coldplay", "beyonce", "eminem",
+        "kendrick lamar", "dua lipa", "bruno mars", "bad bunny", "bts",
+        "blackpink", "radiohead", "daft punk", "queen", "beatles",
+        "nirvana", "pink floyd", "top hits", "billboard",
+    )
+
+    def __init__(
+        self,
+        registry: Optional[ProviderRegistry] = None,
+        health_tracker: Optional[ProviderHealthTracker] = None,
+        *,
+        cache_ttl_sec: float = 120.0,
+        max_cache_size: int = 128,
+        max_transient_retries: int = 1,
+    ) -> None:
+        self.registry = registry or get_default_registry()
+        self.health_tracker = health_tracker or ProviderHealthTracker()
+        self._cache_ttl_sec = max(0.0, float(cache_ttl_sec))
+        self._max_cache_size = max(1, int(max_cache_size))
+        self._max_transient_retries = max(0, min(2, int(max_transient_retries)))
+        self._cache_lock = threading.RLock()
+        self._cache: OrderedDict[Tuple[Any, ...], Tuple[float, List[ProviderTrack]]] = OrderedDict()
+
+    def clear_cache(self) -> None:
+        """Clear the public query TTL cache."""
+        with self._cache_lock:
+            self._cache.clear()
+
+    def classify_query_intent(self, query: str) -> str:
+        """
+        Classify a search query into one of 8 intents:
+        `mainstream_artist`, `independent`, `instrumental`, `regional_indian`,
+        `exact_track`, `similar_track`, `mood`, `general`.
+        """
+        q = str(query or "").strip().lower()
+        if not q:
+            return "general"
+
+        if re.search(r"\b(similar\s+to|songs\s+like|tracks\s+like|sounds\s+like|vibe\s+of|radio\s+for|related\s+to)\b", q):
+            return "similar_track"
+        if (q.startswith('"') and q.endswith('"')) or " by " in q or " - " in q:
+            return "exact_track"
+        if any(term in q for term in self._INSTRUMENTAL_TERMS):
+            return "instrumental"
+        if any(term in q for term in self._REGIONAL_INDIAN_TERMS):
+            return "regional_indian"
+        if any(term in q for term in self._INDEPENDENT_TERMS):
+            return "independent"
+        if any(term in q for term in self._MAINSTREAM_TERMS):
+            return "mainstream_artist"
+        if any(re.search(rf"\b{re.escape(term)}\b", q) for term in self._MOOD_TERMS):
+            return "mood"
+        return "general"
+
+    def expand_query(self, query: str, intent: str) -> List[str]:
+        """Return a bounded list of expanded query strings (max 3) for the given intent."""
+        q = _WHITESPACE_RE.sub(" ", str(query or "").strip())
+        if not q:
+            return []
+
+        expanded: List[str] = [q]
+        q_lower = q.lower()
+
+        if intent == "similar_track":
+            stripped = re.sub(
+                r"^(?:similar\s+to|songs\s+like|tracks\s+like|sounds\s+like|vibe\s+of|radio\s+for|related\s+to)\s+",
+                "",
+                q,
+                flags=re.IGNORECASE,
+            ).strip()
+            if stripped and stripped.lower() != q_lower:
+                expanded = [stripped, q]
+        elif intent == "regional_indian":
+            if "bollywood" in q_lower and "hindi" not in q_lower:
+                expanded.append(q_lower.replace("bollywood", "hindi").strip())
+            elif "hindi" in q_lower and "bollywood" not in q_lower:
+                expanded.append(f"{q} bollywood")
+            else:
+                expanded.append(f"{q} indie")
+        elif intent == "mood":
+            if "instrumental" not in q_lower and "acoustic" not in q_lower:
+                expanded.append(f"{q} instrumental")
+                expanded.append(f"{q} acoustic")
+        elif intent == "instrumental":
+            if "instrumental" not in q_lower:
+                expanded.append(f"{q} instrumental")
+            else:
+                expanded.append(f"{q} acoustic")
+
+        # Deduplicate preserving order and bound to 3
+        seen: set[str] = set()
+        result: List[str] = []
+        for item in expanded:
+            norm = item.lower()
+            if norm not in seen:
+                seen.add(norm)
+                result.append(item)
+            if len(result) >= 3:
+                break
+        return result
+
+    def _select_providers(self, intent: str) -> List[str]:
+        """Select ordered provider IDs based on query intent."""
+        if intent in {"independent", "instrumental", "mood"}:
+            preferred = ["local_catalog", "jamendo", "ytmusic_discovery"]
+        else:
+            preferred = ["local_catalog", "ytmusic_discovery", "jamendo"]
+
+        selected: List[str] = []
+        for pid in preferred:
+            provider = self.registry.get_provider(pid)
+            if provider is None:
+                continue
+            caps = provider.capabilities
+            if caps.configured and caps.search:
+                selected.append(pid)
+        return selected
+
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        return isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, TimeoutError, ConnectionError, OSError))
+
+    def _query_single_provider(
+        self,
+        pid: str,
+        queries: Sequence[str],
+        *,
+        fetch_limit: int,
+        offset: int,
+        verify_embed: bool,
+    ) -> List[ProviderTrack]:
+        provider = self.registry.get_provider(pid)
+        if provider is None:
+            return []
+
+        primary_q = queries[0]
+        attempts = 1 + self._max_transient_retries
+        last_exc: Optional[Exception] = None
+        start = time.monotonic()
+
+        for attempt in range(attempts):
+            try:
+                kwargs: Dict[str, Any] = {}
+                if pid == "ytmusic_discovery":
+                    kwargs["verify_embed"] = verify_embed
+                elif pid == "jamendo":
+                    kwargs["offset"] = offset
+                tracks = provider.search(primary_q, limit=fetch_limit, **kwargs)
+                if not tracks and len(queries) > 1 and pid in {"local_catalog", "jamendo"}:
+                    tracks = provider.search(queries[1], limit=fetch_limit, **kwargs)
+                latency_ms = (time.monotonic() - start) * 1000.0
+                self.health_tracker.record_success(pid, latency_ms=latency_ms)
+                return list(tracks)
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < attempts and self._is_transient_error(exc):
+                    time.sleep(0.02)
+                    continue
+                break
+
+        latency_ms = (time.monotonic() - start) * 1000.0
+        self.health_tracker.record_failure(pid, error=last_exc, latency_ms=latency_ms)
+        return []
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 12,
+        offset: int = 0,
+        vocal_filter: Optional[str] = None,
+        version_filter: Optional[str] = None,
+        verify_embed: bool = False,
+        timeout_sec: float = 6.0,
+    ) -> List[ProviderTrack]:
+        """
+        Route a public catalog search across selected providers in parallel.
+
+        Enforces per-provider timeout isolation, circuit-breaker skipping, bounded
+        public TTL caching, and version-aware cross-provider deduplication.
+        """
+        q = _WHITESPACE_RE.sub(" ", str(query or "").strip())
+        if not q or limit <= 0:
+            return []
+
+        safe_offset = max(0, int(offset))
+        safe_limit = max(1, int(limit))
+        intent = self.classify_query_intent(q)
+        vocal_key = str(vocal_filter).strip().lower() if vocal_filter else None
+        version_key = str(version_filter).strip().lower() if version_filter else None
+
+        cache_key = (q.lower(), intent, safe_limit, safe_offset, vocal_key, version_key, bool(verify_embed))
+        if self._cache_ttl_sec > 0:
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    expires_at, cached_tracks = cached
+                    if now < expires_at:
+                        self._cache.move_to_end(cache_key)
+                        return list(cached_tracks)
+                    self._cache.pop(cache_key, None)
+
+        queries = self.expand_query(q, intent)
+        selected_pids = self._select_providers(intent)
+        allowed_pids = [pid for pid in selected_pids if self.health_tracker.allow_request(pid)]
+
+        if not allowed_pids:
+            return []
+
+        fetch_limit = min(50, safe_limit + safe_offset)
+        candidates: List[ProviderTrack] = []
+        deadline = time.monotonic() + max(0.1, float(timeout_sec))
+
+        executor = ThreadPoolExecutor(max_workers=len(allowed_pids))
+        try:
+            future_to_pid = {
+                executor.submit(
+                    self._query_single_provider,
+                    pid,
+                    queries,
+                    fetch_limit=fetch_limit,
+                    offset=safe_offset,
+                    verify_embed=verify_embed,
+                ): pid
+                for pid in allowed_pids
+            }
+            pending = set(future_to_pid.keys())
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    for fut in pending:
+                        pid = future_to_pid[fut]
+                        fut.cancel()
+                        self.health_tracker.record_failure(pid, error="provider_timeout", latency_ms=timeout_sec * 1000.0)
+                    break
+                try:
+                    for fut in as_completed(list(pending), timeout=remaining):
+                        pending.discard(fut)
+                        pid = future_to_pid[fut]
+                        try:
+                            candidates.extend(fut.result(timeout=0))
+                        except Exception as exc:
+                            self.health_tracker.record_failure(pid, error=exc)
+                except FuturesTimeoutError:
+                    for fut in list(pending):
+                        pid = future_to_pid[fut]
+                        fut.cancel()
+                        self.health_tracker.record_failure(pid, error="provider_timeout", latency_ms=timeout_sec * 1000.0)
+                    pending.clear()
+                    break
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        if vocal_key:
+            candidates = [t for t in candidates if t.vocal_status == vocal_key]
+        if version_key:
+            candidates = [t for t in candidates if t.recording_version == version_key]
+
+        candidates.sort(key=ProviderRegistry._track_priority, reverse=True)
+        deduped = ProviderRegistry._deduplicate_tracks(candidates)
+        page = deduped[safe_offset : safe_offset + safe_limit]
+
+        if self._cache_ttl_sec > 0:
+            now = time.monotonic()
+            with self._cache_lock:
+                self._cache[cache_key] = (now + self._cache_ttl_sec, list(page))
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > self._max_cache_size:
+                    self._cache.popitem(last=False)
+
+        return page
+
+
 _DEFAULT_REGISTRY_LOCK = threading.Lock()
 _DEFAULT_REGISTRY: Optional[ProviderRegistry] = None
+_DEFAULT_ROUTER_LOCK = threading.Lock()
+_DEFAULT_ROUTER: Optional[AdaptiveQueryRouter] = None
 
 
 def get_default_registry() -> ProviderRegistry:
@@ -864,3 +1676,12 @@ def get_default_registry() -> ProviderRegistry:
                 JamendoProvider(),
             ])
         return _DEFAULT_REGISTRY
+
+
+def get_default_router() -> AdaptiveQueryRouter:
+    """Return the process-wide singleton `AdaptiveQueryRouter`."""
+    global _DEFAULT_ROUTER
+    with _DEFAULT_ROUTER_LOCK:
+        if _DEFAULT_ROUTER is None:
+            _DEFAULT_ROUTER = AdaptiveQueryRouter(registry=get_default_registry())
+        return _DEFAULT_ROUTER
