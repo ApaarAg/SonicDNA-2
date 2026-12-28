@@ -1312,6 +1312,10 @@ One genome."></h2>
         label: 'UNAVAILABLE',
         cls: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
       },
+      unavailable: {
+        label: 'UNAVAILABLE',
+        cls: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
+      },
       rights_unverified: {
         label: 'RIGHTS UNVERIFIED',
         cls: 'border-rose-400/35 bg-rose-500/10 text-rose-200',
@@ -9109,7 +9113,15 @@ in the songs."></h2>
     const q = sonicState.activeQueue || [];
     if (nextIdx < 0 || nextIdx >= q.length) return;
     const target = q[nextIdx];
-    if (!target || !(window.isPlayableTrack && window.isPlayableTrack(target))) {
+    if (!target) return;
+    const mode = String(target.playback_mode || '').trim().toLowerCase();
+    if (mode === 'youtube_embed' && target.embed_url) {
+      sonicState.activeQueueIndex = nextIdx;
+      openYoutubeEmbedModal(target);
+      updateMiniPlayerTransportUI(false);
+      return;
+    }
+    if (!(window.isPlayableTrack && window.isPlayableTrack(target))) {
       showToast('Selected queue item does not have a verified playable stream.');
       return;
     }
@@ -9341,7 +9353,7 @@ in the songs."></h2>
     }
 
     if (Array.isArray(queue) && queue.length > 0) {
-      const playableQueue = queue.filter(t => window.isPlayableTrack && window.isPlayableTrack(t));
+      const playableQueue = queue.filter(t => (window.isPlayableTrack && window.isPlayableTrack(t)) || (String(t?.playback_mode || '').toLowerCase() === 'youtube_embed' && t?.embed_url));
       sonicState.activeQueue = playableQueue;
       sonicState.activeQueueSource = queueSourceLabel || sonicState.activeQueueSource || 'QUEUE';
       const idx = playableQueue.findIndex(t => getTrackKey(t) === getTrackKey(track));
@@ -9573,6 +9585,17 @@ in the songs."></h2>
         signal_kind: signalKind,
         track_features: trackFeatures,
       });
+      if (['like', 'dislike', 'skip', 'replay', 'completed_listen', 'playlist_add', 'manual_search', 'vocal_preference'].includes(signalKind)) {
+        api('POST', '/recommendations/feedback', {
+          session_token: sonicState.session_token,
+          user_id: sonicState.user_id || undefined,
+          track_id: trackId,
+          track_name: trackName,
+          artist_name: artistName,
+          signal_type: signalKind,
+          track_features: trackFeatures,
+        }).catch(() => {});
+      }
       if (!sonicState.trackFeedback) sonicState.trackFeedback = {};
       sonicState.trackFeedback[trackId] = signalKind;
       if (res && (res.profile_v2 || res.dimensions)) {
@@ -9737,10 +9760,12 @@ in the songs."></h2>
     const availMeta = (window.SONIC_AVAILABILITY_META && window.SONIC_AVAILABILITY_META[availState]) ||
       { label: availState.toUpperCase(), cls: 'border-white/20 bg-white/10 text-white/75' };
     const isMetaOnly = availState === 'metadata_only' || t.asset_class === 'illustrative_metadata' || availState === 'rights_unverified' || availState === 'quarantined';
-    const isTempUnavailable = availState === 'temporarily_unavailable';
+    const isTempUnavailable = availState === 'temporarily_unavailable' || availState === 'unavailable';
     const rawAudioUrl = t.playback_url || t.preview_url || t.audio_url || '';
     const isSilentPlaceholder = /^\/audio(\/|$)/i.test(String(rawAudioUrl).trim());
     const playbackMode = String(t.playback_mode || 'direct_audio').trim().toLowerCase();
+    const provHint = String(t.provider || t.provider_id || t.source_id || t.playback_route || '').trim().toLowerCase();
+    const isJamendoStream = playbackMode === 'jamendo_stream' || provHint.includes('jamendo');
     const rawEmbedStr = String(t.embed_url || '').trim();
     const safeEmbedUrl = (
       window.safeExternalUrl
@@ -9752,12 +9777,29 @@ in the songs."></h2>
     );
     const isYoutubeEmbed = playbackMode === 'youtube_embed' && Boolean(safeEmbedUrl);
     const isExternalHandoff = playbackMode === 'external_handoff' || (playbackMode === 'youtube_embed' && !safeEmbedUrl);
+    const canRenderPlayControls = !isYoutubeEmbed && !isExternalHandoff && !isMetaOnly && !isSilentPlaceholder && (window.isPlayableTrack ? window.isPlayableTrack(t) : false);
+    const hasNoPlaybackRoute = !isYoutubeEmbed && !isExternalHandoff && !canRenderPlayControls;
     const providerBadge = isYoutubeEmbed
       ? { label: 'YOUTUBE EMBED', cls: 'border-rose-400/40 bg-rose-500/20 text-rose-100' }
       : isExternalHandoff
         ? { label: 'YOUTUBE MUSIC ↗', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' }
-        : { label: 'LOCAL AUDIO', cls: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100' };
-    const canRenderPlayControls = !isYoutubeEmbed && !isExternalHandoff && !isMetaOnly && !isSilentPlaceholder && (window.isPlayableTrack ? window.isPlayableTrack(t) : false);
+        : isJamendoStream
+          ? { label: 'JAMENDO CC', cls: 'border-teal-400/40 bg-teal-500/20 text-teal-100' }
+          : { label: 'LOCAL AUDIO', cls: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100' };
+
+    const rawVersion = String(t.track_version || t.version_type || t.version || '').trim().toLowerCase();
+    const versionBadgeMap = {
+      live: 'LIVE',
+      remix: 'REMIX',
+      acoustic: 'ACOUSTIC',
+      remaster: 'REMASTER',
+      remastered: 'REMASTER',
+      instrumental: 'INSTRUMENTAL',
+      cover: 'COVER',
+    };
+    const versionLabel = (rawVersion && rawVersion !== 'original' && rawVersion !== 'studio')
+      ? (versionBadgeMap[rawVersion] || rawVersion.toUpperCase())
+      : '';
 
     const sourceId = esc(t.source_id || (t.spotify_url ? 'spotify' : ''));
     const safeSourceUrl = window.safeExternalUrl ? window.safeExternalUrl(t.source_url) : '';
@@ -9773,10 +9815,12 @@ in the songs."></h2>
     const activeSig = sonicState.trackFeedback?.[tKey] || '';
     const hasRealTrackId = Boolean(t.track_id || t.id);
 
-    const rawVocalStatus = String(t.vocal_status || '').trim().toLowerCase();
+    const rawVocalStatus = String(t.vocal_status || t.vocal_class || t.vocal_classification || '').trim().toLowerCase();
     const vocalBadgeMap = {
       vocal: { label: 'VOCAL', cls: 'border-pink-400/40 bg-pink-500/20 text-pink-100' },
       instrumental: { label: 'INSTRUMENTAL', cls: 'border-cyan-400/40 bg-cyan-500/20 text-cyan-100' },
+      minimal_vocal: { label: 'MINIMAL VOCAL', cls: 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100' },
+      'minimal vocal': { label: 'MINIMAL VOCAL', cls: 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100' },
       mixed: { label: 'MIXED', cls: 'border-violet-400/40 bg-violet-500/20 text-violet-100' },
       spoken_word: { label: 'SPOKEN WORD', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' },
       'spoken word': { label: 'SPOKEN WORD', cls: 'border-amber-400/40 bg-amber-500/20 text-amber-100' },
@@ -9803,8 +9847,9 @@ in the songs."></h2>
           </svg>
           <div class="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 max-w-[75%]">
             ${showMatch ? `<span class="rounded-full bg-black/55 backdrop-blur border border-white/15 px-2.5 py-0.5 mono text-[9px] tracking-[0.2em] text-white/95">${matchScore}% MATCH</span>` : ''}
-            <span class="rec-avail-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${availMeta.cls}">${esc(availMeta.label)}</span>
+            <span class="rec-avail-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${hasNoPlaybackRoute && !isMetaOnly ? 'border-rose-400/40 bg-rose-500/15 text-rose-200' : availMeta.cls}">${hasNoPlaybackRoute && !isMetaOnly ? 'UNAVAILABLE' : esc(availMeta.label)}</span>
             <span class="rec-provider-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${providerBadge.cls}">${providerBadge.label}</span>
+            ${versionLabel ? `<span class="rec-version-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur border-sky-400/40 bg-sky-500/20 text-sky-100">${esc(versionLabel)}</span>` : ''}
             ${vocalBadge ? `<span class="rec-vocal-badge mono text-[8px] tracking-[0.15em] px-2 py-0.5 rounded-full border backdrop-blur ${vocalBadge.cls}">${vocalBadge.label}</span>` : ''}
           </div>
           <div class="absolute top-3 right-3 flex items-center gap-1.5">
@@ -9869,13 +9914,13 @@ in the songs."></h2>
               </div>
             </div>
           ` : (isTempUnavailable ? `
-            <div class="rec-audio-error rounded-xl border border-rose-400/35 bg-rose-500/12 px-3 py-2 flex items-center justify-between gap-2">
-              <span class="rec-audio-error-msg text-[10px] text-rose-200 leading-tight">${esc(t.error_reason || 'Stream temporarily unavailable.')}</span>
+            <div class="rec-audio-error rec-unavailable-box rounded-xl border border-rose-400/35 bg-rose-500/12 px-3 py-2 flex items-center justify-between gap-2">
+              <span class="rec-audio-error-msg text-[10px] text-rose-200 leading-tight">${esc(t.error_reason || 'UNAVAILABLE — no playable route.')}</span>
               <button type="button" class="rec-recover-btn shrink-0 rounded-full border border-rose-300/40 bg-rose-500/20 px-2.5 py-1 text-[9px] mono text-rose-100 hover:bg-rose-500/35 transition">Retry recovery</button>
             </div>
           ` : `
-            <div class="rounded-xl border border-amber-400/20 bg-amber-500/[0.06] px-3 py-2 text-[10px] text-amber-200/85">
-              No playable audio stream — metadata reference only.
+            <div class="rec-unavailable-box rounded-xl border border-amber-400/20 bg-amber-500/[0.06] px-3 py-2 text-[10px] text-amber-200/85">
+              UNAVAILABLE — No playable audio stream (metadata reference only).
             </div>
           `)}
 

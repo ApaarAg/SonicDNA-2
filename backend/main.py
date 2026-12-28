@@ -6724,6 +6724,98 @@ def _deduplicate_provider_tracks(raw_items: Sequence[Any], limit: int = 12) -> L
     return out
 
 
+def _sanitize_provider_health(obj: Any) -> Any:
+    """Recursively redact any secret-bearing keys from provider health payloads."""
+    secret_markers = ("secret", "token", "api_key", "client_id", "password", "credential", "authorization")
+    if isinstance(obj, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(m in kl for m in secret_markers):
+                continue
+            cleaned[k] = _sanitize_provider_health(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_sanitize_provider_health(x) for x in obj]
+    return obj
+
+
+def _get_music_provider_router():
+    if music_providers is None:
+        return None
+    getter = getattr(music_providers, "get_default_router", None)
+    if callable(getter):
+        return getter()
+    return None
+
+
+@app.get("/providers/health")
+def get_provider_health():
+    """Return per-provider health and circuit-breaker state without exposing secrets."""
+    with _latency_span("providers_api", "health"):
+        try:
+            router = _get_music_provider_router()
+            if router is not None:
+                for method_name in ("get_health", "health_status", "get_health_status"):
+                    fn = getattr(router, method_name, None)
+                    if callable(fn):
+                        raw = fn()
+                        sanitized = _sanitize_provider_health(raw)
+                        if isinstance(sanitized, dict):
+                            providers_data = sanitized.get("providers", sanitized)
+                            return {
+                                "available": True,
+                                "degraded": bool(sanitized.get("degraded", False)),
+                                "providers": providers_data,
+                            }
+                        return {"available": True, "degraded": False, "providers": sanitized}
+                tracker = getattr(router, "health_tracker", None) or getattr(router, "tracker", None)
+                if tracker is not None:
+                    for t_method in ("get_all_status", "get_status", "snapshot", "to_dict"):
+                        tfn = getattr(tracker, t_method, None)
+                        if callable(tfn):
+                            sanitized = _sanitize_provider_health(tfn())
+                            return {"available": True, "degraded": False, "providers": sanitized}
+
+            registry = _get_music_provider_registry()
+            if registry is not None and hasattr(registry, "list_capabilities"):
+                caps = _sanitize_provider_health(registry.list_capabilities())
+                prov_list = caps.get("providers", caps) if isinstance(caps, dict) else list(caps or [])
+                providers_map: Dict[str, Any] = {}
+                if isinstance(prov_list, list):
+                    for p in prov_list:
+                        if isinstance(p, dict):
+                            pid = str(p.get("provider_id") or p.get("id") or "unknown")
+                            configured = bool(p.get("configured", p.get("available", True)))
+                            providers_map[pid] = {
+                                "provider_id": pid,
+                                "configured": configured,
+                                "healthy": configured,
+                                "circuit_state": "closed" if configured else "unconfigured",
+                            }
+                elif isinstance(prov_list, dict):
+                    providers_map = prov_list
+                return {
+                    "available": True,
+                    "degraded": False,
+                    "providers": providers_map,
+                }
+
+            return {
+                "available": False,
+                "degraded": True,
+                "providers": {},
+                "reason": "music_providers_unavailable",
+            }
+        except Exception:
+            return {
+                "available": False,
+                "degraded": True,
+                "providers": {},
+                "reason": "provider_health_unavailable",
+            }
+
+
 @app.get("/providers/capabilities")
 def get_provider_capabilities():
     """Return provider capabilities from ProviderRegistry with graceful degradation."""
@@ -6750,47 +6842,216 @@ def get_provider_capabilities():
             }
 
 
+_RECOMMENDATION_FEEDBACK_SIGNALS = frozenset({
+    "like",
+    "dislike",
+    "skip",
+    "replay",
+    "completed_listen",
+    "playlist_add",
+    "manual_search",
+    "vocal_preference",
+})
+
+_LOCAL_AUDIO_PREFIXES = ("/real-audio/", "/real-assessment-audio/", "/assessment-audio/")
+_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
+
+
+def _is_ssrf_unsafe_host(hostname: Optional[str]) -> bool:
+    if not hostname:
+        return True
+    host = hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "0.0.0.0", "127.0.0.1", "::1"} or host.endswith((".local", ".internal", ".localhost")):
+        return True
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    except ValueError:
+        return False
+
+
+def _validate_playback_url(raw_url: Any, *, embed_only: bool = False) -> Optional[str]:
+    """Validate playback/embed/external URLs against SSRF and enforce youtube-nocookie.com pinning."""
+    if not raw_url or not isinstance(raw_url, str):
+        return None
+    trimmed = raw_url.strip()
+    if not trimmed or trimmed.startswith("//") or ".." in trimmed:
+        return None
+    if re.match(r"^(javascript|data|vbscript|file|ftp):", trimmed, re.IGNORECASE):
+        return None
+
+    if not embed_only and any(trimmed.startswith(pfx) for pfx in _LOCAL_AUDIO_PREFIXES):
+        return trimmed
+
+    parsed = urlparse(trimmed)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        return None
+    if _is_ssrf_unsafe_host(parsed.hostname):
+        return None
+
+    host = (parsed.hostname or "").lower()
+    if embed_only:
+        if host not in {"www.youtube-nocookie.com", "youtube-nocookie.com", "www.youtube.com", "youtube.com"}:
+            return None
+        match = re.match(r"^/embed/([A-Za-z0-9_-]{6,32})$", parsed.path or "")
+        if not match:
+            return None
+        vid = match.group(1)
+        query_part = f"?{parsed.query}" if parsed.query else ""
+        return f"https://www.youtube-nocookie.com/embed/{vid}{query_part}"
+
+    return trimmed
+
+
+class PlaybackSelectPayload(BaseModel):
+    track: Optional[Dict[str, Any]] = None
+    track_id: Optional[str] = None
+    preferred_mode: Optional[str] = None
+    allow_embed: bool = True
+    allow_external_handoff: bool = True
+
+
+class RecommendationFeedbackPayload(BaseModel):
+    session_token: Optional[str] = None
+    user_id: Optional[str] = None
+    track_id: Optional[str] = None
+    track_name: Optional[str] = None
+    artist_name: Optional[str] = None
+    signal_type: Optional[str] = None
+    signal_kind: Optional[str] = None
+    value: Optional[Any] = None
+    context_tag: Optional[str] = None
+    track_features: Optional[Dict[str, Any]] = None
+
+
+def _filter_provider_tracks(
+    tracks: List[Dict[str, Any]],
+    vocal_filter: Optional[str] = None,
+    version_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    vf = str(vocal_filter or "").strip().lower()
+    vef = str(version_filter or "").strip().lower()
+    out: List[Dict[str, Any]] = []
+    for t in tracks:
+        if vf:
+            tv = str(t.get("vocal_status") or t.get("vocal_class") or t.get("vocal_classification") or "").strip().lower()
+            if tv != vf:
+                continue
+        if vef:
+            tver = str(t.get("track_version") or t.get("version_type") or t.get("version") or "original").strip().lower()
+            if tver != vef:
+                continue
+        out.append(t)
+    return out
+
+
 @app.get("/providers/search")
 def search_music_providers(
     q: str = Query(..., min_length=1),
     provider: str = Query(default="all"),
     limit: int = Query(default=12, ge=1, le=50),
+    offset: int = Query(default=0, ge=0, le=500),
     verify_embed: bool = Query(default=False),
+    adaptive: bool = Query(default=True),
+    vocal_filter: Optional[str] = Query(default=None),
+    version_filter: Optional[str] = Query(default=None),
 ):
-    """Search external music providers and return normalized, deduplicated results."""
+    """Search external music providers via router or registry with optional vocal/version filtering."""
     clean_q = str(q or "").strip()
     if not clean_q:
         raise HTTPException(status_code=400, detail="q must be non-empty.")
 
     with _latency_span("providers_api", "search"):
         try:
-            registry = _get_music_provider_registry()
-            if hasattr(registry, "search_all") and callable(registry.search_all):
-                pids = None if provider == "all" else [provider]
-                raw_res = registry.search_all(clean_q, provider_ids=pids, limit=limit, verify_embed=verify_embed)
-            elif hasattr(registry, "search") and callable(registry.search):
+            router = _get_music_provider_router()
+            pids = None if provider == "all" else [provider]
+            raw_res = None
+            router_handled_offset = False
+
+            has_post_filter = bool(str(vocal_filter or "").strip() or str(version_filter or "").strip())
+            registry_limit = max(50, limit + offset) if has_post_filter else (limit + offset)
+
+            if router is not None and callable(getattr(router, "search", None)):
                 try:
-                    raw_res = registry.search(clean_q, provider=provider, limit=limit, verify_embed=verify_embed)
+                    raw_res = router.search(
+                        clean_q,
+                        provider=provider,
+                        provider_ids=pids,
+                        limit=limit,
+                        offset=offset,
+                        verify_embed=verify_embed,
+                        adaptive=adaptive,
+                        vocal_filter=vocal_filter,
+                        version_filter=version_filter,
+                    )
+                    router_handled_offset = True
                 except TypeError:
-                    raw_res = registry.search(clean_q, provider=provider, limit=limit)
+                    try:
+                        raw_res = router.search(
+                            clean_q,
+                            provider_ids=pids,
+                            limit=registry_limit,
+                            verify_embed=verify_embed,
+                        )
+                    except TypeError:
+                        raw_res = router.search(clean_q, limit=registry_limit)
             else:
-                return {
-                    "query": clean_q,
-                    "provider": provider,
-                    "count": 0,
-                    "tracks": [],
-                    "available": False,
-                    "degraded": True,
-                }
+                registry = _get_music_provider_registry()
+                if registry is None:
+                    return {
+                        "query": clean_q,
+                        "provider": provider,
+                        "offset": offset,
+                        "adaptive": adaptive,
+                        "vocal_filter": vocal_filter,
+                        "version_filter": version_filter,
+                        "count": 0,
+                        "tracks": [],
+                        "available": False,
+                        "degraded": True,
+                    }
+                if hasattr(registry, "search_all") and callable(registry.search_all):
+                    raw_res = registry.search_all(clean_q, provider_ids=pids, limit=registry_limit, verify_embed=verify_embed)
+                elif hasattr(registry, "search") and callable(registry.search):
+                    try:
+                        raw_res = registry.search(clean_q, provider=provider, limit=registry_limit, verify_embed=verify_embed)
+                    except TypeError:
+                        raw_res = registry.search(clean_q, provider=provider, limit=registry_limit)
+                else:
+                    return {
+                        "query": clean_q,
+                        "provider": provider,
+                        "offset": offset,
+                        "adaptive": adaptive,
+                        "vocal_filter": vocal_filter,
+                        "version_filter": version_filter,
+                        "count": 0,
+                        "tracks": [],
+                        "available": False,
+                        "degraded": True,
+                    }
+
             raw_list = (
                 raw_res.get("tracks") or raw_res.get("results") or []
                 if isinstance(raw_res, dict)
                 else list(raw_res or [])
             )
-            tracks = _deduplicate_provider_tracks(raw_list, limit=limit)
+            dedup_cap = max(50, len(raw_list)) if has_post_filter else (limit if router_handled_offset else (limit + offset))
+            tracks = _deduplicate_provider_tracks(raw_list, limit=max(dedup_cap, limit))
+            tracks = _filter_provider_tracks(tracks, vocal_filter=vocal_filter, version_filter=version_filter)
+            if not router_handled_offset and offset > 0:
+                tracks = tracks[offset : offset + limit]
+            else:
+                tracks = tracks[:limit]
+
             return {
                 "query": clean_q,
                 "provider": provider,
+                "offset": offset,
+                "adaptive": adaptive,
+                "vocal_filter": vocal_filter,
+                "version_filter": version_filter,
                 "count": len(tracks),
                 "tracks": tracks,
                 "available": True,
@@ -6800,11 +7061,192 @@ def search_music_providers(
             return {
                 "query": clean_q,
                 "provider": provider,
+                "offset": offset,
+                "adaptive": adaptive,
+                "vocal_filter": vocal_filter,
+                "version_filter": version_filter,
                 "count": 0,
                 "tracks": [],
                 "available": False,
                 "degraded": True,
             }
+
+
+@app.post("/providers/playback/select")
+def select_provider_playback(payload: PlaybackSelectPayload):
+    """Select playback route safely with youtube-nocookie.com pinning and SSRF URL validation."""
+    with _latency_span("providers_api", "playback_select"):
+        track_dict: Dict[str, Any] = dict(payload.track or {})
+        if not track_dict and payload.track_id:
+            rec = playback_service.get_record(str(payload.track_id).strip())
+            if rec:
+                track_dict = dict(rec)
+        if not track_dict:
+            raise HTTPException(status_code=400, detail="track or valid track_id is required.")
+
+        # Reject overtly unsafe URLs supplied directly in track payload
+        for url_key in ("playback_url", "preview_url", "audio_url"):
+            raw_val = track_dict.get(url_key)
+            if raw_val and _validate_playback_url(raw_val, embed_only=False) is None:
+                raise HTTPException(status_code=400, detail=f"Invalid or unsafe {url_key}.")
+        if track_dict.get("embed_url") and _validate_playback_url(track_dict.get("embed_url"), embed_only=True) is None:
+            raise HTTPException(status_code=400, detail="Invalid or unsafe embed_url; must pin youtube-nocookie.com.")
+        for ext_key in ("external_url", "source_url"):
+            raw_ext = track_dict.get(ext_key)
+            if raw_ext and _validate_playback_url(raw_ext, embed_only=False) is None:
+                raise HTTPException(status_code=400, detail=f"Invalid or unsafe {ext_key}.")
+
+        ps_mod = sys.modules.get("playback_service")
+        selector = getattr(playback_service, "select_playback_route", None) or (
+            getattr(ps_mod, "select_playback_route", None) if ps_mod is not None else None
+        )
+
+        selected: Optional[Dict[str, Any]] = None
+        if callable(selector):
+            try:
+                res = selector(
+                    track_dict,
+                    preferred_mode=payload.preferred_mode,
+                    allow_embed=payload.allow_embed,
+                    allow_external_handoff=payload.allow_external_handoff,
+                )
+            except TypeError:
+                res = selector(track_dict)
+            if isinstance(res, dict):
+                selected = dict(res)
+            elif hasattr(res, "model_dump") and callable(res.model_dump):
+                selected = dict(res.model_dump())
+            elif hasattr(res, "__dict__"):
+                selected = dict(vars(res))
+
+        if selected is None:
+            raw_audio = track_dict.get("playback_url") or track_dict.get("preview_url") or track_dict.get("audio_url")
+            valid_audio = _validate_playback_url(raw_audio, embed_only=False)
+            raw_embed = track_dict.get("embed_url")
+            vid = str(track_dict.get("video_id") or track_dict.get("youtube_video_id") or "").strip()
+            if not raw_embed and _YOUTUBE_VIDEO_ID_RE.match(vid):
+                raw_embed = f"https://www.youtube-nocookie.com/embed/{vid}"
+            valid_embed = _validate_playback_url(raw_embed, embed_only=True) if payload.allow_embed else None
+            valid_ext = _validate_playback_url(
+                track_dict.get("external_url") or track_dict.get("source_url"),
+                embed_only=False,
+            ) if payload.allow_external_handoff else None
+
+            if valid_audio and payload.preferred_mode not in ("youtube_embed", "external_handoff"):
+                is_local = any(valid_audio.startswith(p) for p in _LOCAL_AUDIO_PREFIXES)
+                route = "local_audio" if is_local else (
+                    "jamendo_stream" if "jamendo" in str(track_dict.get("provider") or track_dict.get("source_id") or "").lower() else "direct_audio"
+                )
+                selected = {
+                    "playable": True,
+                    "playback_mode": "direct_audio",
+                    "route": route,
+                    "playback_url": valid_audio,
+                    "availability_state": "verified_playable",
+                }
+            elif valid_embed and payload.allow_embed:
+                selected = {
+                    "playable": True,
+                    "playback_mode": "youtube_embed",
+                    "route": "youtube_embed",
+                    "embed_url": valid_embed,
+                    "external_url": valid_ext,
+                    "availability_state": "verified_playable",
+                }
+            elif valid_ext and payload.allow_external_handoff:
+                selected = {
+                    "playable": False,
+                    "playback_mode": "external_handoff",
+                    "route": "external_handoff",
+                    "external_url": valid_ext,
+                    "availability_state": "external_handoff",
+                }
+            else:
+                selected = {
+                    "playable": False,
+                    "playback_mode": "unavailable",
+                    "route": "unavailable",
+                    "availability_state": "unavailable",
+                }
+
+        # Re-validate any returned URLs before sending to client
+        if selected.get("playback_url"):
+            v_pb = _validate_playback_url(selected.get("playback_url"), embed_only=False)
+            if v_pb is None:
+                selected["playback_url"] = None
+                selected["playable"] = False
+            else:
+                selected["playback_url"] = v_pb
+        if selected.get("embed_url"):
+            v_em = _validate_playback_url(selected.get("embed_url"), embed_only=True)
+            if v_em is None:
+                selected["embed_url"] = None
+                selected["playable"] = False
+            else:
+                selected["embed_url"] = v_em
+        if selected.get("external_url"):
+            v_ex = _validate_playback_url(selected.get("external_url"), embed_only=False)
+            selected["external_url"] = v_ex
+
+        return {"ok": True, **selected}
+
+
+@app.post("/recommendations/feedback")
+def record_recommendation_feedback(payload: RecommendationFeedbackPayload, request: Request):
+    """Authenticated endpoint recording multi-signal user feedback with strict ownership checks."""
+    auth_user_id = _require_authenticated_user(payload.session_token, request)
+    if payload.user_id is not None and str(payload.user_id) != str(auth_user_id):
+        raise HTTPException(status_code=403, detail="Forbidden: cannot record feedback for another user.")
+
+    sig = str(payload.signal_type or payload.signal_kind or "").strip().lower()
+    if sig not in _RECOMMENDATION_FEEDBACK_SIGNALS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid feedback signal '{sig}'. Expected one of {sorted(_RECOMMENDATION_FEEDBACK_SIGNALS)}.",
+        )
+
+    rec_mod = sys.modules.get("recommendations")
+    if rec_mod is None:
+        try:
+            import recommendations as rec_mod  # type: ignore
+        except Exception:
+            rec_mod = None
+
+    rec_fn = getattr(rec_mod, "record_user_feedback_signal", None) if rec_mod is not None else None
+    result: Any = None
+    if callable(rec_fn):
+        try:
+            result = rec_fn(
+                user_id=auth_user_id,
+                track_id=payload.track_id,
+                signal_type=sig,
+                value=payload.value,
+                context_tag=payload.context_tag,
+                track_features=payload.track_features,
+            )
+        except TypeError:
+            result = rec_fn(auth_user_id, payload.track_id, sig)
+    else:
+        is_explicit = sig not in ("skip", "replay")
+        result = record_preference_feedback(
+            user_id=auth_user_id,
+            track_id=str(payload.track_id or "unknown"),
+            track_name=str(payload.track_name or "Unknown Track"),
+            artist_name=str(payload.artist_name or "Unknown Artist"),
+            signal_kind=sig if sig in EXPLICIT_FEEDBACK_SIGNALS else "like",
+            is_explicit=is_explicit,
+            context_tag=payload.context_tag,
+            track_features=payload.track_features,
+        )
+
+    return {
+        "ok": True,
+        "recorded": True,
+        "user_id": auth_user_id,
+        "signal_type": sig,
+        "track_id": payload.track_id,
+        "result": result,
+    }
 
 
 @app.get("/providers/charts")
