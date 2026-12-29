@@ -29,8 +29,12 @@ import json
 import logging
 import math
 import os
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from independent_catalog import CANONICAL_DIMENSIONS
 
@@ -88,6 +92,13 @@ _ARCHETYPE_NAMES: Dict[int, str] = {
 
 def _utcnow_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _to_utc_naive(dt: datetime) -> datetime:
+    """Normalize a naive or timezone-aware datetime to naive UTC."""
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 # ── Pure-Python Genome Helpers (no pandas / sklearn) ──────────────────────────
@@ -183,6 +194,9 @@ def _normalize_feature_dict(raw_genome: Dict[str, Any]) -> Dict[str, float]:
         try:
             val = float(raw)
         except (TypeError, ValueError):
+            out[k] = 0.5
+            continue
+        if not math.isfinite(val):
             out[k] = 0.5
             continue
 
@@ -451,16 +465,85 @@ _EVOLVING_SIGNAL_WEIGHTS: Dict[str, Tuple[float, bool]] = {
 }
 
 _TASTE_HALF_LIFE_DAYS: float = 14.0
+_DUPLICATE_EVENT_WINDOW_SECONDS: float = 5.0
+_MAX_DEDUPE_CACHE_ENTRIES: int = 4096
+
+# Per-user re-entrant locks + guard so concurrent feedback updates for the same
+# user never race or corrupt profile state, while distinct users remain parallel.
+_TASTE_LOCK = threading.Lock()
+_USER_TASTE_LOCKS: Dict[str, threading.RLock] = {}
+_RECENT_EVENT_IDS: Dict[Tuple[str, str], float] = {}
+_RECENT_SIGNAL_CACHE: Dict[Tuple[str, str, str], float] = {}
 
 
-def _clamp01(value: float) -> float:
-    if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-        return 0.5
-    return round(max(0.0, min(1.0, float(value))), 4)
+def _get_user_taste_lock(user_id: str) -> threading.RLock:
+    uid = str(user_id)
+    with _TASTE_LOCK:
+        lock = _USER_TASTE_LOCKS.get(uid)
+        if lock is None:
+            lock = threading.RLock()
+            _USER_TASTE_LOCKS[uid] = lock
+        return lock
+
+
+def _prune_dedupe_caches(now_mono: float, window_seconds: float) -> None:
+    if len(_RECENT_EVENT_IDS) > _MAX_DEDUPE_CACHE_ENTRIES:
+        cutoff = now_mono - max(60.0, window_seconds * 12.0)
+        stale_keys = [k for k, ts in _RECENT_EVENT_IDS.items() if ts < cutoff]
+        for k in stale_keys:
+            _RECENT_EVENT_IDS.pop(k, None)
+    if len(_RECENT_SIGNAL_CACHE) > _MAX_DEDUPE_CACHE_ENTRIES:
+        cutoff = now_mono - max(10.0, window_seconds * 2.0)
+        stale_keys = [k for k, ts in _RECENT_SIGNAL_CACHE.items() if ts < cutoff]
+        for k in stale_keys:
+            _RECENT_SIGNAL_CACHE.pop(k, None)
+
+
+def _clamp01(value: Any, default: float = 0.5) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    fval = float(value)
+    if not math.isfinite(fval):
+        return default
+    return round(max(0.0, min(1.0, fval)), 4)
 
 
 def _neutral_16d() -> Dict[str, float]:
     return {dim: 0.5 for dim in CANONICAL_DIMENSIONS}
+
+
+def sanitize_16d_dimensions(raw_dims: Any) -> Dict[str, float]:
+    """Validate and clamp a 16D taste vector to finite floats in [0.0, 1.0]."""
+    out = _neutral_16d()
+    if not isinstance(raw_dims, Mapping):
+        return out
+    for dim in CANONICAL_DIMENSIONS:
+        raw = raw_dims.get(dim)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            fval = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fval):
+            out[dim] = round(max(0.0, min(1.0, fval)), 4)
+    return out
+
+
+def _sanitize_signal_counts(raw_counts: Any) -> Dict[str, int]:
+    if not isinstance(raw_counts, Mapping):
+        return {}
+    clean: Dict[str, int] = {}
+    for k, v in raw_counts.items():
+        if isinstance(v, bool):
+            continue
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            continue
+        if iv >= 0:
+            clean[str(k)] = iv
+    return clean
 
 
 def _extract_16d_update(raw: Optional[Mapping[str, Any]]) -> Tuple[Dict[str, float], List[str]]:
@@ -566,11 +649,14 @@ def _compute_temporal_decay(
     now: Optional[datetime] = None,
     half_life_days: float = _TASTE_HALF_LIFE_DAYS,
 ) -> float:
-    """Exponential temporal decay in (0.0, 1.0] based on item age."""
-    if item.get("age_days") is not None:
+    """Exact 14-day exponential temporal decay ``0.5 ** (age_days / half_life_days)``."""
+    effective_half_life = max(1.0, float(half_life_days))
+    if item.get("age_days") is not None and not isinstance(item.get("age_days"), bool):
         try:
-            age_days = max(0.0, float(item["age_days"]))
-            return math.exp(-math.log(2.0) * age_days / max(1.0, half_life_days))
+            age_raw = float(item["age_days"])
+            if math.isfinite(age_raw):
+                age_days = max(0.0, age_raw)
+                return 0.5 ** (age_days / effective_half_life)
         except (TypeError, ValueError):
             pass
 
@@ -589,11 +675,10 @@ def _compute_temporal_decay(
     if dt is None:
         return 1.0
 
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
-    ref_now = now or _utcnow_naive()
-    age_days = max(0.0, (ref_now - dt).total_seconds() / 86400.0)
-    return math.exp(-math.log(2.0) * age_days / max(1.0, half_life_days))
+    dt_utc = _to_utc_naive(dt)
+    ref_now = _to_utc_naive(now) if now is not None else _utcnow_naive()
+    age_days = max(0.0, (ref_now - dt_utc).total_seconds() / 86400.0)
+    return 0.5 ** (age_days / effective_half_life)
 
 
 def _apply_signal_step(
@@ -603,16 +688,40 @@ def _apply_signal_step(
     step: float,
 ) -> Dict[str, float]:
     """Move `current` toward (step > 0) or away from (step < 0) `target` on `present_keys`."""
-    if not present_keys or abs(step) < 1e-9:
-        return current
-    updated = dict(current)
+    if not present_keys or not math.isfinite(step) or abs(step) < 1e-9:
+        return sanitize_16d_dimensions(current)
+    updated = sanitize_16d_dimensions(current)
     for dim in present_keys:
         if dim not in updated:
             continue
-        cur_v = float(updated[dim])
-        tgt_v = float(target[dim])
+        cur_v = _clamp01(updated[dim])
+        tgt_v = _clamp01(target.get(dim, 0.5))
         updated[dim] = _clamp01(cur_v + step * (tgt_v - cur_v))
     return updated
+
+
+def _neutral_profile_response(
+    user_id: str,
+    *,
+    source: str = "default_neutral",
+    db_error: bool = False,
+) -> Dict[str, Any]:
+    neutral = _neutral_16d()
+    out: Dict[str, Any] = {
+        "user_id": str(user_id),
+        "dimensions": neutral,
+        "dimensions_16d": dict(neutral),
+        "baseline_dimensions": dict(neutral),
+        "archetype_name": _classify_archetype(_normalize_feature_dict(neutral)),
+        "version_number": 0,
+        "signal_counts": {},
+        "has_persisted_profile": False,
+        "source": source,
+        "updated_at": None,
+    }
+    if db_error:
+        out["db_error"] = True
+    return out
 
 
 def get_evolving_taste_profile(
@@ -622,55 +731,111 @@ def get_evolving_taste_profile(
 ) -> Dict[str, Any]:
     """
     Retrieve the persisted evolving 16D taste profile for `user_id`.
-    Strictly isolated per user; returns a neutral default if no profile exists yet.
+    Thread-safe per user, sanitizes corrupted dimensions, and recovers
+    gracefully on database errors without leaking another user's profile.
     """
     import app_database
 
     uid = str(user_id)
-    persisted = app_database.load_evolving_taste_state(uid, db=db)
-    if persisted is None:
-        neutral = _neutral_16d()
+    with _get_user_taste_lock(uid):
+        try:
+            persisted = app_database.load_evolving_taste_state(uid, db=db)
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("[taste.load_failed] user=%s err=%s", uid, exc)
+            if db is not None:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+            return _neutral_profile_response(uid, source="db_error_fallback", db_error=True)
+
+        if persisted is None:
+            return _neutral_profile_response(uid, source="default_neutral", db_error=False)
+
+        profile_payload = persisted.get("profile") if isinstance(persisted.get("profile"), dict) else {}
+        raw_dims = persisted.get("dimensions") or profile_payload.get("dimensions") or {}
+        dims = sanitize_16d_dimensions(raw_dims)
+
+        raw_baseline = profile_payload.get("baseline_dimensions") or raw_dims
+        baseline_dims = sanitize_16d_dimensions(raw_baseline)
+
+        signal_counts = _sanitize_signal_counts(profile_payload.get("signal_counts"))
+        raw_arch = persisted.get("archetype_name") or profile_payload.get("archetype_name")
+        archetype_name = (
+            str(raw_arch).strip()
+            if isinstance(raw_arch, str) and raw_arch.strip()
+            else _classify_archetype(_normalize_feature_dict(dims))
+        )
+
         return {
             "user_id": uid,
-            "dimensions": neutral,
-            "dimensions_16d": dict(neutral),
-            "baseline_dimensions": dict(neutral),
-            "archetype_name": _classify_archetype(_normalize_feature_dict(neutral)),
-            "version_number": 0,
-            "signal_counts": {},
-            "has_persisted_profile": False,
-            "source": "default_neutral",
-            "updated_at": None,
+            "dimensions": dims,
+            "dimensions_16d": dict(dims),
+            "baseline_dimensions": baseline_dims,
+            "archetype_name": archetype_name,
+            "version_number": int(persisted.get("version_number") or 0),
+            "signal_counts": signal_counts,
+            "last_signal_kind": profile_payload.get("last_signal_kind"),
+            "single_skip_damped": bool(profile_payload.get("single_skip_damped", False)),
+            "has_persisted_profile": True,
+            "source": str(persisted.get("source") or "evolving_taste"),
+            "updated_at": persisted.get("created_at"),
         }
 
-    profile_payload = persisted.get("profile") if isinstance(persisted.get("profile"), dict) else {}
-    raw_dims = persisted.get("dimensions") or profile_payload.get("dimensions") or {}
-    dims, _ = _extract_16d_update(raw_dims)
 
-    raw_baseline = profile_payload.get("baseline_dimensions") or raw_dims
-    baseline_dims, _ = _extract_16d_update(raw_baseline)
+def _is_duplicate_feedback_event(
+    uid: str,
+    *,
+    sig: str,
+    track_id: str,
+    event_id: Optional[str],
+    window_seconds: float,
+    db: Optional[Any],
+) -> bool:
+    import app_database
 
-    signal_counts = dict(profile_payload.get("signal_counts") or {})
-    archetype_name = str(
-        persisted.get("archetype_name")
-        or profile_payload.get("archetype_name")
-        or _classify_archetype(_normalize_feature_dict(dims))
-    )
+    now_mono = time.monotonic()
+    with _TASTE_LOCK:
+        _prune_dedupe_caches(now_mono, window_seconds)
+        if event_id and (uid, event_id) in _RECENT_EVENT_IDS:
+            return True
+        if track_id and track_id != "unknown" and window_seconds > 0:
+            prev_ts = _RECENT_SIGNAL_CACHE.get((uid, sig, track_id))
+            if prev_ts is not None and (now_mono - prev_ts) <= window_seconds:
+                return True
 
-    return {
-        "user_id": uid,
-        "dimensions": dims,
-        "dimensions_16d": dict(dims),
-        "baseline_dimensions": baseline_dims,
-        "archetype_name": archetype_name,
-        "version_number": int(persisted.get("version_number") or 0),
-        "signal_counts": signal_counts,
-        "last_signal_kind": profile_payload.get("last_signal_kind"),
-        "single_skip_damped": bool(profile_payload.get("single_skip_damped", False)),
-        "has_persisted_profile": True,
-        "source": str(persisted.get("source") or "evolving_taste"),
-        "updated_at": persisted.get("created_at"),
-    }
+    try:
+        return app_database.has_recent_evolving_feedback_event(
+            uid,
+            signal_kind=sig,
+            track_id=track_id,
+            event_id=event_id,
+            window_seconds=window_seconds,
+            db=db,
+        )
+    except (SQLAlchemyError, OSError) as exc:
+        logger.warning("[taste.dedupe_check_failed] user=%s err=%s", uid, exc)
+        if db is not None:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        return False
+
+
+def _record_dedupe_keys(
+    uid: str,
+    *,
+    sig: str,
+    track_id: str,
+    event_id: Optional[str],
+) -> None:
+    now_mono = time.monotonic()
+    with _TASTE_LOCK:
+        if event_id:
+            _RECENT_EVENT_IDS[(uid, event_id)] = now_mono
+        if track_id and track_id != "unknown":
+            _RECENT_SIGNAL_CACHE[(uid, sig, track_id)] = now_mono
 
 
 def update_evolving_taste_profile(
@@ -680,6 +845,8 @@ def update_evolving_taste_profile(
     track_features: Optional[Mapping[str, Any]] = None,
     listening_history: Optional[Sequence[Mapping[str, Any]]] = None,
     assessment_16d: Optional[Mapping[str, Any]] = None,
+    event_id: Optional[str] = None,
+    dedupe_window_seconds: float = _DUPLICATE_EVENT_WINDOW_SECONDS,
     db: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
@@ -687,136 +854,214 @@ def update_evolving_taste_profile(
       - assessment baseline (`assessment_16d`)
       - explicit likes / dislikes / saves
       - implicit skips / replays / completed listens (with single-skip damping)
-      - listening history (with exponential temporal decay)
+      - listening history (with exponential 14-day temporal decay)
 
-    Strictly isolated per `user_id` and persisted in `app_database.py`.
+    Thread-safe per `user_id`, idempotent for duplicate `event_id` or
+    short-window identical `(user_id, signal_kind, track_id)` events, sanitizes
+    all dimensions to finite `[0.0, 1.0]` floats, and recovers gracefully on
+    database errors without crashing or leaking another user's profile.
     """
     import app_database
 
     uid = str(user_id)
-    now = _utcnow_naive()
-    existing = get_evolving_taste_profile(uid, db=db)
+    clean_event_id = str(event_id).strip() if event_id is not None and str(event_id).strip() else None
 
-    current_16d = dict(existing["dimensions"])
-    baseline_16d = dict(existing["baseline_dimensions"])
-    signal_counts: Dict[str, int] = dict(existing.get("signal_counts") or {})
+    with _get_user_taste_lock(uid):
+        now = _utcnow_naive()
+        existing = get_evolving_taste_profile(uid, db=db)
 
-    if assessment_16d is not None:
-        parsed_base, base_keys = _extract_16d_update(assessment_16d)
-        for dim in base_keys:
-            baseline_16d[dim] = parsed_base[dim]
-        if not existing["has_persisted_profile"]:
-            current_16d = dict(baseline_16d)
-        else:
+        sig_normalized: Optional[str] = None
+        track_id = "unknown"
+        if signal_kind is not None:
+            sig_normalized = str(signal_kind).strip().lower()
+            track_id = str((track_features or {}).get("track_id") or "unknown").strip() or "unknown"
+            if _is_duplicate_feedback_event(
+                uid,
+                sig=sig_normalized,
+                track_id=track_id,
+                event_id=clean_event_id,
+                window_seconds=float(dedupe_window_seconds),
+                db=db,
+            ):
+                dup_response = dict(existing)
+                dup_response["duplicate_ignored"] = True
+                if clean_event_id:
+                    dup_response["event_id"] = clean_event_id
+                return dup_response
+
+        current_16d = sanitize_16d_dimensions(existing["dimensions"])
+        baseline_16d = sanitize_16d_dimensions(existing["baseline_dimensions"])
+        signal_counts: Dict[str, int] = _sanitize_signal_counts(existing.get("signal_counts"))
+
+        if assessment_16d is not None:
+            parsed_base, base_keys = _extract_16d_update(assessment_16d)
             for dim in base_keys:
-                current_16d[dim] = _clamp01(0.7 * baseline_16d[dim] + 0.3 * current_16d[dim])
-
-    recent_events = app_database.get_recent_preference_feedback(uid, limit=30, db=db)
-    recent_skip_count = sum(1 for ev in recent_events if ev.get("signal_kind") == "skip")
-    single_skip_damped = False
-
-    if signal_kind is not None:
-        sig = str(signal_kind).strip().lower()
-        base_step, is_explicit = _EVOLVING_SIGNAL_WEIGHTS.get(sig, (0.05, False))
-        if sig == "skip":
-            if recent_skip_count == 0:
-                base_step = -0.015
-                single_skip_damped = True
+                baseline_16d[dim] = parsed_base[dim]
+            if not existing["has_persisted_profile"]:
+                current_16d = dict(baseline_16d)
             else:
-                base_step = -0.045
-            recent_skip_count += 1
+                for dim in base_keys:
+                    current_16d[dim] = _clamp01(0.7 * baseline_16d[dim] + 0.3 * current_16d[dim])
 
-        signal_counts[sig] = signal_counts.get(sig, 0) + 1
+        db_error = bool(existing.get("db_error", False))
+        try:
+            recent_events = app_database.get_recent_preference_feedback(uid, limit=30, db=db)
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("[taste.recent_feedback_failed] user=%s err=%s", uid, exc)
+            db_error = True
+            recent_events = []
+            if db is not None:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
 
-        if track_features is not None:
-            tf_vec, tf_keys = _extract_16d_update(track_features)
-            current_16d = _apply_signal_step(current_16d, tf_vec, tf_keys, base_step)
+        recent_skip_count = sum(1 for ev in recent_events if ev.get("signal_kind") == "skip")
+        single_skip_damped = False
 
-        track_id = str((track_features or {}).get("track_id") or "unknown")
-        track_name = str((track_features or {}).get("track_name") or (track_features or {}).get("title") or "Unknown Track")
-        artist_name = str((track_features or {}).get("artist_name") or (track_features or {}).get("artist") or "Unknown Artist")
-        app_database.record_evolving_feedback_event(
-            uid,
-            signal_kind=sig,
-            track_id=track_id,
-            track_name=track_name,
-            artist_name=artist_name,
-            is_explicit=is_explicit,
-            track_features=dict(track_features) if track_features is not None else None,
-            db=db,
-        )
-
-    history_applied = 0
-    if listening_history:
-        for item in listening_history:
-            if not isinstance(item, Mapping):
-                continue
-            item_sig = str(item.get("signal_kind") or "completed_listen").strip().lower()
-            raw_step, _ = _EVOLVING_SIGNAL_WEIGHTS.get(item_sig, (0.08, False))
-            if item_sig == "skip":
+        if sig_normalized is not None:
+            base_step, is_explicit = _EVOLVING_SIGNAL_WEIGHTS.get(sig_normalized, (0.05, False))
+            if sig_normalized == "skip":
                 if recent_skip_count == 0:
-                    raw_step = -0.015
+                    base_step = -0.015
                     single_skip_damped = True
                 else:
-                    raw_step = -0.045
+                    base_step = -0.045
                 recent_skip_count += 1
 
-            decay = _compute_temporal_decay(item, now=now)
-            weight_mult = 1.0
-            if item.get("weight") is not None:
-                try:
-                    weight_mult = max(0.0, min(2.0, float(item["weight"])))
-                except (TypeError, ValueError):
-                    weight_mult = 1.0
-            elif item.get("completion_ratio") is not None:
-                try:
-                    weight_mult = max(0.1, min(1.5, float(item["completion_ratio"])))
-                except (TypeError, ValueError):
-                    weight_mult = 1.0
+            signal_counts[sig_normalized] = signal_counts.get(sig_normalized, 0) + 1
 
-            feat_source = item.get("track_features") if isinstance(item.get("track_features"), Mapping) else item
-            item_vec, item_keys = _extract_16d_update(feat_source)
-            if item_keys:
-                current_16d = _apply_signal_step(
-                    current_16d,
-                    item_vec,
-                    item_keys,
-                    raw_step * decay * weight_mult,
+            if track_features is not None:
+                tf_vec, tf_keys = _extract_16d_update(track_features)
+                current_16d = _apply_signal_step(current_16d, tf_vec, tf_keys, base_step)
+
+            track_name = str(
+                (track_features or {}).get("track_name")
+                or (track_features or {}).get("title")
+                or "Unknown Track"
+            )
+            artist_name = str(
+                (track_features or {}).get("artist_name")
+                or (track_features or {}).get("artist")
+                or "Unknown Artist"
+            )
+            try:
+                app_database.record_evolving_feedback_event(
+                    uid,
+                    signal_kind=sig_normalized,
+                    track_id=track_id,
+                    track_name=track_name,
+                    artist_name=artist_name,
+                    is_explicit=is_explicit,
+                    event_id=clean_event_id,
+                    track_features=dict(track_features) if track_features is not None else None,
+                    db=db,
                 )
-                signal_counts[item_sig] = signal_counts.get(item_sig, 0) + 1
-                history_applied += 1
+            except (SQLAlchemyError, OSError) as exc:
+                logger.warning("[taste.record_feedback_failed] user=%s err=%s", uid, exc)
+                db_error = True
+                if db is not None:
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
 
-    archetype_name = _classify_archetype(_normalize_feature_dict(current_16d))
-    state_payload = {
-        "user_id": uid,
-        "dimensions": current_16d,
-        "baseline_dimensions": baseline_16d,
-        "archetype_name": archetype_name,
-        "signal_counts": signal_counts,
-        "last_signal_kind": signal_kind,
-        "single_skip_damped": single_skip_damped,
-        "history_events_applied": history_applied,
-        "updated_at": now.isoformat() + "Z",
-    }
-    saved = app_database.save_evolving_taste_state(
-        uid,
-        state_payload,
-        source="evolving_taste",
-        db=db,
-    )
+            _record_dedupe_keys(uid, sig=sig_normalized, track_id=track_id, event_id=clean_event_id)
 
-    return {
-        "user_id": uid,
-        "dimensions": current_16d,
-        "dimensions_16d": dict(current_16d),
-        "baseline_dimensions": baseline_16d,
-        "archetype_name": archetype_name,
-        "version_number": int(saved.get("version_number") or 1),
-        "signal_counts": signal_counts,
-        "last_signal_kind": signal_kind,
-        "single_skip_damped": single_skip_damped,
-        "history_events_applied": history_applied,
-        "has_persisted_profile": True,
-        "source": "evolving_taste",
-        "updated_at": saved.get("created_at") or state_payload["updated_at"],
-    }
+        history_applied = 0
+        if listening_history:
+            for item in listening_history:
+                if not isinstance(item, Mapping):
+                    continue
+                item_sig = str(item.get("signal_kind") or "completed_listen").strip().lower()
+                raw_step, _ = _EVOLVING_SIGNAL_WEIGHTS.get(item_sig, (0.08, False))
+                if item_sig == "skip":
+                    if recent_skip_count == 0:
+                        raw_step = -0.015
+                        single_skip_damped = True
+                    else:
+                        raw_step = -0.045
+                    recent_skip_count += 1
+
+                decay = _compute_temporal_decay(item, now=now)
+                weight_mult = 1.0
+                if item.get("weight") is not None and not isinstance(item.get("weight"), bool):
+                    try:
+                        w_val = float(item["weight"])
+                        if math.isfinite(w_val):
+                            weight_mult = max(0.0, min(2.0, w_val))
+                    except (TypeError, ValueError):
+                        weight_mult = 1.0
+                elif item.get("completion_ratio") is not None and not isinstance(item.get("completion_ratio"), bool):
+                    try:
+                        c_val = float(item["completion_ratio"])
+                        if math.isfinite(c_val):
+                            weight_mult = max(0.1, min(1.5, c_val))
+                    except (TypeError, ValueError):
+                        weight_mult = 1.0
+
+                feat_source = item.get("track_features") if isinstance(item.get("track_features"), Mapping) else item
+                item_vec, item_keys = _extract_16d_update(feat_source)
+                if item_keys:
+                    current_16d = _apply_signal_step(
+                        current_16d,
+                        item_vec,
+                        item_keys,
+                        raw_step * decay * weight_mult,
+                    )
+                    signal_counts[item_sig] = signal_counts.get(item_sig, 0) + 1
+                    history_applied += 1
+
+        current_16d = sanitize_16d_dimensions(current_16d)
+        baseline_16d = sanitize_16d_dimensions(baseline_16d)
+        archetype_name = _classify_archetype(_normalize_feature_dict(current_16d))
+        state_payload = {
+            "user_id": uid,
+            "dimensions": current_16d,
+            "baseline_dimensions": baseline_16d,
+            "archetype_name": archetype_name,
+            "signal_counts": signal_counts,
+            "last_signal_kind": sig_normalized if sig_normalized is not None else signal_kind,
+            "single_skip_damped": single_skip_damped,
+            "history_events_applied": history_applied,
+            "updated_at": now.isoformat() + "Z",
+        }
+
+        saved: Dict[str, Any] = {}
+        persisted = False
+        try:
+            saved = app_database.save_evolving_taste_state(
+                uid,
+                state_payload,
+                source="evolving_taste",
+                db=db,
+            )
+            persisted = True
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("[taste.save_state_failed] user=%s err=%s", uid, exc)
+            db_error = True
+            if db is not None:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+
+        result: Dict[str, Any] = {
+            "user_id": uid,
+            "dimensions": current_16d,
+            "dimensions_16d": dict(current_16d),
+            "baseline_dimensions": baseline_16d,
+            "archetype_name": archetype_name,
+            "version_number": int(saved.get("version_number") or existing.get("version_number") or 0),
+            "signal_counts": signal_counts,
+            "last_signal_kind": state_payload["last_signal_kind"],
+            "single_skip_damped": single_skip_damped,
+            "history_events_applied": history_applied,
+            "has_persisted_profile": persisted or bool(existing["has_persisted_profile"]),
+            "source": "evolving_taste" if persisted else "db_error_fallback",
+            "updated_at": saved.get("created_at") or state_payload["updated_at"],
+            "duplicate_ignored": False,
+        }
+        if db_error:
+            result["db_error"] = True
+        return result
