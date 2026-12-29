@@ -1218,7 +1218,8 @@ class GeminiProviderAdapter:
         self.model: str = (model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
         self.configured_model: str = self.model
         raw_fallback_env = os.getenv("GEMINI_FALLBACK_MODELS") or os.getenv("GEMINI_FALLBACK_MODEL") or ""
-        if raw_fallback_env.strip():
+        self._fallback_models_explicit: bool = bool(raw_fallback_env.strip())
+        if self._fallback_models_explicit:
             self.configured_fallback_models: List[str] = [
                 m.strip() for m in raw_fallback_env.split(",") if m.strip() and m.strip() != self.model
             ]
@@ -1399,7 +1400,7 @@ class GeminiProviderAdapter:
                     break
             if next_model is None:
                 next_model = discovered[0]
-        else:
+        elif self._fallback_models_explicit:
             for cfg_fb in self.configured_fallback_models:
                 if cfg_fb not in self._tried_fallback_models:
                     next_model = cfg_fb

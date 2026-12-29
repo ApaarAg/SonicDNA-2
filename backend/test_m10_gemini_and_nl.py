@@ -209,7 +209,10 @@ def test_rate_limit_retries_up_to_max_retries_then_falls_back(monkeypatch):
     ]
     meta = adapter.generate_playlist_metadata(tracks, {"mood": "calm", "activity": "studying"})
     assert calls["n"] == 3  # 1 initial + 2 retries
-    assert sleeps == [0.25, 0.5]
+    # M11.11: exponential backoff with bounded jitter [0, 0.5 * base]
+    assert len(sleeps) == 2
+    assert 0.25 <= sleeps[0] <= 0.375
+    assert 0.50 <= sleeps[1] <= 0.625
     assert isinstance(meta, PlaylistNarrativeResponse)
     assert set(meta.grounded_track_ids).issubset({"t_1", "t_2"})
     assert adapter.get_usage_logs()[-1].status == "rate_limited"
@@ -246,7 +249,10 @@ def test_timeout_retries_then_falls_back_with_timeout_status(monkeypatch):
         [{"track_id": "t_10", "track_name": "Pulse Runner", "artist_name": "Volt", "genre": "electronic", "provenance": "jamendo_licensed_cc"}],
     )
     assert calls["n"] == 3
-    assert sleeps == [0.1, 0.2]
+    # M11.11: exponential backoff with bounded jitter [0, 0.5 * base]
+    assert len(sleeps) == 2
+    assert 0.10 <= sleeps[0] <= 0.15
+    assert 0.20 <= sleeps[1] <= 0.25
     assert isinstance(narrative, DiscoveryNarrativeResponse)
     assert "Pulse Runner" in narrative.narrative
     assert adapter.get_usage_logs()[-1].status == "timeout"
