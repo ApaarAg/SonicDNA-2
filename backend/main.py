@@ -6,8 +6,10 @@
 import asyncio  # <--- Add this line
 import html
 import inspect
+import ipaddress
 import json
 import logging
+import math
 import base64
 import hashlib
 import hmac
@@ -31,10 +33,11 @@ from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, HTTPException, BackgroundTasks, Query, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from groq import Groq
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Load environment variables first. Try .env then .ENV in backend/
 # instead of relying on the process working directory.
@@ -4287,6 +4290,25 @@ def get_health_report(request: Request):
 # ERROR HANDLERS
 # ════════════════════════════════════════════
 
+def _sanitize_json_safe(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else str(obj)
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_safe(v) for v in obj]
+    return obj
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(request, exc: RequestValidationError):
+    """Return 422 JSON even when request payloads contain non-JSON-compliant floats like NaN/Infinity."""
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _sanitize_json_safe(exc.errors())},
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request, exc):
     """Global exception handler for unhandled errors."""
@@ -7728,25 +7750,46 @@ _YOUTUBE_DISALLOWED_HOSTS = (
 
 
 class IntelligenceRecommendPayload(BaseModel):
-    mode: str = "for_you"
-    region: str = "IN"
-    query: Optional[str] = None
-    exploration_ratio: float = Field(default=0.35, ge=0.0, le=1.0)
-    exclude_track_ids: Optional[List[str]] = None
-    seed_track_id: Optional[str] = None
+    mode: str = Field(default="for_you", min_length=1, max_length=64)
+    region: str = Field(default="IN", min_length=2, max_length=32)
+    query: Optional[str] = Field(default=None, max_length=500)
+    exploration_ratio: float = Field(default=0.35, ge=0.0, le=1.0, allow_inf_nan=False)
+    exclude_track_ids: Optional[List[str]] = Field(default=None, max_length=200)
+    seed_track_id: Optional[str] = Field(default=None, max_length=200)
     limit: int = Field(default=12, ge=1, le=50)
-    session_token: Optional[str] = None
+    session_token: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("exploration_ratio")
+    @classmethod
+    def _validate_exploration_ratio(cls, v: float) -> float:
+        if not math.isfinite(v):
+            raise ValueError("exploration_ratio must be a finite number between 0.0 and 1.0")
+        return float(v)
+
+    @field_validator("exclude_track_ids")
+    @classmethod
+    def _validate_exclude_track_ids(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        cleaned: List[str] = []
+        for item in v:
+            s = str(item or "").strip()
+            if len(s) > 200:
+                raise ValueError("exclude_track_ids entries must be at most 200 characters")
+            if s:
+                cleaned.append(s)
+        return cleaned
 
 
 class IntelligenceAudioAnalyzePayload(BaseModel):
-    track_path: Optional[str] = None
-    file_path: Optional[str] = None
-    audio_url: Optional[str] = None
-    url: Optional[str] = None
-    track_id: Optional[str] = None
-    license_id: Optional[str] = None
-    source_id: Optional[str] = None
-    session_token: Optional[str] = None
+    track_path: Optional[str] = Field(default=None, max_length=1024)
+    file_path: Optional[str] = Field(default=None, max_length=1024)
+    audio_url: Optional[str] = Field(default=None, max_length=2048)
+    url: Optional[str] = Field(default=None, max_length=2048)
+    track_id: Optional[str] = Field(default=None, max_length=256)
+    license_id: Optional[str] = Field(default=None, max_length=128)
+    source_id: Optional[str] = Field(default=None, max_length=128)
+    session_token: Optional[str] = Field(default=None, max_length=512)
 
 
 def _call_with_supported_kwargs(fn: Any, **kwargs: Any) -> Any:
@@ -7781,20 +7824,55 @@ def _filter_excluded_tracks(tracks: List[Dict[str, Any]], exclude_ids: Sequence[
     return out
 
 
+_SPOTIFY_DISALLOWED_HOSTS = (
+    "spotify.com",
+    "open.spotify.com",
+    "api.spotify.com",
+    "scdn.co",
+    "p.scdn.co",
+)
+
+
 def _is_youtube_or_unsafe_url(target: str) -> Optional[str]:
-    """Return a rejection reason if `target` is a YouTube URL or unsafe external URL."""
+    """Return a rejection reason if `target` is a YouTube/Spotify URL, unsafe scheme, or SSRF target."""
     raw = str(target or "").strip()
     if not raw:
         return "Audio target path or URL is required."
+    if raw.lower().startswith("spotify:"):
+        return "Spotify URIs are never extracted or analyzed for raw audio."
     parsed = urlparse(raw)
     scheme = (parsed.scheme or "").lower()
+    if "://" in raw or scheme in ("data", "javascript", "vbscript", "file", "ftp", "gopher", "smb"):
+        if scheme not in ("http", "https"):
+            return "Only local audio files or verified http(s) URLs are permitted."
     if scheme not in ("http", "https"):
         return None
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().strip(".")
+    if not host:
+        return "Invalid URL host."
     if any(host == h or host.endswith(f".{h}") for h in _YOUTUBE_DISALLOWED_HOSTS):
         return "YouTube URLs are never extracted or analyzed for raw audio."
-    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.startswith("169.254.") or host.startswith("10.") or host.startswith("192.168."):
+    if any(host == h or host.endswith(f".{h}") for h in _SPOTIFY_DISALLOWED_HOSTS):
+        return "Spotify URLs are never extracted or analyzed for raw audio."
+    if (
+        host in ("localhost", "localhost.localdomain", "metadata.google.internal")
+        or host.endswith((".local", ".internal", ".localhost"))
+        or host.isdigit()
+    ):
         return "Private or loopback URLs are not permitted."
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        ):
+            return "Private or loopback URLs are not permitted."
+    except ValueError:
+        pass
     return None
 
 
@@ -7957,9 +8035,9 @@ def get_intelligence_profile(
             if isinstance(prof, dict) and prof:
                 return {
                     "ok": True,
-                    "user_id": user_id,
                     "source": "evolving_taste_profile",
                     **prof,
+                    "user_id": user_id,
                 }
     except Exception:
         pass
@@ -8058,15 +8136,20 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
             raise
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not analyze audio URL.")
 
     # Local file resolution
+    real_audio_root = (BASE_DIR.parent / "frontend" / "real-audio").resolve()
     if target.startswith("/real-audio/"):
         resolved = (BASE_DIR.parent / "frontend" / target.lstrip("/")).resolve()
+        if not resolved.is_relative_to(real_audio_root):
+            raise HTTPException(status_code=400, detail="Invalid local audio path.")
     else:
         resolved = Path(target).resolve()
 
     if not resolved.exists() or not resolved.is_file():
-        raise HTTPException(status_code=400, detail=f"Local audio file not found: {target}")
+        raise HTTPException(status_code=400, detail="Local audio file not found.")
 
     if callable(analyze_fn):
         try:
@@ -8088,6 +8171,15 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
             raise
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not analyze audio file.")
+
+    allowed_roots = (
+        (BASE_DIR / "data").resolve(),
+        real_audio_root,
+    )
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=400, detail="Audio path is outside permitted local audio directories.")
 
     extract_fn = getattr(afe_mod, "extract_audio_features", None) if afe_mod is not None else None
     if not callable(extract_fn):
@@ -8095,8 +8187,8 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
 
     try:
         features = extract_fn(resolved)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Could not analyze audio file: {exc}")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not analyze audio file.")
 
     return {
         "ok": True,

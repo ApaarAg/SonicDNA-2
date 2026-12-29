@@ -4364,9 +4364,9 @@ as you."></h2>
 
         <div class="flex items-center gap-2.5 rounded-full border border-white/12 bg-white/[0.03] px-3.5 py-1.5">
           <span class="mono text-[9px] tracking-[0.16em] text-indigo-200/80 uppercase">Familiar</span>
-          <input id="intel-exploration-slider" type="range" min="0" max="100" value="35" step="5" aria-label="Familiar vs Discovery balance" class="w-24 sm:w-28 accent-violet-400 cursor-pointer h-1" />
+          <input id="intel-exploration-slider" type="range" min="0" max="100" value="35" step="5" aria-label="Familiar vs Discovery balance" aria-valuetext="Balanced (35%)" class="w-24 sm:w-28 accent-violet-400 cursor-pointer h-1" />
           <span class="mono text-[9px] tracking-[0.16em] text-pink-200/85 uppercase">Discovery</span>
-          <span id="intel-exploration-label" class="mono text-[9px] tracking-[0.12em] text-violet-200 tabular-nums ml-1">35%</span>
+          <span id="intel-exploration-label" aria-live="polite" class="mono text-[9px] tracking-[0.12em] text-violet-200 tabular-nums ml-1 whitespace-nowrap">Balanced (35%)</span>
         </div>
       </div>
 
@@ -9621,12 +9621,13 @@ in the songs."></h2>
     const msgs = {
       notReady: 'Complete the calibration to load your personalized genome recommendations, or explore the Verified Real Catalog above.',
       failed:   'Could not reach the genome engine. Please try again in a moment.',
+      unavailable: 'Discovery feed is temporarily unavailable. Try switching feed modes or retrying in a moment.',
       noResults: 'No tracks found for your genome profile yet. Try retaking the calibration.',
       noPlayableFilter: 'No verified playable tracks match your current filter — showing metadata-only references separately without fake playback.',
     };
     const displayMsg = customMessage || msgs[reason] || msgs.failed;
     grid.innerHTML = `
-      <div class="col-span-full flex flex-col items-center justify-center py-16 gap-5 text-center">
+      <div role="status" aria-live="polite" class="col-span-full flex flex-col items-center justify-center py-16 gap-5 text-center">
         <div class="w-14 h-14 rounded-full border border-white/10 bg-white/[0.03] flex items-center justify-center">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.3)" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
         </div>
@@ -10506,7 +10507,8 @@ in the songs."></h2>
     }
     sonicState.activeFeedMode = cleanMode;
     const sliderEl = document.getElementById('intel-exploration-slider');
-    const explorationRatio = sliderEl ? Math.max(0, Math.min(1, Number(sliderEl.value || 35) / 100)) : 0.35;
+    const rawSlider = sliderEl ? Number(sliderEl.value) : 35;
+    const explorationRatio = Number.isFinite(rawSlider) ? Math.max(0, Math.min(1, rawSlider / 100)) : 0.35;
     sonicState.explorationRatio = explorationRatio;
     try {
       const token = await ensureSessionTokenSafe().catch(() => null);
@@ -12434,7 +12436,12 @@ in the songs."></h2>
     if (intelSliderEl && !intelSliderEl.dataset.wired) {
       intelSliderEl.dataset.wired = '1';
       const syncIntelLabel = () => {
-        if (intelLabelEl) intelLabelEl.textContent = `${Math.round(Number(intelSliderEl.value || 35))}%`;
+        const rawVal = Number(intelSliderEl.value);
+        const pct = Number.isFinite(rawVal) ? Math.max(0, Math.min(100, Math.round(rawVal))) : 35;
+        const modeText = pct <= 30 ? 'Familiar Focus' : (pct >= 70 ? 'Discovery Focus' : 'Balanced');
+        const labelText = `${modeText} (${pct}%)`;
+        if (intelLabelEl) intelLabelEl.textContent = labelText;
+        intelSliderEl.setAttribute('aria-valuetext', labelText);
       };
       syncIntelLabel();
       intelSliderEl.addEventListener('input', syncIntelLabel);
