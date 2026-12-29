@@ -13,6 +13,7 @@ Provides a unified, strictly capability-separated abstraction over:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import threading
@@ -109,7 +110,7 @@ _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 _SECRET_KV_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(key|client_id|api_key|token|secret|password|authorization)=([^&\s]+)",
+    r"(?<![A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:key|client_id|token|secret|password|authorization))=([^&\s]+)",
     re.IGNORECASE,
 )
 _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", re.IGNORECASE)
@@ -571,11 +572,11 @@ def _normalize_text(value: Any) -> str:
 
 def _parse_duration_sec(value: Any) -> Optional[float]:
     """Parse numeric seconds or 'MM:SS' / 'HH:MM:SS' duration strings."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         val = float(value)
-        return val if val >= 0 else None
+        return val if (math.isfinite(val) and val >= 0) else None
     text = str(value).strip()
     if not text:
         return None
@@ -597,10 +598,10 @@ def _extract_artwork_url(item: Dict[str, Any]) -> Optional[str]:
         best = thumbs[-1]
         if isinstance(best, dict):
             url = str(best.get("url") or "").strip()
-            if url.startswith(("http://", "https://")):
+            if _is_valid_http_url(url):
                 return url
     url = str(item.get("artwork_url") or item.get("image") or "").strip()
-    return url if url.startswith(("http://", "https://")) else None
+    return url if _is_valid_http_url(url) else None
 
 
 def _extract_artists_str(item: Dict[str, Any]) -> str:
@@ -816,11 +817,12 @@ class YouTubeEmbedPlaybackAdapter(BaseMusicProvider):
             if resp.status_code == 200:
                 result["embeddable"] = True
                 try:
-                    result["oembed"] = resp.json()
+                    parsed_oembed = resp.json()
+                    result["oembed"] = parsed_oembed if isinstance(parsed_oembed, dict) else None
                 except Exception:
                     result["oembed"] = None
         except Exception as exc:
-            logger.debug("YouTube oEmbed check failed for %s: %s", vid, exc)
+            logger.debug("YouTube oEmbed check failed for %s: %s", vid, _redact_error_text(exc))
 
         if self._cache_ttl_sec > 0:
             with self._lock:
@@ -868,7 +870,7 @@ class YouTubeEmbedPlaybackAdapter(BaseMusicProvider):
 
 def _parse_release_year(value: Any) -> Optional[int]:
     """Extract a 4-digit release year from an int, date string, or ISO timestamp."""
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value if 1900 <= value <= 2100 else None
@@ -995,7 +997,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
 
         snippet = item.get("snippet") if isinstance(item.get("snippet"), dict) else {}
         title = str(snippet.get("title") or "").strip()
-        if not video_id or not title:
+        if not _VIDEO_ID_RE.match(video_id) or not title:
             return None
 
         artist_name = str(snippet.get("channelTitle") or "Unknown Artist").strip() or "Unknown Artist"
@@ -1070,7 +1072,11 @@ class YouTubeDataV3Provider(BaseMusicProvider):
         **kwargs: Any,
     ) -> List[ProviderTrack]:
         """Search YouTube Data API v3 music videos (`videoCategoryId=10`)."""
-        if not self._api_key or limit <= 0:
+        try:
+            safe_limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        if not self._api_key or safe_limit <= 0:
             return []
 
         q = str(query or "").strip()
@@ -1086,7 +1092,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
             "part": "snippet",
             "type": "video",
             "videoCategoryId": "10",
-            "maxResults": min(max(1, int(limit)), 50),
+            "maxResults": min(max(1, safe_limit), 50),
             "order": safe_order,
             "videoEmbeddable": str(video_embeddable or "true"),
         }
@@ -1120,13 +1126,19 @@ class YouTubeDataV3Provider(BaseMusicProvider):
             logger.warning("YouTube Data v3 search failed for %r: %s", q, _redact_error_text(exc))
             return []
 
+        if not isinstance(payload, dict):
+            return []
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list):
+            return []
+
         results: List[ProviderTrack] = []
-        for item in payload.get("items") or []:
+        for item in raw_items:
             if isinstance(item, dict):
                 track = self._normalize_v3_item(item, order=safe_order, verify_embed=verify_embed)
                 if track is not None:
                     results.append(track)
-            if len(results) >= limit:
+            if len(results) >= safe_limit:
                 break
         return results
 
@@ -1361,7 +1373,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
     ) -> Optional[ProviderTrack]:
         video_id = str(item.get("videoId") or "").strip()
         title = str(item.get("title") or "").strip()
-        if not video_id or not title:
+        if not _VIDEO_ID_RE.match(video_id) or not title:
             return None
 
         playback = self._embed_adapter.resolve_playback(video_id, verify_embed=verify_embed)
@@ -1435,22 +1447,29 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
     ) -> List[ProviderTrack]:
         """Search YouTube Music discovery catalog without extracting audio streams."""
         q = str(query or "").strip()
-        if not q or limit <= 0:
+        try:
+            safe_limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        if not q or safe_limit <= 0:
             return []
         try:
-            raw = self._get_client().search(q, filter=filter, limit=limit)
+            raw = self._get_client().search(q, filter=filter, limit=safe_limit)
         except Exception as exc:
-            logger.warning("YTMusic search failed for %r: %s", q, exc)
+            logger.warning("YTMusic search failed for %r: %s", q, _redact_error_text(exc))
+            return []
+
+        if not isinstance(raw, (list, tuple)):
             return []
 
         results: List[ProviderTrack] = []
-        for item in raw or []:
+        for item in raw:
             if not isinstance(item, dict):
                 continue
             track = self._normalize_yt_track(item, verify_embed=verify_embed)
             if track is not None:
                 results.append(track)
-            if len(results) >= limit:
+            if len(results) >= safe_limit:
                 break
         return results
 
@@ -1463,7 +1482,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             data = self._get_client().get_artist(bid)
             return data if isinstance(data, dict) else None
         except Exception as exc:
-            logger.warning("YTMusic get_artist failed for %r: %s", bid, exc)
+            logger.warning("YTMusic get_artist failed for %r: %s", bid, _redact_error_text(exc))
             return None
 
     def get_similar_tracks(
@@ -1475,17 +1494,23 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
     ) -> List[ProviderTrack]:
         """Fetch related/radio tracks via `get_watch_playlist`."""
         vid = str(video_id or "").strip()
-        if not vid or limit <= 0:
+        try:
+            safe_limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        if not vid or safe_limit <= 0:
             return []
         try:
-            data = self._get_client().get_watch_playlist(videoId=vid, limit=limit + 1)
+            data = self._get_client().get_watch_playlist(videoId=vid, limit=safe_limit + 1)
         except Exception as exc:
-            logger.warning("YTMusic get_similar_tracks failed for %r: %s", vid, exc)
+            logger.warning("YTMusic get_similar_tracks failed for %r: %s", vid, _redact_error_text(exc))
             return []
 
         raw_tracks = data.get("tracks") if isinstance(data, dict) else None
+        if not isinstance(raw_tracks, (list, tuple)):
+            return []
         results: List[ProviderTrack] = []
-        for item in raw_tracks or []:
+        for item in raw_tracks:
             if not isinstance(item, dict):
                 continue
             if str(item.get("videoId") or "").strip() == vid:
@@ -1493,7 +1518,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             track = self._normalize_yt_track(item, verify_embed=verify_embed)
             if track is not None:
                 results.append(track)
-            if len(results) >= limit:
+            if len(results) >= safe_limit:
                 break
         return results
 
@@ -1503,7 +1528,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         try:
             raw = self._get_client().get_charts(country=region)
         except Exception as exc:
-            logger.warning("YTMusic get_charts failed for %r: %s", region, exc)
+            logger.warning("YTMusic get_charts failed for %r: %s", region, _redact_error_text(exc))
             return {"country": region, "tracks": [], "artists": [], "raw_sections": {}}
 
         if not isinstance(raw, dict):
@@ -1512,12 +1537,13 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         normalized_tracks: List[Dict[str, Any]] = []
         for section_key in ("songs", "videos", "trending"):
             section = raw.get(section_key)
-            items = section.get("items") if isinstance(section, dict) else None
-            total_items = len(items) if isinstance(items, list) and items else 20
-            for idx, item in enumerate(items or [], start=1):
+            raw_items = section.get("items") if isinstance(section, dict) else None
+            items = raw_items if isinstance(raw_items, list) else []
+            total_items = len(items) if items else 20
+            for idx, item in enumerate(items, start=1):
                 if isinstance(item, dict):
                     raw_rank = item.get("rank")
-                    pos = int(raw_rank) if isinstance(raw_rank, int) and raw_rank > 0 else idx
+                    pos = int(raw_rank) if isinstance(raw_rank, int) and not isinstance(raw_rank, bool) and raw_rank > 0 else idx
                     pop_score = round(max(0.1, 1.0 - (pos - 1) / max(total_items, 20)), 4)
                     tier = "currently_trending" if section_key in {"songs", "trending"} else "recently_popular"
                     track = self._normalize_yt_track(
@@ -1531,7 +1557,8 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
                         normalized_tracks.append(track.to_dict())
 
         artists_section = raw.get("artists")
-        artists = artists_section.get("items", []) if isinstance(artists_section, dict) else []
+        raw_artists = artists_section.get("items", []) if isinstance(artists_section, dict) else []
+        artists = raw_artists if isinstance(raw_artists, list) else []
         return {
             "country": region,
             "tracks": normalized_tracks,
@@ -1545,7 +1572,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             data = self._get_client().get_mood_categories()
             return data if isinstance(data, dict) else {}
         except Exception as exc:
-            logger.warning("YTMusic get_mood_categories failed: %s", exc)
+            logger.warning("YTMusic get_mood_categories failed: %s", _redact_error_text(exc))
             return {}
 
 
@@ -1699,14 +1726,19 @@ class JamendoProvider(BaseMusicProvider):
         if not self._client_id:
             return []
         q = str(query or "").strip()
-        if not q or limit <= 0:
+        try:
+            safe_limit = int(limit)
+            safe_offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            return []
+        if not q or safe_limit <= 0:
             return []
 
         params = {
             "client_id": self._client_id,
             "format": "json",
-            "limit": min(int(limit), 50),
-            "offset": max(0, int(offset)),
+            "limit": min(safe_limit, 50),
+            "offset": safe_offset,
             "search": q,
             "include": "musicinfo",
         }
@@ -1727,13 +1759,19 @@ class JamendoProvider(BaseMusicProvider):
             logger.warning("Jamendo search failed for %r: %s", q, _redact_error_text(exc))
             return []
 
+        if not isinstance(payload, dict):
+            return []
+        raw_results = payload.get("results")
+        if not isinstance(raw_results, list):
+            return []
+
         results: List[ProviderTrack] = []
-        for item in payload.get("results") or []:
+        for item in raw_results:
             if isinstance(item, dict):
                 track = self._normalize_jamendo_track(item)
                 if track is not None:
                     results.append(track)
-        return results[:limit]
+        return results[:safe_limit]
 
 
 class ProviderRegistry:
@@ -2157,7 +2195,7 @@ class AdaptiveQueryRouter:
                     tracks = provider.search(queries[1], limit=fetch_limit, **kwargs)
                 latency_ms = (time.monotonic() - start) * 1000.0
                 self.health_tracker.record_success(pid, latency_ms=latency_ms)
-                return list(tracks)
+                return list(tracks) if tracks else []
             except Exception as exc:
                 last_exc = exc
                 if attempt + 1 < attempts and self._is_transient_error(exc):
