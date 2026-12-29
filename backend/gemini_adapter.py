@@ -24,6 +24,7 @@ import copy
 import json
 import logging
 import os
+import random
 import re
 import time
 from collections import deque
@@ -584,6 +585,43 @@ def _classify_error(exc: Exception) -> Tuple[str, bool, str]:
         return ("error", True, str(code) if code is not None else "transient_error")
 
     return ("error", False, str(code) if code is not None else type(exc).__name__)
+
+
+def _extract_retry_after_seconds(exc: Exception, max_cap: float = 5.0) -> Optional[float]:
+    """Safely parse numeric Retry-After header from an exception/response, clamped to [0, max_cap]."""
+    for holder in (exc, getattr(exc, "response", None)):
+        if holder is None:
+            continue
+        headers = getattr(holder, "headers", None)
+        if not headers or not hasattr(headers, "get"):
+            continue
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+        if raw is None:
+            continue
+        try:
+            val = float(str(raw).strip())
+            if val >= 0.0:
+                return min(val, max_cap)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _extract_request_id(exc: Exception) -> Optional[str]:
+    """Extract a safe diagnostic Google/HTTP request ID header without exposing payloads."""
+    for holder in (exc, getattr(exc, "response", None)):
+        if holder is None:
+            continue
+        headers = getattr(holder, "headers", None)
+        if not headers or not hasattr(headers, "get"):
+            continue
+        for key in ("x-goog-request-id", "X-Goog-Request-Id", "x-request-id", "X-Request-Id"):
+            val = headers.get(key)
+            if val:
+                cleaned = re.sub(r"[^A-Za-z0-9_.:-]", "", str(val).strip())
+                if cleaned:
+                    return cleaned[:128]
+    return None
 
 
 def _is_retryable_error(exc: Exception) -> bool:
@@ -1179,6 +1217,15 @@ class GeminiProviderAdapter:
         )
         self.model: str = (model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
         self.configured_model: str = self.model
+        raw_fallback_env = os.getenv("GEMINI_FALLBACK_MODELS") or os.getenv("GEMINI_FALLBACK_MODEL") or ""
+        if raw_fallback_env.strip():
+            self.configured_fallback_models: List[str] = [
+                m.strip() for m in raw_fallback_env.split(",") if m.strip() and m.strip() != self.model
+            ]
+        else:
+            self.configured_fallback_models = [
+                m for m in ("gemini-3.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash") if m != self.model
+            ]
         self._tried_fallback_models: set[str] = {self.model}
 
         raw_timeout = timeout_seconds if timeout_seconds is not None else os.getenv("GEMINI_TIMEOUT_SECONDS", "12.0")
@@ -1189,7 +1236,7 @@ class GeminiProviderAdapter:
 
         raw_retries = max_retries if max_retries is not None else os.getenv("GEMINI_MAX_RETRIES", "2")
         try:
-            self.max_retries: int = max(0, int(raw_retries))
+            self.max_retries: int = min(2, max(0, int(raw_retries)))
         except (TypeError, ValueError):
             self.max_retries = 2
 
@@ -1197,6 +1244,8 @@ class GeminiProviderAdapter:
         self.usage_logs: Deque[UsageLogEntry] = deque(maxlen=500)
         self.client = client
         self.last_error_code: Optional[str] = None
+        self.last_request_id: Optional[str] = None
+        self.last_responding_model: Optional[str] = None
 
         if self.client is not None:
             self.auth_status: str = "configured_unverified"
@@ -1310,25 +1359,63 @@ class GeminiProviderAdapter:
         )
         return sorted_models
 
-    def _try_switch_model_on_404(self, exc: Exception) -> bool:
-        """If the configured model returns HTTP 404 (or a fallback model hits 429/503/504), switch to the next available model."""
+    def _compute_backoff_seconds(self, attempt: int, exc: Optional[Exception] = None) -> float:
+        """Compute bounded exponential backoff with jitter, honoring Retry-After when available."""
+        if exc is not None:
+            retry_after = _extract_retry_after_seconds(exc)
+            if retry_after is not None:
+                return retry_after
+        if self.retry_backoff_seconds <= 0.0:
+            return 0.0
+        base = self.retry_backoff_seconds * (2 ** max(0, attempt))
+        jitter = random.uniform(0.0, self.retry_backoff_seconds * 0.5)
+        return min(5.0, base + jitter)
+
+    def _try_switch_model_on_404(self, exc: Exception, *, allow_transient: bool = False) -> bool:
+        """
+        Switch to the next available configured/discovered model on HTTP 404,
+        or on retryable availability failures (429, 500, 502, 503, 504) when
+        `allow_transient=True` (after exhausting retries on the current model).
+        Never switches on permanent 400/401/403 errors.
+        """
         code = _extract_status_code(exc)
+        status_label, _, _ = _classify_error(exc)
+        if status_label == "auth_error" or code in (400, 401, 403):
+            return False
         in_fallback = self.model != self.configured_model
-        if code != 404 and not (in_fallback and code in (429, 503, 504)):
+        is_transient = code in (429, 500, 502, 503, 504) or status_label in ("rate_limited", "timeout")
+        if code != 404 and not (allow_transient and is_transient) and not (in_fallback and is_transient):
             return False
+
         self._tried_fallback_models.add(self.model)
-        candidates = self._discover_fallback_models()
-        if not candidates:
+        discovered = self._discover_fallback_models()
+        # Prefer explicitly configured fallback models verified in discovered list (when list is available)
+        next_model: Optional[str] = None
+        if discovered:
+            disc_set = set(discovered)
+            for cfg_fb in self.configured_fallback_models:
+                if cfg_fb in disc_set and cfg_fb not in self._tried_fallback_models:
+                    next_model = cfg_fb
+                    break
+            if next_model is None:
+                next_model = discovered[0]
+        else:
+            for cfg_fb in self.configured_fallback_models:
+                if cfg_fb not in self._tried_fallback_models:
+                    next_model = cfg_fb
+                    break
+        if not next_model:
             return False
+
         previous = self.model
-        next_model = candidates[0]
         self.model = next_model
         self._tried_fallback_models.add(next_model)
         logger.warning(
-            "gemini_model_fallback code=%s from_model=%s to_model=%s",
-            code,
+            "gemini_model_fallback code=%s from_model=%s to_model=%s request_id=%s",
+            code or status_label,
             previous,
             next_model,
+            _extract_request_id(exc) or "none",
         )
         return True
 
@@ -1360,7 +1447,9 @@ class GeminiProviderAdapter:
 
         started = time.perf_counter()
         last_error_exc: Optional[Exception] = None
-        for _ in range(4):
+        attempt = 0
+        model_switches = 0
+        for _ in range(8):
             try:
                 response = self._invoke_with_timeout(
                     prompt='Respond with JSON matching {"ok": true, "status": "ping"}.',
@@ -1376,6 +1465,7 @@ class GeminiProviderAdapter:
                 p_tok, o_tok = _extract_token_counts(response)
                 self.auth_status = "verified"
                 self.last_error_code = None
+                self.last_responding_model = self.model
                 self._record_usage(
                     task="verify_live_connectivity",
                     prompt_tokens=p_tok,
@@ -1388,8 +1478,10 @@ class GeminiProviderAdapter:
                     "status": "verified",
                     "model": self.model,
                     "configured_model": self.configured_model,
+                    "fallback_used": self.model != self.configured_model,
                     "latency_ms": round(latency_ms, 2),
                     "error_code": None,
+                    "request_id": None,
                 }
             except ValueError:
                 latency_ms = (time.perf_counter() - started) * 1000.0
@@ -1408,11 +1500,26 @@ class GeminiProviderAdapter:
                     "configured_model": self.configured_model,
                     "latency_ms": round(latency_ms, 2),
                     "error_code": self.last_error_code,
+                    "request_id": self.last_request_id,
                 }
             except Exception as exc:
                 last_error_exc = exc
-                if self._try_switch_model_on_404(exc):
+                self.last_request_id = _extract_request_id(exc)
+                status_label, retryable, _ = _classify_error(exc)
+                if _extract_status_code(exc) == 404 and model_switches < 2:
+                    if self._try_switch_model_on_404(exc, allow_transient=False):
+                        model_switches += 1
+                        attempt = 0
+                        continue
+                if retryable and attempt < self.max_retries:
+                    time.sleep(self._compute_backoff_seconds(attempt, exc))
+                    attempt += 1
                     continue
+                if retryable and model_switches < 2:
+                    if self._try_switch_model_on_404(exc, allow_transient=True):
+                        model_switches += 1
+                        attempt = 0
+                        continue
                 break
 
         assert last_error_exc is not None
@@ -1570,6 +1677,7 @@ class GeminiProviderAdapter:
                 p_tok, o_tok = _extract_token_counts(response)
                 self.auth_status = "verified"
                 self.last_error_code = None
+                self.last_responding_model = self.model
                 self._record_usage(
                     task=task,
                     prompt_tokens=p_tok,
@@ -1585,15 +1693,21 @@ class GeminiProviderAdapter:
                 last_error_code = "validation_error"
                 break
             except Exception as exc:
-                if model_switches < 3 and self._try_switch_model_on_404(exc):
+                self.last_request_id = _extract_request_id(exc)
+                if _extract_status_code(exc) == 404 and model_switches < 2 and self._try_switch_model_on_404(exc, allow_transient=False):
                     model_switches += 1
+                    attempt = 0
                     continue
                 status_label, retryable, err_code = _classify_error(exc)
                 last_status = status_label
                 last_error_code = err_code
                 if retryable and attempt < self.max_retries:
-                    time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+                    time.sleep(self._compute_backoff_seconds(attempt, exc))
                     attempt += 1
+                    continue
+                if retryable and model_switches < 2 and self._try_switch_model_on_404(exc, allow_transient=True):
+                    model_switches += 1
+                    attempt = 0
                     continue
                 break
 

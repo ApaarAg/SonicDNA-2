@@ -140,7 +140,9 @@ jobs:
           SONICDNA_ALLOW_SQLITE_PERSISTENCE: "1"
           SONICDNA_RUN_LIVE_GEMINI: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          GEMINI_FALLBACK_MODELS: ${{ vars.GEMINI_FALLBACK_MODELS || 'gemini-3.5-flash,gemini-2.5-flash-lite,gemini-2.5-flash' }}
+          GEMINI_MAX_RETRIES: "2"
         run: |
           pytest -v -rs test_m10_gemini_live.py
 
