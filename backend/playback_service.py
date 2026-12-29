@@ -35,12 +35,14 @@ import math
 import re
 import socket
 import threading
+import time
+import unicodedata
 import wave
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, quote_plus, unquote, urlsplit
 
 import numpy as np
 
@@ -62,6 +64,20 @@ PLAYABLE_STATES: frozenset[str] = frozenset({
     "verified_playable",
     "verified_preview_only",
 })
+
+# M11.9 canonical playability statuses for playback reliability & recovery.
+PLAYABILITY_STATUSES: Tuple[str, ...] = (
+    "playable",
+    "metadata_only",
+    "unavailable",
+    "embedding_restricted",
+    "region_restricted",
+    "verification_pending",
+    "provider_error",
+)
+
+# Strict 11-character YouTube video ID pattern.
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 ALLOWED_PLAYABLE_LICENSES: frozenset[str] = frozenset({
     "CC0-1.0",
@@ -1223,4 +1239,569 @@ def select_playback_route(
         "source_id": source_id,
         "license_id": license_id,
         "error_reason": "no_eligible_playback_route",
+    }
+
+
+# ---------------------------------------------------------------------------
+# M11.9: Playback Failure Classification, Identity Verification & Safe Recovery
+# ---------------------------------------------------------------------------
+
+_YOUTUBE_ERROR_CODE_MAP: Dict[int, Tuple[str, str]] = {
+    2: ("unavailable", "invalid_video_id"),
+    5: ("provider_error", "html5_player_error"),
+    100: ("unavailable", "video_not_found_or_private"),
+    101: ("embedding_restricted", "embedding_disabled_by_owner"),
+    150: ("embedding_restricted", "embedding_disabled_by_owner"),
+}
+
+_REGION_ERROR_MARKERS: Tuple[str, ...] = (
+    "region_restricted",
+    "region",
+    "geo_blocked",
+    "geo-block",
+    "geoblock",
+    "geo block",
+    "geo restricted",
+    "geo-restricted",
+    "country",
+    "territory",
+    "blocked in your",
+    "not available in your",
+)
+
+_PROVIDER_TIMEOUT_MARKERS: Tuple[str, ...] = (
+    "timeout",
+    "timed out",
+    "time out",
+)
+
+_PROVIDER_NETWORK_MARKERS: Tuple[str, ...] = (
+    "network",
+    "connection",
+    "connect error",
+    "dns",
+    "offline",
+    "rate limit",
+    "too many requests",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "html5",
+    "provider_error",
+    "502",
+    "503",
+    "504",
+)
+
+_EMBED_ERROR_MARKERS: Tuple[str, ...] = (
+    "embedding_restricted",
+    "embedding_disabled",
+    "embed disabled",
+    "embedding disabled",
+    "playback on other websites",
+    "not allowed to be embedded",
+)
+
+_UNAVAILABLE_ERROR_MARKERS: Tuple[str, ...] = (
+    "video_not_found",
+    "not found",
+    "private",
+    "deleted",
+    "removed",
+    "invalid_video_id",
+    "unavailable",
+)
+
+_IDENTITY_STOPWORDS: frozenset[str] = frozenset({
+    "the",
+    "a",
+    "an",
+    "and",
+    "of",
+    "to",
+    "in",
+    "for",
+    "on",
+    "with",
+    "feat",
+    "ft",
+    "featuring",
+    "x",
+    "vs",
+    "by",
+    "official",
+    "video",
+    "audio",
+    "music",
+    "lyric",
+    "lyrics",
+    "hd",
+    "hq",
+    "4k",
+    "topic",
+    "vevo",
+    "version",
+    "edit",
+    "remaster",
+    "remastered",
+    "deluxe",
+    "explicit",
+    "clean",
+    "single",
+    "album",
+    "radio",
+})
+
+_IDENTITY_DISQUALIFYING_PHRASES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("karaoke", re.compile(r"\bkaraoke\b", re.I)),
+    ("cover", re.compile(r"\bcover(?:ed)?\b", re.I)),
+    ("reaction", re.compile(r"\breact(?:ion|s|ing)?\b", re.I)),
+    ("type_beat", re.compile(r"\btype\s*beat\b", re.I)),
+    ("parody", re.compile(r"\bparody\b", re.I)),
+    ("tribute", re.compile(r"\btribute\b", re.I)),
+    ("nightcore", re.compile(r"\bnightcore\b", re.I)),
+    ("backing_track", re.compile(r"\bbacking\s+track\b", re.I)),
+    ("tutorial", re.compile(r"\btutorial\b", re.I)),
+)
+
+_EDITION_NOISE_RE = re.compile(
+    r"[\(\[]\s*(?:official(?:\s+(?:music|lyric|audio))?\s*(?:video|audio)?|"
+    r"lyric(?:s)?\s*(?:video)?|"
+    r"remaster(?:ed)?(?:\s+\d{4})?|"
+    r"\d{4}\s+remaster(?:ed)?|"
+    r"hd|hq|4k|explicit|clean|single\s+version|album\s+version|"
+    r"(?:feat|ft|featuring)\.?\s+[^\]\)]+|"
+    r"audio|visualizer)\s*[\)\]]",
+    re.I,
+)
+
+_RECOVERABLE_STATUSES: frozenset[str] = frozenset({
+    "embedding_restricted",
+    "unavailable",
+    "region_restricted",
+    "provider_error",
+})
+
+MAX_RECOVERY_ATTEMPTS = 3
+
+
+def is_valid_youtube_video_id(video_id: Any) -> bool:
+    """Return True iff `video_id` is a strict 11-character YouTube video ID."""
+    if not isinstance(video_id, str):
+        return False
+    return bool(YOUTUBE_VIDEO_ID_RE.match(video_id.strip()))
+
+
+def _extract_youtube_video_id(value: Optional[str]) -> Optional[str]:
+    """
+    Extract and strictly validate an 11-character YouTube video ID from a raw ID,
+    `/embed/{id}`, `watch?v={id}`, or `youtu.be/{id}` URL.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if is_valid_youtube_video_id(raw):
+        return raw
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    path = parsed.path or ""
+    if host in {"youtu.be", "www.youtu.be"}:
+        candidate = path.strip("/").split("/", 1)[0]
+        return candidate if is_valid_youtube_video_id(candidate) else None
+    if host in {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "www.music.youtube.com",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+    }:
+        if path.startswith("/embed/"):
+            candidate = path[len("/embed/") :].split("/", 1)[0]
+            return candidate if is_valid_youtube_video_id(candidate) else None
+        qs = parse_qs(parsed.query)
+        v_list = qs.get("v")
+        if v_list and is_valid_youtube_video_id(v_list[0]):
+            return v_list[0].strip()
+    return None
+
+
+def classify_youtube_error(error_code: Any) -> Tuple[str, str]:
+    """
+    Map YouTube IFrame Player API error codes and descriptive failure strings
+    to canonical `(playability_status, failure_reason)` tuples.
+
+    Playability statuses are always members of `PLAYABILITY_STATUSES`:
+      - `2` -> `("unavailable", "invalid_video_id")`
+      - `5` -> `("provider_error", "html5_player_error")`
+      - `100` -> `("unavailable", "video_not_found_or_private")`
+      - `101`, `150` -> `("embedding_restricted", "embedding_disabled_by_owner")`
+      - region / geo-block strings -> `("region_restricted", "region_restricted")`
+      - timeout / network strings -> `("provider_error", ...)`
+    """
+    if isinstance(error_code, int) and not isinstance(error_code, bool):
+        mapped = _YOUTUBE_ERROR_CODE_MAP.get(error_code)
+        if mapped is not None:
+            return mapped
+        return ("provider_error", f"youtube_error_{error_code}")
+
+    raw = str(error_code or "").strip()
+    if not raw:
+        return ("provider_error", "unknown_playback_error")
+
+    if raw.isdigit():
+        numeric_code = int(raw)
+        mapped = _YOUTUBE_ERROR_CODE_MAP.get(numeric_code)
+        if mapped is not None:
+            return mapped
+        return ("provider_error", f"youtube_error_{numeric_code}")
+
+    low = raw.lower()
+    if any(marker in low for marker in _REGION_ERROR_MARKERS):
+        return ("region_restricted", "region_restricted")
+    if any(marker in low for marker in _EMBED_ERROR_MARKERS):
+        return ("embedding_restricted", "embedding_disabled_by_owner")
+    if any(marker in low for marker in _PROVIDER_TIMEOUT_MARKERS):
+        return ("provider_error", "provider_timeout")
+    if any(marker in low for marker in _PROVIDER_NETWORK_MARKERS):
+        return ("provider_error", "network_or_provider_error")
+    if any(marker in low for marker in _UNAVAILABLE_ERROR_MARKERS):
+        if "invalid" in low:
+            return ("unavailable", "invalid_video_id")
+        return ("unavailable", "video_not_found_or_private")
+
+    return ("provider_error", "unknown_playback_error")
+
+
+def _normalize_identity_text(text: str) -> str:
+    """Fold accents/case, strip punctuation, and collapse whitespace."""
+    decomposed = unicodedata.normalize("NFKD", str(text or ""))
+    ascii_folded = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    cleaned = re.sub(r"[^a-z0-9\s]+", " ", ascii_folded.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _extract_core_tokens(text: str, *, strip_edition_noise: bool = False) -> List[str]:
+    raw = str(text or "")
+    if strip_edition_noise:
+        raw = _EDITION_NOISE_RE.sub(" ", raw)
+        # Also remove trailing remaster/feat phrases outside parens
+        raw = re.sub(r"\s+-\s+(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?\b.*$", "", raw, flags=re.I)
+        raw = re.sub(r"\s+(?:feat|ft|featuring)\.?\s+.*$", "", raw, flags=re.I)
+    norm = _normalize_identity_text(raw)
+    if not norm:
+        return []
+    tokens = [tok for tok in norm.split(" ") if tok and tok not in _IDENTITY_STOPWORDS]
+    if not tokens:
+        # Preserve original words if title consists solely of stopwords (e.g., "The One")
+        tokens = [tok for tok in norm.split(" ") if tok]
+    # Drop pure 4-digit year tokens added by remaster tags (e.g. "2011") unless title is purely numeric
+    non_year = [tok for tok in tokens if not re.match(r"^(?:19|20)\d{2}$", tok)]
+    return non_year if non_year else tokens
+
+
+def verify_track_video_identity(
+    expected_title: Optional[str],
+    expected_artist: Optional[str],
+    candidate_title: Optional[str],
+    candidate_artist: Optional[str] = None,
+) -> bool:
+    """
+    Verify that a candidate YouTube/provider video matches the expected song title
+    and artist using normalized token matching.
+
+    Rejects mismatched songs, mismatched artists, and derivative uploads
+    (karaoke, cover, reaction, type beat, parody, tribute, nightcore, backing track,
+    tutorial) unless explicitly present in the expected title/artist.
+    """
+    exp_title_raw = str(expected_title or "").strip()
+    cand_title_raw = str(candidate_title or "").strip()
+    exp_artist_raw = str(expected_artist or "").strip()
+    cand_artist_raw = str(candidate_artist or "").strip()
+
+    if not exp_title_raw or not cand_title_raw:
+        return False
+
+    expected_blob = f"{exp_title_raw} {exp_artist_raw}"
+    candidate_blob = f"{cand_title_raw} {cand_artist_raw}"
+
+    # 1. Reject disqualifying derivative uploads unless expected
+    for _, pattern in _IDENTITY_DISQUALIFYING_PHRASES:
+        if pattern.search(candidate_blob) and not pattern.search(expected_blob):
+            return False
+
+    # 2. Title token comparison (ignoring harmless remaster/official/feat noise)
+    exp_title_tokens = set(_extract_core_tokens(exp_title_raw, strip_edition_noise=True))
+    cand_title_tokens = set(_extract_core_tokens(cand_title_raw, strip_edition_noise=True))
+    if not exp_title_tokens or not cand_title_tokens:
+        return False
+
+    overlap = exp_title_tokens & cand_title_tokens
+    exp_coverage = len(overlap) / len(exp_title_tokens)
+    cand_coverage = len(overlap) / len(cand_title_tokens)
+
+    if len(exp_title_tokens) <= 2:
+        if exp_coverage < 1.0:
+            return False
+    else:
+        if exp_coverage < 0.75:
+            return False
+
+    # Reject titles dominated by extra unrelated song words (allowing "Artist - Title" format)
+    if cand_coverage < 0.50:
+        exp_artist_norm = _normalize_identity_text(exp_artist_raw)
+        cand_title_sans_artist = cand_title_raw
+        if exp_artist_norm:
+            cand_artist_tokens = set(_extract_core_tokens(exp_artist_raw))
+            cand_title_remaining = cand_title_tokens - cand_artist_tokens
+            if cand_title_remaining:
+                adjusted_coverage = len(exp_title_tokens & cand_title_remaining) / len(cand_title_remaining)
+                if adjusted_coverage < 0.50:
+                    return False
+            else:
+                return False
+        else:
+            return False
+        del cand_title_sans_artist
+
+    # 3. Artist token comparison when expected artist is provided
+    if exp_artist_raw:
+        exp_artist_tokens = set(_extract_core_tokens(exp_artist_raw))
+        cand_artist_tokens = set(_extract_core_tokens(cand_artist_raw))
+        cand_title_norm = _normalize_identity_text(cand_title_raw)
+        exp_artist_norm = _normalize_identity_text(exp_artist_raw)
+
+        if exp_artist_tokens:
+            artist_overlap = exp_artist_tokens & cand_artist_tokens
+            if not artist_overlap:
+                # Allow YouTube titles formatted as "Artist - Title" when channel name differs
+                if not (exp_artist_norm and exp_artist_norm in cand_title_norm):
+                    return False
+
+    return True
+
+
+def _extract_candidate_fields(item: Any) -> Dict[str, Any]:
+    """Normalize a `ProviderTrack` or dict candidate into a plain field dictionary."""
+    if isinstance(item, dict):
+        data = item
+    elif hasattr(item, "to_dict") and callable(item.to_dict):
+        data = item.to_dict()
+    else:
+        data = {
+            "provider_id": getattr(item, "provider_id", None),
+            "external_id": getattr(item, "external_id", None),
+            "video_id": getattr(item, "video_id", None),
+            "track_name": getattr(item, "track_name", None) or getattr(item, "title", None),
+            "artist_name": getattr(item, "artist_name", None) or getattr(item, "artist", None),
+            "embed_url": getattr(item, "embed_url", None),
+            "external_url": getattr(item, "external_url", None),
+            "playback_mode": getattr(item, "playback_mode", None),
+            "artwork_url": getattr(item, "artwork_url", None),
+            "duration_sec": getattr(item, "duration_sec", None),
+        }
+
+    raw_vid = (
+        data.get("video_id")
+        or _extract_youtube_video_id(data.get("external_id"))
+        or _extract_youtube_video_id(data.get("embed_url"))
+        or _extract_youtube_video_id(data.get("external_url"))
+        or _extract_youtube_video_id(data.get("source_url"))
+    )
+    video_id = str(raw_vid).strip() if raw_vid and is_valid_youtube_video_id(str(raw_vid).strip()) else None
+    title = str(data.get("track_name") or data.get("title") or data.get("name") or "").strip()
+    artist = str(data.get("artist_name") or data.get("artist") or "").strip()
+    provider_id = str(data.get("provider_id") or data.get("provider") or "ytmusic_discovery").strip()
+
+    return {
+        "video_id": video_id,
+        "track_name": title,
+        "artist_name": artist,
+        "provider_id": provider_id,
+        "external_url": _sanitize_public_external_url(data.get("external_url") or data.get("source_url")),
+        "artwork_url": data.get("artwork_url"),
+        "duration_sec": data.get("duration_sec"),
+    }
+
+
+def _call_router_search(router: Any, query: str, limit: int = 10) -> List[Any]:
+    """Invoke router.search with `strict_video_id=True`, falling back for simpler test doubles."""
+    try:
+        res = router.search(query, limit=limit, strict_video_id=True)
+    except TypeError:
+        res = router.search(query, limit=limit)
+    if res is None:
+        return []
+    return list(res)
+
+
+def recover_playback_track(
+    track: Dict[str, Any],
+    *,
+    error_code: Any = None,
+    failure_reason: Optional[str] = None,
+    failed_video_ids: Optional[Iterable[str]] = None,
+    router: Any = None,
+    max_attempts: int = 2,
+    backoff_base_sec: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Attempt bounded, identity-verified recovery for a track whose playback failed.
+
+    Returns:
+      {
+        "recovered": bool,
+        "playability_status": str (member of PLAYABILITY_STATUSES),
+        "failure_reason": str,
+        "candidate": Optional[Dict[str, Any]],
+        "attempts": int,
+        "fallback_external_url": Optional[str],
+      }
+
+    Guarantees:
+      - `max_attempts` is strictly clamped to `[1, 3]`.
+      - Excludes all known failed video IDs (from both `failed_video_ids` and `track`).
+      - Never replaces a track with a different song or derivative upload
+        (`verify_track_video_identity` must pass).
+      - Never fabricates video IDs or extracts/downloads YouTube audio.
+    """
+    record = dict(track or {})
+    if error_code is not None:
+        classified_status, classified_reason = classify_youtube_error(error_code)
+    elif failure_reason:
+        classified_status, classified_reason = classify_youtube_error(failure_reason)
+    else:
+        classified_status, classified_reason = ("unavailable", "playback_failure")
+
+    final_failure_reason = str(failure_reason or classified_reason).strip() or classified_reason
+
+    expected_title = str(record.get("track_name") or record.get("title") or record.get("name") or "").strip()
+    expected_artist = str(record.get("artist_name") or record.get("artist") or "").strip()
+
+    # Build safe external fallback link for manual handoff.
+    fallback_external_url = _sanitize_public_external_url(
+        record.get("external_url") or record.get("source_url")
+    )
+    if not fallback_external_url and expected_title:
+        search_terms = f"{expected_title} {expected_artist}".strip()
+        fallback_external_url = f"https://music.youtube.com/search?q={quote_plus(search_terms)}"
+
+    excluded_ids: set[str] = set()
+    for fid in failed_video_ids or ():
+        extracted = _extract_youtube_video_id(str(fid)) if fid is not None else None
+        if extracted:
+            excluded_ids.add(extracted)
+    for field_name in ("video_id", "external_id", "embed_url", "external_url", "source_url"):
+        val = record.get(field_name)
+        extracted = _extract_youtube_video_id(str(val)) if val is not None else None
+        if extracted:
+            excluded_ids.add(extracted)
+
+    if classified_status not in _RECOVERABLE_STATUSES or not expected_title:
+        return {
+            "recovered": False,
+            "playability_status": "unavailable",
+            "failure_reason": final_failure_reason,
+            "candidate": None,
+            "attempts": 0,
+            "fallback_external_url": fallback_external_url,
+        }
+
+    bounded_attempts = max(1, min(int(max_attempts), MAX_RECOVERY_ATTEMPTS))
+
+    active_router = router
+    if active_router is None:
+        try:
+            import music_providers
+
+            get_router = getattr(music_providers, "get_default_router", None)
+            if callable(get_router):
+                active_router = get_router()
+        except Exception:
+            active_router = None
+
+    if active_router is None:
+        return {
+            "recovered": False,
+            "playability_status": "unavailable",
+            "failure_reason": final_failure_reason,
+            "candidate": None,
+            "attempts": 0,
+            "fallback_external_url": fallback_external_url,
+        }
+
+    queries: List[str] = []
+    primary_query = f"{expected_title} {expected_artist}".strip()
+    if primary_query:
+        queries.append(primary_query)
+    if expected_title and expected_title != primary_query:
+        queries.append(f"{expected_title} {expected_artist} official audio".strip())
+        queries.append(expected_title)
+    else:
+        queries.append(f"{expected_title} official audio".strip())
+
+    attempts_used = 0
+    for attempt in range(1, bounded_attempts + 1):
+        if attempt > 1 and backoff_base_sec > 0:
+            delay = min(float(backoff_base_sec) * (2 ** (attempt - 2)), 2.0)
+            time.sleep(delay)
+
+        attempts_used = attempt
+        query = queries[(attempt - 1) % len(queries)]
+
+        try:
+            candidates = _call_router_search(active_router, query, limit=10)
+        except Exception:
+            continue
+
+        for raw_candidate in candidates:
+            cand = _extract_candidate_fields(raw_candidate)
+            vid = cand.get("video_id")
+            if not vid or not is_valid_youtube_video_id(vid):
+                continue
+            if vid in excluded_ids:
+                continue
+            if not verify_track_video_identity(
+                expected_title,
+                expected_artist,
+                cand.get("track_name"),
+                cand.get("artist_name"),
+            ):
+                continue
+
+            embed_url = f"https://www.youtube-nocookie.com/embed/{vid}"
+            ext_url = cand.get("external_url") or f"https://music.youtube.com/watch?v={vid}"
+            recovered_candidate = {
+                "video_id": vid,
+                "track_name": cand.get("track_name"),
+                "artist_name": cand.get("artist_name"),
+                "provider_id": cand.get("provider_id"),
+                "playback_mode": "youtube_embed",
+                "embed_url": embed_url,
+                "external_url": ext_url,
+                "artwork_url": cand.get("artwork_url"),
+                "duration_sec": cand.get("duration_sec"),
+                "playability_status": "playable",
+                "identity_verified": True,
+            }
+            return {
+                "recovered": True,
+                "playability_status": "playable",
+                "failure_reason": final_failure_reason,
+                "candidate": recovered_candidate,
+                "attempts": attempts_used,
+                "fallback_external_url": fallback_external_url or ext_url,
+            }
+
+    return {
+        "recovered": False,
+        "playability_status": "unavailable",
+        "failure_reason": final_failure_reason,
+        "candidate": None,
+        "attempts": attempts_used,
+        "fallback_external_url": fallback_external_url,
     }
