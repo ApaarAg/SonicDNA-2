@@ -2128,6 +2128,28 @@ class PlaylistGenerator:
             seeds = CURATED_FAMILIAR_SEEDS.get(region_key) or CURATED_FAMILIAR_SEEDS["global_english"]
         return self._build_seed_tracks(seeds, region_key, "seed", "library", mood)
 
+    def _region_language(self, region_key: str) -> Optional[str]:
+        """Map a PlaylistGenerator region seed pool key to a canonical language label."""
+        return {
+            "india_tamil": "tamil",
+            "india_hindi": "hindi",
+            "india_punjabi": "punjabi",
+            "india_malayalam": "malayalam",
+            "india_telugu": "telugu",
+            "india_kannada": "kannada",
+            "india_bengali": "bengali",
+            "india_marathi": "marathi",
+            "arab_world": "arabic",
+            "global_arabic": "arabic",
+            "global_english": "english",
+            "global_spanish": "spanish",
+            "latin_america": "spanish",
+            "japan": "japanese",
+            "south_korea": "korean",
+            "france": "french",
+            "brazil": "portuguese",
+        }.get(str(region_key or "").strip().lower())
+
     def _build_seed_tracks(
         self,
         seeds: List[tuple],
@@ -2137,6 +2159,7 @@ class PlaylistGenerator:
         mood: Optional[str],
     ) -> List[dict]:
         tracks = []
+        inferred_lang = self._region_language(region_key)
         for index, (name, artist, popularity, duration_ms) in enumerate(seeds):
             track_id = f"{namespace}:{region_key}:{index}:{name}".lower().replace(" ", "_")
             track = {
@@ -2145,6 +2168,7 @@ class PlaylistGenerator:
                 "artist": artist,
                 "album": f"{region_key.replace('_', ' ').title()} {namespace.replace('_', ' ').title()}",
                 "region": region_key,
+                "language": inferred_lang or "unspecified",
                 "duration_ms": duration_ms,
                 "popularity": popularity,
                 "uri": "",
