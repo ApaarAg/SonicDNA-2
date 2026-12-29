@@ -240,11 +240,85 @@ class NaturalLanguageMusicIntent(BaseModel):
     familiarity_mode: Literal["familiar", "unfamiliar", "balanced"] = "balanced"
     genres: List[str] = Field(default_factory=list)
     language: Optional[str] = None
+    era: Optional[str] = None
+    artist: Optional[str] = None
+    instruments: List[str] = Field(default_factory=list)
+    tempo: Optional[Literal["slow", "medium", "fast"]] = None
+    energy: Optional[Literal["low", "medium", "high"]] = None
+    allow_multilingual: bool = False
+    allow_instrumental: bool = True
+    search_queries: List[str] = Field(default_factory=list)
     target_dimensions: Dict[str, float] = Field(default_factory=dict)
     duration_minutes: Optional[int] = None
     max_tracks: Optional[int] = None
     sanitized_focus: str = ""
     prompt_injection_detected: bool = False
+
+    @field_validator("tempo", mode="before")
+    @classmethod
+    def _norm_tempo(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        s = str(v).strip().lower()
+        if s in {"slow", "downtempo", "ballad"}:
+            return "slow"
+        if s in {"medium", "mid", "mid-tempo", "moderate"}:
+            return "medium"
+        if s in {"fast", "uptempo", "up-tempo"}:
+            return "fast"
+        return None
+
+    @field_validator("energy", mode="before")
+    @classmethod
+    def _norm_energy(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        s = str(v).strip().lower()
+        if s in {"low", "soft", "gentle", "chill", "mellow"}:
+            return "low"
+        if s in {"medium", "mid", "moderate", "balanced"}:
+            return "medium"
+        if s in {"high", "intense", "hype", "energetic"}:
+            return "high"
+        return None
+
+    @field_validator("instruments", mode="before")
+    @classmethod
+    def _bound_instruments(cls, v: Any) -> List[str]:
+        if not v or not isinstance(v, (list, tuple)):
+            return []
+        out: List[str] = []
+        seen: set[str] = set()
+        for item in v:
+            inst = str(item or "").strip().lower()
+            if inst and inst not in seen:
+                seen.add(inst)
+                out.append(inst[:48])
+            if len(out) >= 6:
+                break
+        return out
+
+    @field_validator("search_queries", mode="before")
+    @classmethod
+    def _sanitize_search_queries(cls, v: Any) -> List[str]:
+        if not v or not isinstance(v, (list, tuple)):
+            return []
+        out: List[str] = []
+        seen: set[str] = set()
+        for item in v:
+            q = re.sub(r"\s+", " ", str(item or "").strip())
+            if not q:
+                continue
+            # Never allow URLs or fabricated video/track IDs in search queries
+            if re.search(r"(?i)(?:https?://|www\.|youtube\.com|youtu\.be|spotify:|video_?id\s*[:=]|track_?id\s*[:=])", q):
+                continue
+            norm = q.lower()
+            if norm not in seen:
+                seen.add(norm)
+                out.append(q[:120])
+            if len(out) >= 6:
+                break
+        return out
 
     @field_validator("vocal_preference", mode="before")
     @classmethod
@@ -612,14 +686,29 @@ _CANONICAL_GENRE_KEYWORDS: Tuple[Tuple[str, str], ...] = (
 )
 
 _LANGUAGE_KEYWORDS: Tuple[Tuple[str, str], ...] = (
+    ("tamil film", "Tamil"),
+    ("tamil indie", "Tamil"),
+    ("kollywood", "Tamil"),
+    ("tamil", "Tamil"),
+    ("mollywood", "Malayalam"),
+    ("malayalam", "Malayalam"),
+    ("tollywood", "Telugu"),
+    ("telugu", "Telugu"),
+    ("sandalwood", "Kannada"),
+    ("kannada", "Kannada"),
+    ("bollywood", "Hindi"),
+    ("hindi", "Hindi"),
+    ("bengali", "Bengali"),
+    ("bangla", "Bengali"),
+    ("punjabi", "Punjabi"),
+    ("marathi", "Marathi"),
+    ("gujarati", "Gujarati"),
     ("japanese", "Japanese"),
     ("korean", "Korean"),
     ("spanish", "Spanish"),
     ("french", "French"),
     ("portuguese", "Portuguese"),
-    ("hindi", "Hindi"),
     ("arabic", "Arabic"),
-    ("tamil", "Tamil"),
     ("urdu", "Urdu"),
     ("danish", "Danish"),
     ("swedish", "Swedish"),
@@ -629,6 +718,50 @@ _LANGUAGE_KEYWORDS: Tuple[Tuple[str, str], ...] = (
     ("english", "English"),
     ("instrumental", "Instrumental"),
 )
+
+_NL_INSTRUMENT_KEYWORDS: Tuple[str, ...] = (
+    "acoustic guitar",
+    "electric guitar",
+    "classical guitar",
+    "bass guitar",
+    "guitar",
+    "grand piano",
+    "piano",
+    "violin",
+    "cello",
+    "veena",
+    "mridangam",
+    "flute",
+    "bansuri",
+    "sitar",
+    "tabla",
+    "harmonium",
+    "saxophone",
+    "trumpet",
+    "drums",
+    "percussion",
+    "synth",
+    "synthesizer",
+    "ukulele",
+)
+
+_HALLUCINATED_ENTITY_KEYS: frozenset[str] = frozenset({
+    "tracks",
+    "recommended_tracks",
+    "songs",
+    "video_id",
+    "video_ids",
+    "youtube_id",
+    "youtube_url",
+    "embed_url",
+    "direct_audio_url",
+    "stream_url",
+    "streaming_url",
+    "audio_url",
+    "provider_availability",
+    "availability",
+    "playlist_tracks",
+})
 
 
 def _sanitize_nl_query(user_query: str) -> Tuple[str, bool]:
@@ -868,7 +1001,103 @@ def _deterministic_parse_nl_intent(
     elif any(t in low for t in ("slow", "unhurried", "downtempo")):
         target_dims["tempo_preference"] = 0.25
 
-    # 9. Familiarity & discovery mode
+    # 9. Era, artist, instruments, tempo, energy, multilingual, instrumental flags
+    era: Optional[str] = None
+    m_era_4 = re.search(r"\b(19[5-9]0s|20[0-2]0s)\b", low)
+    if m_era_4:
+        era = m_era_4.group(1)
+    else:
+        m_era_2 = re.search(r"\b([5-9]0s)\b", low)
+        if m_era_2:
+            era = f"19{m_era_2.group(1)}"
+        elif any(t in low for t in ("latest", "new releases", "recent")):
+            era = "recent"
+
+    artist: Optional[str] = None
+    m_artist = re.search(
+        r"\b(?:like|similar\s+to|sounds\s+like|by|from)\s+"
+        r"([A-Z][a-zA-Z0-9.'-]+(?:\s+[A-Z][a-zA-Z0-9.'-]+){0,3})",
+        sanitized_query,
+    )
+    if m_artist:
+        stop_tail = {"with", "for", "and", "in", "on", "at", "songs", "tracks", "music", "film", "indie"}
+        words: List[str] = []
+        for w in m_artist.group(1).strip().split():
+            if w.lower() in stop_tail:
+                break
+            words.append(w)
+        cand = " ".join(words).strip(" ,.;:-")
+        if cand:
+            artist = cand
+
+    instruments: List[str] = []
+    for inst in _NL_INSTRUMENT_KEYWORDS:
+        if re.search(rf"\b{re.escape(inst)}\b", low):
+            if not any(inst in existing for existing in instruments):
+                instruments.append(inst)
+            if len(instruments) >= 6:
+                break
+
+    tempo: Optional[str] = None
+    if any(t in low for t in ("slow tempo", "slow", "downtempo", "ballad", "unhurried")):
+        tempo = "slow"
+    elif any(t in low for t in ("fast tempo", "fast", "uptempo", "up-tempo", "high bpm")):
+        tempo = "fast"
+    elif any(t in low for t in ("mid-tempo", "mid tempo", "medium tempo", "moderate tempo")):
+        tempo = "medium"
+
+    energy: Optional[str] = None
+    if energy_target <= 0.38:
+        energy = "low"
+    elif energy_target >= 0.72:
+        energy = "high"
+    else:
+        energy = "medium"
+
+    allow_multilingual = any(
+        t in low
+        for t in ("multilingual", "any language", "multiple languages", "mix of languages", "across languages", "global mix")
+    )
+    allow_instrumental = not any(
+        t in low
+        for t in ("no instrumental", "no instrumentals", "vocals only", "vocal only", "with lyrics only", "avoid instrumental")
+    )
+    if allow_instrumental is False and vocal_preference == "any":
+        vocal_preference = "vocal"
+
+    # Build targeted YouTube Music search queries (bounded, deduplicated)
+    search_queries: List[str] = []
+    def _add_sq(q_text: str) -> None:
+        cleaned_sq = re.sub(r"\s+", " ", q_text).strip()
+        if cleaned_sq and cleaned_sq.lower() not in {x.lower() for x in search_queries}:
+            search_queries.append(cleaned_sq)
+
+    wants_film = any(t in low for t in ("film", "movie", "cinema", "soundtrack", "kollywood", "bollywood", "mollywood", "tollywood", "sandalwood"))
+    wants_indie = any(t in low for t in ("indie", "independent", "underground", "indie artists"))
+    lang_prefix = language if (language and language != "Instrumental") else ""
+    mood_bit = mood or ""
+    era_bit = era if (era and era != "recent") else ""
+    inst_bit = instruments[0] if instruments else ""
+
+    if lang_prefix:
+        if wants_film:
+            _add_sq(" ".join(p for p in (lang_prefix, "film music", mood_bit, era_bit) if p))
+        if wants_indie:
+            _add_sq(" ".join(p for p in (lang_prefix, "indie", mood_bit, inst_bit, "songs") if p))
+        if not wants_film and not wants_indie:
+            _add_sq(" ".join(p for p in (lang_prefix, mood_bit, era_bit, inst_bit, "songs" if vocal_preference != "instrumental" else "instrumental") if p))
+            if artist:
+                _add_sq(f"{artist} {lang_prefix} {mood_bit}".strip())
+    elif artist:
+        _add_sq(" ".join(p for p in (artist, mood_bit, genres[0] if genres else "", "songs") if p))
+
+    if not search_queries:
+        _add_sq(" ".join(p for p in (mood_bit, era_bit, genres[0] if genres else "", inst_bit, "songs" if vocal_preference != "instrumental" else "instrumental") if p))
+    if sanitized_query:
+        _add_sq(sanitized_query)
+    search_queries = search_queries[:5]
+
+    # 10. Familiarity & discovery mode
     familiarity_mode = "balanced"
     if any(t in low for t in ("unfamiliar", "new artists", "hidden gems", "obscure", "fresh", "surprise me", "never heard")):
         familiarity_mode = "unfamiliar"
@@ -903,6 +1132,14 @@ def _deterministic_parse_nl_intent(
         familiarity_mode=familiarity_mode,  # type: ignore[arg-type]
         genres=genres,
         language=language,
+        era=era,
+        artist=artist,
+        instruments=instruments,
+        tempo=tempo,  # type: ignore[arg-type]
+        energy=energy,  # type: ignore[arg-type]
+        allow_multilingual=allow_multilingual,
+        allow_instrumental=allow_instrumental,
+        search_queries=search_queries,
         target_dimensions=target_dims,
         duration_minutes=duration_minutes,
         max_tracks=max_tracks,
@@ -1722,9 +1959,10 @@ class GeminiProviderAdapter:
         profile_summary: Optional[Dict[str, Any]] = None,
     ) -> NaturalLanguageMusicIntent:
         """
-        M10 Capability 1: Parse a natural-language music/playlist request into a
+        M10/M11.8 Capability 1: Parse a natural-language music/playlist request into a
         strictly validated `NaturalLanguageMusicIntent` with prompt-injection
-        stripping, Spotify sanitization, and deterministic offline fallback.
+        stripping, Spotify sanitization, strict anti-hallucination stripping of any
+        injected tracks/video_ids/URLs, and deterministic offline fallback.
         """
         assert_no_spotify_data({"user_query": user_query})
         clean_profile = sanitize_ai_payload(profile_summary or {})
@@ -1735,6 +1973,19 @@ class GeminiProviderAdapter:
             injection_detected,
             clean_profile,
         )
+
+        def _parse_nl_json(raw_text: str) -> NaturalLanguageMusicIntent:
+            parsed_obj = json.loads(raw_text)
+            if not isinstance(parsed_obj, dict):
+                raise ValueError("NL intent JSON must be an object")
+            # Strip any hallucinated track/video_id/URL/provider fields before validation
+            sanitized_obj = {
+                k: v
+                for k, v in parsed_obj.items()
+                if str(k).strip().lower() not in _HALLUCINATED_ENTITY_KEYS
+            }
+            validated = NaturalLanguageMusicIntent.model_validate(sanitized_obj)
+            return _post_validate(validated)
 
         def _post_validate(resp: NaturalLanguageMusicIntent) -> NaturalLanguageMusicIntent:
             assert_no_spotify_data(resp)
@@ -1748,6 +1999,25 @@ class GeminiProviderAdapter:
                 resp.language = None
             if resp.vocal_preference in {"minimal_vocal", "mixed"} and (resp.language or "").strip().lower() == "instrumental":
                 resp.language = None
+            # Backfill deterministic fields if Gemini omitted them
+            if not resp.language and fallback_intent.language:
+                resp.language = fallback_intent.language
+            if not resp.era and fallback_intent.era:
+                resp.era = fallback_intent.era
+            if not resp.artist and fallback_intent.artist:
+                resp.artist = fallback_intent.artist
+            if not resp.instruments and fallback_intent.instruments:
+                resp.instruments = list(fallback_intent.instruments)
+            if not resp.tempo and fallback_intent.tempo:
+                resp.tempo = fallback_intent.tempo
+            if not resp.energy and fallback_intent.energy:
+                resp.energy = fallback_intent.energy
+            if not resp.search_queries and fallback_intent.search_queries:
+                resp.search_queries = list(fallback_intent.search_queries)
+            if fallback_intent.allow_multilingual:
+                resp.allow_multilingual = True
+            if not fallback_intent.allow_instrumental:
+                resp.allow_instrumental = False
             return resp
 
         prompt = (
@@ -1756,24 +2026,26 @@ class GeminiProviderAdapter:
             "Prefer canonical genres from: "
             '["ambient", "chiptune", "classical", "electronic", "folk", "indie", "jazz", "latin", "lo-fi", "rock", "world"].\n'
             "Set language to null unless a spoken/lyric language is explicitly requested (or strictly instrumental/wordless is asked); "
+            "recognize regional industry terms (Kollywood->Tamil, Mollywood->Malayalam, Tollywood->Telugu, Sandalwood->Kannada, Bollywood->Hindi).\n"
             "for 'minimal vocals', set vocal_preference='minimal_vocal' and leave language=null; "
             "for requests asking for both singing/vocals and instrumentals, set vocal_preference='mixed' and leave language=null.\n"
-            "Do NOT invent track titles, URLs, or unknown dimension keys.\n"
+            "Provide up to 5 clean YouTube Music search_queries (e.g. separate queries for film music and indie artists when requested).\n"
+            "NEVER output tracks, video_ids, URLs, streaming links, provider availability, or unknown dimension keys.\n"
             f"Sanitized Request: {sanitized_query}\n"
             f"Listener Profile Summary: {json.dumps(clean_profile)}"
         )
-        return self._execute_structured(
+        return self._run_with_retries(
             task="parse_nl_music_request",
             payload={"sanitized_query": sanitized_query, "profile_summary": clean_profile},
             prompt=prompt,
-            schema=NaturalLanguageMusicIntent,
             fallback_fn=lambda: fallback_intent,
+            parse_fn=_parse_nl_json,
+            response_schema=NaturalLanguageMusicIntent,
             system_instruction=(
                 "You extract structured musical preferences using ONLY canonical SonicDNA dimensions. "
-                "Never output URLs, track recommendations, or non-canonical dimension keys."
+                "Never output tracks, video IDs, URLs, provider availability, or non-canonical dimension keys."
             ),
             temperature=0.15,
-            post_validate=_post_validate,
         )
 
     def generate_playlist_metadata(

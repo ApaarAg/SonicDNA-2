@@ -296,15 +296,25 @@ _INSTRUMENT_LEXICON: Tuple[str, ...] = (
 )
 
 _LANGUAGE_LEXICON: Tuple[Tuple[str, str], ...] = (
+    ("tamil film", "Tamil"),
+    ("tamil indie", "Tamil"),
+    ("kollywood", "Tamil"),
+    ("tamil", "Tamil"),
+    ("mollywood", "Malayalam"),
+    ("malayalam", "Malayalam"),
+    ("tollywood", "Telugu"),
+    ("telugu", "Telugu"),
+    ("sandalwood", "Kannada"),
+    ("kannada", "Kannada"),
     ("hindi", "Hindi"),
     ("bollywood", "Hindi"),
     ("punjabi", "Punjabi"),
-    ("tamil", "Tamil"),
-    ("telugu", "Telugu"),
-    ("malayalam", "Malayalam"),
-    ("kannada", "Kannada"),
     ("marathi", "Marathi"),
     ("bengali", "Bengali"),
+    ("bangla", "Bengali"),
+    ("gujarati", "Gujarati"),
+    ("arabic", "Arabic"),
+    ("urdu", "Urdu"),
     ("english", "English"),
     ("spanish", "Spanish"),
     ("japanese", "Japanese"),
@@ -417,6 +427,24 @@ def extract_multi_facet_nl_intent(
         elif any(kw in low for kw in ("songs", "singing", "vocal", "lyrics")):
             vocal_preference = "vocal"
 
+    # 10. Multilingual & instrumental flags + targeted search queries
+    allow_multilingual = bool(base.get("allow_multilingual", False)) or any(
+        kw in low
+        for kw in ("multilingual", "any language", "multiple languages", "mix of languages", "across languages", "global mix")
+    )
+    allow_instrumental = bool(base.get("allow_instrumental", True))
+    if any(kw in low for kw in ("no instrumental", "no instrumentals", "vocals only", "vocal only", "with lyrics only")):
+        allow_instrumental = False
+
+    base_queries = base.get("search_queries") if isinstance(base.get("search_queries"), list) else []
+    search_queries: List[str] = []
+    for q_item in base_queries:
+        cleaned_q = str(q_item or "").strip()
+        if cleaned_q and cleaned_q.lower() not in {x.lower() for x in search_queries}:
+            search_queries.append(cleaned_q)
+        if len(search_queries) >= 5:
+            break
+
     return {
         "mood": mood,
         "situation": situation,
@@ -427,6 +455,9 @@ def extract_multi_facet_nl_intent(
         "tempo_preference": tempo_preference,
         "energy_preference": energy_preference,
         "vocal_preference": vocal_preference,
+        "allow_multilingual": allow_multilingual,
+        "allow_instrumental": allow_instrumental,
+        "search_queries": search_queries,
     }
 
 
@@ -436,23 +467,39 @@ def _fetch_external_discovery_tracks(
     vocal_preference: Optional[str] = None,
     mood: Optional[str] = None,
     genres: Sequence[str] = (),
+    language: Optional[str] = None,
+    allow_multilingual: bool = False,
     facets: Optional[Mapping[str, Any]] = None,
+    search_queries: Sequence[str] = (),
     limit: int = 12,
 ) -> List[Any]:
     """
     Prefer `music_providers.get_default_router().search(...)` when available
-    (expanding complex multi-facet prompts via `build_multi_facet_search_queries`),
-    falling back safely to `get_default_registry().search_all(...)`.
+    (expanding complex multi-facet prompts via Gemini `search_queries` and
+    `build_multi_facet_search_queries`), falling back safely to
+    `get_default_registry().search_all(...)`.
     """
     if music_providers is None:
         return []
 
-    queries: List[str] = [query_text]
-    q_builder = getattr(music_providers, "build_multi_facet_search_queries", None)
-    if callable(q_builder) and facets:
-        built = q_builder(query_text, facets=facets, max_queries=3)
-        if built:
-            queries = list(built)
+    queries: List[str] = []
+    seen_q: set[str] = set()
+    for q_cand in list(search_queries or ()):
+        clean_c = str(q_cand or "").strip()
+        if clean_c and clean_c.lower() not in seen_q:
+            seen_q.add(clean_c.lower())
+            queries.append(clean_c)
+        if len(queries) >= 4:
+            break
+
+    if not queries:
+        q_builder = getattr(music_providers, "build_multi_facet_search_queries", None)
+        if callable(q_builder) and facets:
+            built = q_builder(query_text, facets=facets, max_queries=3)
+            if built:
+                queries = list(built)
+    if not queries:
+        queries = [query_text]
 
     router_getter = getattr(music_providers, "get_default_router", None)
     if callable(router_getter):
@@ -469,10 +516,21 @@ def _fetch_external_discovery_tracks(
                             vocal_preference=vocal_preference,
                             mood=mood,
                             genres=list(genres or ()),
+                            language=language,
+                            allow_multilingual=allow_multilingual,
                             limit=per_q_limit,
                         )
                     except TypeError:
-                        ext_res = search_fn(q_item, limit=per_q_limit)
+                        try:
+                            ext_res = search_fn(
+                                q_item,
+                                vocal_preference=vocal_preference,
+                                mood=mood,
+                                genres=list(genres or ()),
+                                limit=per_q_limit,
+                            )
+                        except TypeError:
+                            ext_res = search_fn(q_item, limit=per_q_limit)
                     collected.extend(_extract_provider_tracks_from_result(ext_res))
                 if collected:
                     return collected
@@ -585,6 +643,8 @@ def run_nl_discovery(
 
     eff_mood = intent_model.mood or facets.get("mood")
     eff_language = intent_model.language or facets.get("language")
+    eff_allow_multilingual = bool(intent_dict.get("allow_multilingual") or facets.get("allow_multilingual"))
+    eff_search_queries = list(intent_dict.get("search_queries") or facets.get("search_queries") or ())
     eff_energy_target = intent_model.energy_target
     if eff_energy_target is None and facets.get("energy_preference"):
         eff_energy_target = {"low": 0.28, "medium": 0.55, "high": 0.84}.get(facets["energy_preference"])
@@ -625,7 +685,10 @@ def run_nl_discovery(
                 vocal_preference=eff_vocal_pref,
                 mood=eff_mood,
                 genres=list(intent_model.genres or ()),
+                language=eff_language,
+                allow_multilingual=eff_allow_multilingual,
                 facets=facets,
+                search_queries=eff_search_queries,
                 limit=max(capped_limit, 12),
             )
         except Exception:
@@ -722,13 +785,33 @@ def run_nl_discovery(
                 except Exception:
                     pass
 
-        if intent_model.language and raw_ext_tracks:
-            req_lang_low = str(intent_model.language).strip().lower()
+        if eff_language and not eff_allow_multilingual and raw_ext_tracks:
+            req_lang_low = str(eff_language).strip().lower()
             if req_lang_low != "instrumental":
-                raw_ext_tracks = [
-                    t for t in raw_ext_tracks
-                    if str((t.get("language") if isinstance(t, Mapping) else getattr(t, "language", "")) or "").strip().lower() == req_lang_low
-                ]
+                mismatch_fn = getattr(music_providers, "is_language_mismatch", None)
+                if callable(mismatch_fn):
+                    filtered_ext: List[Any] = []
+                    for t in raw_ext_tracks:
+                        t_lang = (t.get("language") if isinstance(t, Mapping) else getattr(t, "language", "")) or ""
+                        t_title = (t.get("track_name") if isinstance(t, Mapping) else getattr(t, "track_name", "")) or ""
+                        t_artist = (t.get("artist_name") if isinstance(t, Mapping) else getattr(t, "artist_name", "")) or ""
+                        t_album = (t.get("album") if isinstance(t, Mapping) else getattr(t, "album", "")) or ""
+                        if mismatch_fn(
+                            eff_language,
+                            t_lang,
+                            title=str(t_title),
+                            artist=str(t_artist),
+                            album=str(t_album),
+                            allow_multilingual=False,
+                        ):
+                            continue
+                        filtered_ext.append(t)
+                    raw_ext_tracks = filtered_ext
+                else:
+                    raw_ext_tracks = [
+                        t for t in raw_ext_tracks
+                        if str((t.get("language") if isinstance(t, Mapping) else getattr(t, "language", "")) or "").strip().lower() == req_lang_low
+                    ]
 
         if raw_ext_tracks:
             scored_ext = merge_and_score_provider_tracks(
