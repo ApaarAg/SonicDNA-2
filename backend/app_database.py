@@ -43,6 +43,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, declarative_base, relationship, sessionmaker, validates
 from sqlalchemy.types import TypeDecorator
 
@@ -2665,15 +2666,55 @@ def log_assessment_event(
     return event_id
 
 
+def _sanitize_dimension_value(raw: Any, default: float = 0.5) -> float:
+    """Coerce a dimension value to a finite float clamped within [0.0, 1.0]."""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return round(max(0.0, min(1.0, val)), 4)
+
+
+def _sanitize_dimensions_dict(raw_dims: Any) -> Dict[str, float]:
+    """Sanitize a dimensions mapping to finite [0.0, 1.0] floats."""
+    if not isinstance(raw_dims, Mapping):
+        return {}
+    return {str(k): _sanitize_dimension_value(v) for k, v in raw_dims.items()}
+
+
+def _sanitize_json_value(value: Any, *, default_nonfinite: float = 0.5) -> Any:
+    """Recursively replace NaN/Inf floats so json.dumps(..., allow_nan=False) never fails."""
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else default_nonfinite
+    if isinstance(value, Mapping):
+        return {str(k): _sanitize_json_value(v, default_nonfinite=default_nonfinite) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v, default_nonfinite=default_nonfinite) for v in value]
+    return value
+
+
 def _profile_version_to_dict(row: ProfileVersion) -> dict:
     try:
-        dimensions = json.loads(row.dimensions_json) if row.dimensions_json else {}
+        raw_dimensions = json.loads(row.dimensions_json) if row.dimensions_json else {}
     except Exception:
-        dimensions = {}
+        raw_dimensions = {}
+    dimensions = _sanitize_dimensions_dict(raw_dimensions)
     try:
         profile = json.loads(row.profile_json) if row.profile_json else {}
     except Exception:
         profile = {}
+    if not isinstance(profile, dict):
+        profile = {}
+    if isinstance(profile.get("dimensions"), Mapping):
+        profile["dimensions"] = _sanitize_dimensions_dict(profile["dimensions"])
+    if isinstance(profile.get("baseline_dimensions"), Mapping):
+        profile["baseline_dimensions"] = _sanitize_dimensions_dict(profile["baseline_dimensions"])
     return {
         "id": str(row.id),
         "user_id": str(row.user_id),
@@ -2962,8 +3003,73 @@ def ensure_user_exists(user_id: str, *, db: Optional[Session] = None) -> str:
                     last_seen=now,
                 )
             )
-            _commit_or_flush(session, owns_session)
+            try:
+                _commit_or_flush(session, owns_session)
+            except IntegrityError:
+                session.rollback()
+                if session.query(User).filter(User.id == uid).first() is None:
+                    raise
         return uid
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if owns_session:
+            session.close()
+
+
+def has_recent_evolving_feedback_event(
+    user_id: str,
+    *,
+    signal_kind: str,
+    track_id: str = "unknown",
+    event_id: Optional[str] = None,
+    window_seconds: float = 5.0,
+    db: Optional[Session] = None,
+) -> bool:
+    """Return True if an identical feedback event was already persisted for `user_id`."""
+    uid = str(user_id)
+    sig = str(signal_kind).strip().lower()
+    tid = str(track_id or "unknown").strip()
+    owns_session = db is None
+    session = SessionLocal() if owns_session else db
+    assert session is not None
+    try:
+        if event_id:
+            evt = str(event_id).strip()
+            tag = f"event_id:{evt}"[:100]
+            existing_by_id = (
+                session.query(PreferenceFeedbackEvent.id)
+                .filter(
+                    PreferenceFeedbackEvent.user_id == uid,
+                    or_(
+                        PreferenceFeedbackEvent.id == evt,
+                        PreferenceFeedbackEvent.context_tag == tag,
+                    ),
+                )
+                .first()
+            )
+            if existing_by_id is not None:
+                return True
+
+        if tid and tid != "unknown" and window_seconds > 0:
+            cutoff = _utcnow() - timedelta(seconds=float(window_seconds))
+            existing_recent = (
+                session.query(PreferenceFeedbackEvent.id)
+                .filter(
+                    PreferenceFeedbackEvent.user_id == uid,
+                    PreferenceFeedbackEvent.signal_kind == sig,
+                    PreferenceFeedbackEvent.track_id == tid,
+                    PreferenceFeedbackEvent.created_at >= cutoff,
+                )
+                .first()
+            )
+            if existing_recent is not None:
+                return True
+        return False
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if owns_session:
             session.close()
@@ -2978,6 +3084,7 @@ def record_evolving_feedback_event(
     artist_name: str = "Unknown Artist",
     is_explicit: bool = True,
     context_tag: Optional[str] = None,
+    event_id: Optional[str] = None,
     track_features: Optional[Any] = None,
     db: Optional[Session] = None,
 ) -> dict:
@@ -2988,25 +3095,33 @@ def record_evolving_feedback_event(
     assert session is not None
     try:
         ensure_user_exists(uid, db=session)
-        event_id = str(uuid.uuid4())
+        row_id = str(uuid.uuid4())
         now = _utcnow()
-        features_str = _serialize_json_text(track_features, "{}") if track_features is not None else None
+        effective_tag = context_tag
+        if effective_tag is None and event_id:
+            effective_tag = f"event_id:{str(event_id).strip()}"[:100]
+        sanitized_features = _sanitize_json_value(track_features) if track_features is not None else None
+        features_str = (
+            json.dumps(sanitized_features, allow_nan=False, default=str)
+            if sanitized_features is not None
+            else None
+        )
         row = PreferenceFeedbackEvent(
-            id=event_id,
+            id=row_id,
             user_id=uid,
             track_id=str(track_id or "unknown"),
             track_name=str(track_name or "Unknown Track"),
             artist_name=str(artist_name or "Unknown Artist"),
             signal_kind=str(signal_kind),
             is_explicit=bool(is_explicit),
-            context_tag=context_tag,
+            context_tag=effective_tag,
             track_features_json=features_str,
             created_at=now,
         )
         session.add(row)
         _commit_or_flush(session, owns_session)
         return {
-            "id": event_id,
+            "id": row_id,
             "user_id": uid,
             "track_id": row.track_id,
             "track_name": row.track_name,
@@ -3017,6 +3132,9 @@ def record_evolving_feedback_event(
             "track_features": json.loads(features_str) if features_str else None,
             "created_at": now.isoformat(),
         }
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if owns_session:
             session.close()
@@ -3062,6 +3180,9 @@ def get_recent_preference_feedback(
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             })
         return out
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if owns_session:
             session.close()
@@ -3094,8 +3215,16 @@ def save_evolving_taste_state(
             ProfileVersion.is_active == True,  # noqa: E712
         ).update({"is_active": False})
 
-        dimensions = dict(state.get("dimensions") or {})
-        archetype_name = str(state.get("archetype_name") or "")
+        dimensions = _sanitize_dimensions_dict(state.get("dimensions") or {})
+        sanitized_state = _sanitize_json_value(dict(state))
+        if isinstance(sanitized_state, dict):
+            sanitized_state["dimensions"] = dimensions
+            if isinstance(sanitized_state.get("baseline_dimensions"), Mapping):
+                sanitized_state["baseline_dimensions"] = _sanitize_dimensions_dict(
+                    sanitized_state["baseline_dimensions"]
+                )
+
+        archetype_name = str(sanitized_state.get("archetype_name") or "")
         version_id = str(uuid.uuid4())
         row = ProfileVersion(
             id=version_id,
@@ -3103,12 +3232,12 @@ def save_evolving_taste_state(
             assessment_id=None,
             version_number=next_ver,
             schema_version="2.0",
-            archetype_id=int(state.get("archetype_id") or 0),
+            archetype_id=int(sanitized_state.get("archetype_id") or 0),
             archetype_name=archetype_name,
-            secondary_archetype=str(state.get("secondary_archetype") or ""),
-            region=str(state.get("region") or "global_english"),
-            dimensions_json=json.dumps(dimensions),
-            profile_json=json.dumps(state, default=str),
+            secondary_archetype=str(sanitized_state.get("secondary_archetype") or ""),
+            region=str(sanitized_state.get("region") or "global_english"),
+            dimensions_json=json.dumps(dimensions, allow_nan=False),
+            profile_json=json.dumps(sanitized_state, allow_nan=False, default=str),
             source=source,
             is_active=True,
             created_at=now,
@@ -3123,6 +3252,9 @@ def save_evolving_taste_state(
 
         _commit_or_flush(session, owns_session)
         return _profile_version_to_dict(row)
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if owns_session:
             session.close()
@@ -3156,9 +3288,10 @@ def load_evolving_taste_state(
         )
         if gs is not None:
             try:
-                dims = json.loads(gs.genome) if gs.genome else {}
+                raw_dims = json.loads(gs.genome) if gs.genome else {}
             except Exception:
-                dims = {}
+                raw_dims = {}
+            dims = _sanitize_dimensions_dict(raw_dims)
             return {
                 "id": str(gs.id),
                 "user_id": uid,
@@ -3171,6 +3304,9 @@ def load_evolving_taste_state(
                 "created_at": gs.taken_at.isoformat() if gs.taken_at else None,
             }
         return None
+    except Exception:
+        session.rollback()
+        raise
     finally:
         if owns_session:
             session.close()
