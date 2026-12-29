@@ -113,8 +113,9 @@ def test_static_accessibility_contracts_index_and_login():
         )
 
     index_html = _read(INDEX_HTML)
-    assert 'tabindex="0" role="button" aria-label="${safeLabel}"' in index_html
-    assert "e.key === 'Enter' || e.key === ' '" in index_html
+    # Scene 8 Atlas SVG city nodes were replaced by the Originkit photo-card-globe component
+    assert 'id="originkit-photo-card-globe-root"' in index_html
+    assert 'id="worldmap"' not in index_html
     assert "#shift-scrub:focus-visible + #shift-thumb" in index_html
     assert 'id="shift-scrub"' in index_html and 'aria-label="Scrub evolution timeline"' in index_html
     assert 'id="account-modal"' in index_html and 'role="dialog"' in index_html
@@ -293,22 +294,22 @@ def test_js_bugs_xss_responsive_account_and_audio_contracts():
     assert "if (!sonicState.user_id && typeof window.ensureSessionToken === 'function')" in html
 
     # XSS escaping & CSS.escape & shareCode encoding
-    assert 'data-city-id="${safeId}"' in html
+    # Scene 8 SVG worldmap nodes were replaced by Originkit photo-card-globe
+    assert 'id="originkit-photo-card-globe-root"' in html
     assert 'data-city-id="${city.id}"' not in html
-    assert "CSS.escape(String(country.country_code).toLowerCase())" in html
     assert "CSS.escape(selected)" in html
     assert "/share/${encodeURIComponent(shareCode)}" in html
     assert "/share/${shareCode}" not in html
     assert '`${API_URL}/images/${imgName}.png`' in html
     assert "const bgImage = `/images/" not in html
 
-    # Responsive Header, Drawer, Atlas Legend, Share Cards, Shift Legend, Mini-Player Footer Clearance
+    # Responsive Header, Drawer, Atlas Container, Share Cards, Shift Legend, Mini-Player Footer Clearance
     assert "hidden lg:flex items-center gap-4 xl:gap-7" in html
     assert 'id="btn-mobile-nav"' in html
     assert 'aria-controls="mobile-nav-drawer"' in html
     assert 'id="mobile-nav-drawer"' in html
     assert "@media (max-width: 390px)" in html
-    assert "relative lg:absolute lg:bottom-16 lg:left-4" in html
+    assert "h-[420px] sm:h-[520px] lg:h-[620px]" in html
     assert "w-full max-w-[280px]" in html
     assert "w-full max-w-[380px]" in html
     assert "style=\"width:280px;" not in html

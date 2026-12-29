@@ -90,19 +90,11 @@ def test_scene_3_genome_layout_and_16d_empty_state():
 def test_scene_8_atlas_hover_and_tooltip_clamping():
     index_html = _read(INDEX_HTML)
 
-    city_node_css = re.search(r"\.city-node\s*\{([^}]+)\}", index_html)
-    assert city_node_css is not None, "Missing .city-node CSS rule"
-    css_body = city_node_css.group(1)
-    assert "transform-box: fill-box;" in css_body
-    assert "transform-origin: center;" in css_body
-
-    # Steady transparent hit-target & pointer-events="none" on animated ripple
-    assert 'r="10" fill="transparent"' in index_html
-    assert 'pointer-events="none"' in index_html
-
-    # Tooltip clamping inside container bounds
-    assert "Math.min(left, Math.max(pad, rect.width - tipW - pad))" in index_html
-    assert "Math.min(top, Math.max(pad, rect.height - tipH - pad))" in index_html
+    # Scene 8 now mounts the unmodified Originkit photo-card-globe component instead of the old SVG worldmap
+    assert 'id="originkit-photo-card-globe-root"' in index_html
+    assert 'src="/frontend/assets/photo-card-globe.js"' in index_html
+    assert 'id="worldmap"' not in index_html
+    assert "WORLD_POLYGONS" not in index_html
 
 
 def test_vocal_badges_rendered_on_track_cards():
