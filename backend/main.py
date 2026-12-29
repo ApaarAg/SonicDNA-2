@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from contextlib import asynccontextmanager, contextmanager
 from fastapi.responses import JSONResponse, RedirectResponse
 import urllib.parse
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 import requests
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, HTTPException, BackgroundTasks, Query, Request, status
@@ -4112,6 +4112,179 @@ def get_recommendations(cluster_id: int, region_key: str, limit: int = 20) -> di
 
 
 
+_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_EMBED_ID_RE = re.compile(
+    r"^https://www\.(?:youtube-nocookie|youtube)\.com/embed/([A-Za-z0-9_-]{11})(?:[?#].*)?$"
+)
+_YOUTUBE_WATCH_ID_RE = re.compile(
+    r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})(?:[&#?]|$)"
+)
+_CANONICAL_PLAYABILITY_STATUSES = {
+    "playable",
+    "metadata_only",
+    "unavailable",
+    "embedding_restricted",
+    "region_restricted",
+    "verification_pending",
+    "provider_error",
+}
+_YOUTUBE_ERROR_CODE_MAP: Dict[int, Dict[str, Any]] = {
+    2: {
+        "playability_status": "provider_error",
+        "failure_reason": "invalid_video_id",
+        "message": "Invalid YouTube video identifier.",
+        "recoverable": False,
+    },
+    5: {
+        "playability_status": "provider_error",
+        "failure_reason": "html5_player_error",
+        "message": "YouTube HTML5 player encountered a playback error.",
+        "recoverable": True,
+    },
+    100: {
+        "playability_status": "unavailable",
+        "failure_reason": "video_not_found",
+        "message": "This video was removed or marked private on YouTube.",
+        "recoverable": False,
+    },
+    101: {
+        "playability_status": "embedding_restricted",
+        "failure_reason": "embedding_disabled_by_owner",
+        "message": "The video owner disabled embedded playback.",
+        "recoverable": False,
+    },
+    150: {
+        "playability_status": "embedding_restricted",
+        "failure_reason": "embedding_disabled_by_owner",
+        "message": "The video owner disabled embedded playback.",
+        "recoverable": False,
+    },
+}
+
+
+def _is_safe_artwork_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    raw = value.strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if low.startswith(("javascript:", "data:", "vbscript:", "file:", "//")):
+        return False
+    if raw.startswith("/"):
+        return True
+    parsed = urlparse(raw)
+    return parsed.scheme == "https" and bool(parsed.netloc)
+
+
+def _extract_youtube_video_id(track: dict) -> Optional[str]:
+    if not isinstance(track, dict):
+        return None
+    for key in ("video_id", "youtube_video_id"):
+        val = track.get(key)
+        if isinstance(val, str):
+            cand = val.strip()
+            if _YOUTUBE_VIDEO_ID_RE.match(cand):
+                return cand
+    embed_url = track.get("embed_url")
+    if isinstance(embed_url, str):
+        m = _YOUTUBE_EMBED_ID_RE.match(embed_url.strip())
+        if m:
+            return m.group(1)
+    for key in ("external_url", "source_url"):
+        val = track.get(key)
+        if isinstance(val, str):
+            m = _YOUTUBE_WATCH_ID_RE.search(val.strip())
+            if m:
+                return m.group(1)
+    return None
+
+
+def _resolve_track_artwork_meta(track: dict) -> Dict[str, Any]:
+    # Gracefully use artwork_engine.resolve_track_artwork when available (post-merge)
+    try:
+        from artwork_engine import resolve_track_artwork  # type: ignore
+
+        resolved = resolve_track_artwork(track)
+        if isinstance(resolved, dict) and _is_safe_artwork_url(resolved.get("artwork_url")):
+            return {
+                "artwork_url": str(resolved["artwork_url"]).strip(),
+                "artwork_source": resolved.get("artwork_source") or "artwork_engine",
+                "artwork_verified": bool(resolved.get("artwork_verified", False)),
+            }
+    except Exception:
+        pass
+
+    for key in ("artwork_url", "album_image", "thumbnail_url"):
+        cand = track.get(key)
+        if _is_safe_artwork_url(cand):
+            return {
+                "artwork_url": str(cand).strip(),
+                "artwork_source": track.get("artwork_source") or "provider_metadata",
+                "artwork_verified": bool(track.get("artwork_verified", False)),
+            }
+
+    vid = _extract_youtube_video_id(track)
+    if vid:
+        return {
+            "artwork_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "artwork_source": "youtube_thumbnail",
+            "artwork_verified": True,
+        }
+
+    return {
+        "artwork_url": None,
+        "artwork_source": None,
+        "artwork_verified": False,
+    }
+
+
+def _resolve_playability_status(track: dict, *, is_verified_real: bool = False) -> str:
+    explicit = str(track.get("playability_status") or "").strip().lower()
+    if explicit in _CANONICAL_PLAYABILITY_STATUSES:
+        return explicit
+
+    err_code = track.get("error_code")
+    if isinstance(err_code, int) and err_code in _YOUTUBE_ERROR_CODE_MAP:
+        return str(_YOUTUBE_ERROR_CODE_MAP[err_code]["playability_status"])
+
+    avail = str(track.get("availability_state") or "").strip().lower()
+    if avail in {"verified_playable", "verified_preview_only"} or is_verified_real:
+        return "playable"
+    if avail == "region_restricted":
+        return "region_restricted"
+    if avail == "embedding_restricted":
+        return "embedding_restricted"
+    if avail == "verification_pending":
+        return "verification_pending"
+    if avail in {"temporarily_unavailable", "unavailable", "quarantined"}:
+        return "unavailable"
+    if avail == "provider_error":
+        return "provider_error"
+
+    mode = str(track.get("playback_mode") or "").strip().lower()
+    embed_url = track.get("embed_url")
+    if mode == "youtube_embed" and isinstance(embed_url, str) and _YOUTUBE_EMBED_ID_RE.match(embed_url.strip()):
+        return "playable"
+
+    return "metadata_only"
+
+
+def _build_safe_ytmusic_url(
+    track_id: str = "",
+    title: str = "",
+    artist: str = "",
+    video_id: Optional[str] = None,
+) -> str:
+    vid = (video_id or "").strip()
+    if _YOUTUBE_VIDEO_ID_RE.match(vid):
+        return f"https://music.youtube.com/watch?v={vid}"
+    q = f"{title} {artist}".strip() or track_id.strip()
+    if q:
+        return f"https://music.youtube.com/search?q={quote_plus(q)}"
+    return "https://music.youtube.com"
+
+
 def _normalize_user_recommendation_track(
     track: dict,
     idx: int,
@@ -4157,6 +4330,9 @@ def _normalize_user_recommendation_track(
         if (isinstance(spotify_uri, str) and spotify_uri.strip())
         else (f"sonicdna:track:{track_id}" if track_id else None)
     )
+    artwork_meta = _resolve_track_artwork_meta(track)
+    playability_status = _resolve_playability_status(track, is_verified_real=is_verified_real)
+    safe_album_image = artwork_meta["artwork_url"]
     return {
         "id": track_id,
         "track_id": track.get("track_id") or track_id,
@@ -4168,6 +4344,7 @@ def _normalize_user_recommendation_track(
         "audio_url": audio_url,
         "playable": playable,
         "playable_real_audio": playable_real_audio,
+        "playability_status": playability_status,
         "asset_class": asset_class,
         "availability_state": availability_state,
         "is_preview": bool(track.get("is_preview", False)) if is_verified_real else False,
@@ -4188,7 +4365,10 @@ def _normalize_user_recommendation_track(
         "reason": track.get("reason") or "Aligned with your sonic profile.",
         "genre": track.get("genre") or "ambient",
         "duration_ms": track.get("duration_ms") or 180000,
-        "album_image": track.get("album_image"),
+        "album_image": safe_album_image,
+        "artwork_url": artwork_meta["artwork_url"],
+        "artwork_source": artwork_meta["artwork_source"],
+        "artwork_verified": artwork_meta["artwork_verified"],
         "popularity": track.get("popularity"),
         "vocal_status": track.get("vocal_status"),
         "language": track.get("language"),
@@ -5464,6 +5644,11 @@ class PlaybackErrorReportPayload(BaseModel):
     session_token: Optional[str] = None
     track_id: str
     reason: str = "playback_stream_error"
+    error_code: Optional[int] = None
+    provider: Optional[str] = None
+    title: Optional[str] = None
+    artist: Optional[str] = None
+    video_id: Optional[str] = None
 
 
 class PlaybackRecoverPayload(BaseModel):
@@ -5471,6 +5656,11 @@ class PlaybackRecoverPayload(BaseModel):
     track_id: str
     new_playback_url: Optional[str] = None
     new_availability_state: Optional[str] = None
+    error_code: Optional[int] = None
+    provider: Optional[str] = None
+    title: Optional[str] = None
+    artist: Optional[str] = None
+    video_id: Optional[str] = None
 
 
 class AssessmentComparePayload(BaseModel):
@@ -5808,8 +5998,16 @@ def _enrich_resolution_response(resolution: Any, record: Optional[Dict[str, Any]
     res_dict = resolution.to_dict()
     is_quarantined = res_dict.get("availability_state") == "quarantined"
     rec = record or {}
+    artwork_meta = _resolve_track_artwork_meta(rec) if rec else {"artwork_url": None, "artwork_source": None, "artwork_verified": False}
     res_dict["license_url"] = None if is_quarantined else rec.get("license_url")
     res_dict["source_url"] = None if is_quarantined else rec.get("source_url")
+    res_dict["playability_status"] = _resolve_playability_status(
+        {**rec, "availability_state": res_dict.get("availability_state")},
+        is_verified_real=bool(res_dict.get("playable")),
+    )
+    res_dict["artwork_url"] = None if is_quarantined else artwork_meta["artwork_url"]
+    res_dict["artwork_source"] = None if is_quarantined else artwork_meta["artwork_source"]
+    res_dict["artwork_verified"] = False if is_quarantined else artwork_meta["artwork_verified"]
     if is_quarantined:
         res_dict["embed_url"] = None
         res_dict["external_url"] = None
@@ -5850,10 +6048,41 @@ def report_playback_error(payload: PlaybackErrorReportPayload, request: Request)
     Record a transient playback error for a catalog track (authenticated users only).
     Normal users record a per-user error so they cannot DoS/poison the global catalog
     for other listeners; only admins (or confirmed missing disk files) mark globally.
+    Also normalizes YouTube IFrame error codes (2, 5, 100, 101, 150) safely.
     """
     user_id = _require_authenticated_user(payload.session_token, request)
     tid = str(payload.track_id or "").strip()
+    yt_meta = _YOUTUBE_ERROR_CODE_MAP.get(payload.error_code) if payload.error_code is not None else None
+    is_external_yt = (
+        yt_meta is not None
+        or str(payload.provider or "").strip().lower() in {"youtube", "ytmusic", "youtube_embed"}
+        or bool(payload.video_id)
+    )
     if not tid or not playback_service.has_record(tid):
+        if is_external_yt:
+            status_val = yt_meta["playability_status"] if yt_meta else "provider_error"
+            failure_reason = yt_meta["failure_reason"] if yt_meta else (payload.reason or "youtube_playback_error")
+            message = yt_meta["message"] if yt_meta else "Embedded YouTube playback failed."
+            recoverable = bool(yt_meta["recoverable"]) if yt_meta else False
+            return {
+                "ok": True,
+                "track_id": tid,
+                "playable": False,
+                "playability_status": status_val,
+                "error_code": payload.error_code,
+                "failure_reason": failure_reason,
+                "error_reason": failure_reason,
+                "message": message,
+                "recoverable": recoverable,
+                "recovered": False,
+                "replacement_candidate": None,
+                "external_url": _build_safe_ytmusic_url(
+                    track_id=tid,
+                    title=payload.title or "",
+                    artist=payload.artist or "",
+                    video_id=payload.video_id,
+                ),
+            }
         raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
 
     rec = playback_service.get_record(tid) or {}
@@ -5875,6 +6104,26 @@ def report_playback_error(payload: PlaybackErrorReportPayload, request: Request)
         )
     out = _enrich_resolution_response(resolution, rec)
     out["ok"] = True
+    out["error_code"] = payload.error_code
+    out["playability_status"] = (
+        yt_meta["playability_status"]
+        if yt_meta
+        else _resolve_playability_status(
+            {**rec, "availability_state": out.get("availability_state")},
+            is_verified_real=bool(out.get("playable")),
+        )
+    )
+    out["failure_reason"] = yt_meta["failure_reason"] if yt_meta else (out.get("error_reason") or payload.reason)
+    if yt_meta:
+        out["message"] = yt_meta["message"]
+        out["recoverable"] = bool(yt_meta["recoverable"])
+    if not out.get("external_url") and is_external_yt:
+        out["external_url"] = _build_safe_ytmusic_url(
+            track_id=tid,
+            title=payload.title or str(rec.get("title") or ""),
+            artist=payload.artist or str(rec.get("artist") or ""),
+            video_id=payload.video_id or _extract_youtube_video_id(rec),
+        )
     return out
 
 
@@ -5885,13 +6134,64 @@ def recover_playback(payload: PlaybackRecoverPayload, request: Request):
     Normal users can only clear their own per-user error and re-verify the existing server
     asset. Updating `new_playback_url` or setting a custom `new_availability_state`
     requires admin authorization via `X-Admin-Token`.
+    For YouTube IFrame errors (2, 5, 100, 101, 150), returns structured non-fabricated
+    status, failure reason, optional replacement_candidate (only when recovered=True),
+    and safe external YouTube Music handoff link.
     """
     user_id = _require_authenticated_user(payload.session_token, request)
     tid = str(payload.track_id or "").strip()
+    yt_meta = _YOUTUBE_ERROR_CODE_MAP.get(payload.error_code) if payload.error_code is not None else None
+    is_external_yt = (
+        yt_meta is not None
+        or str(payload.provider or "").strip().lower() in {"youtube", "ytmusic", "youtube_embed"}
+        or bool(payload.video_id)
+    )
     if not tid or not playback_service.has_record(tid):
+        if is_external_yt:
+            status_val = yt_meta["playability_status"] if yt_meta else "unavailable"
+            failure_reason = yt_meta["failure_reason"] if yt_meta else "external_stream_unavailable"
+            message = yt_meta["message"] if yt_meta else "No verified in-app replacement stream is available."
+            return {
+                "ok": True,
+                "track_id": tid,
+                "playable": False,
+                "recovered": False,
+                "replacement_candidate": None,
+                "playability_status": status_val,
+                "error_code": payload.error_code,
+                "failure_reason": failure_reason,
+                "error_reason": failure_reason,
+                "message": message,
+                "external_url": _build_safe_ytmusic_url(
+                    track_id=tid,
+                    title=payload.title or "",
+                    artist=payload.artist or "",
+                    video_id=payload.video_id,
+                ),
+            }
         raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
 
     existing_rec = playback_service.get_record(tid) or {}
+    if yt_meta is not None and not yt_meta.get("recoverable", False):
+        return {
+            "ok": True,
+            "track_id": tid,
+            "playable": False,
+            "recovered": False,
+            "replacement_candidate": None,
+            "playability_status": yt_meta["playability_status"],
+            "error_code": payload.error_code,
+            "failure_reason": yt_meta["failure_reason"],
+            "error_reason": yt_meta["failure_reason"],
+            "message": yt_meta["message"],
+            "external_url": _build_safe_ytmusic_url(
+                track_id=tid,
+                title=payload.title or str(existing_rec.get("title") or ""),
+                artist=payload.artist or str(existing_rec.get("artist") or ""),
+                video_id=payload.video_id or _extract_youtube_video_id(existing_rec),
+            ),
+        }
+
     custom_state_requested = (
         payload.new_availability_state is not None
         and str(payload.new_availability_state).strip() != "verified_playable"
@@ -5932,6 +6232,13 @@ def recover_playback(payload: PlaybackRecoverPayload, request: Request):
         updated_rec = playback_service.get_record(tid) or existing_rec
         out = _enrich_resolution_response(resolution, updated_rec)
         out["ok"] = True
+        out["recovered"] = bool(out.get("playable"))
+        out["replacement_candidate"] = None
+        out["playability_status"] = _resolve_playability_status(
+            {**updated_rec, "availability_state": out.get("availability_state")},
+            is_verified_real=bool(out.get("playable")),
+        )
+        out["failure_reason"] = None if out["recovered"] else (out.get("error_reason") or "recovery_unavailable")
         return out
 
     token = _extract_session_token(payload.session_token, request)
@@ -5945,6 +6252,13 @@ def recover_playback(payload: PlaybackRecoverPayload, request: Request):
     updated_rec = playback_service.get_record(tid) or existing_rec
     out = _enrich_resolution_response(resolution, updated_rec)
     out["ok"] = True
+    out["recovered"] = bool(out.get("playable"))
+    out["replacement_candidate"] = None
+    out["playability_status"] = _resolve_playability_status(
+        {**updated_rec, "availability_state": out.get("availability_state")},
+        is_verified_real=bool(out.get("playable")),
+    )
+    out["failure_reason"] = None if out["recovered"] else (out.get("error_reason") or "recovery_unavailable")
     return out
 
 
