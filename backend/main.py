@@ -2534,43 +2534,38 @@ def analyze_open(payload: OpenQuizPayload):
 
 class MessageRequest(BaseModel):
     primary: str
-    shadow: str
-    scores: Dict[str, float]
+    shadow: str = ""
+    scores: Dict[str, float] = Field(default_factory=dict)
+    genres: Optional[List[str]] = None
+    languages: Optional[List[str]] = None
+    moods: Optional[List[str]] = None
+    session_token: Optional[str] = None
 
 
 @app.post("/message/personalized")
-def generate_personalized_message(payload: MessageRequest):
-    """Generate a truly personalized one-sentence reading from Groq AI."""
-    if not groq_client:
-        return {"message": "You are the only person who hears what your library means."}
-        
-    try:
-        scores_desc = ", ".join(f"{k}: {v}%" for k, v in payload.scores.items())
-        prompt = f"""You are a poetic music taste analyst writing a personalized sentence for a user's music identity.
-        
-Their primary music archetype is "{payload.primary}".
-Their shadow music archetype is "{payload.shadow}".
-Their normalized genome scores (on a 0-100 scale) are:
-{scores_desc}
+def generate_personalized_message(payload: MessageRequest, request: Request):
+    """Generate a unique, grounded musical reflection using M11.12 Quote Engine (Gemini + M11.11 retries/fallback)."""
+    from quote_engine import generate_personalized_quote
 
-Write a single, evocative, poetic, and deeply personal sentence (about 10-18 words) that summarizes their unique relationship with sound.
-Guidelines:
-1. Address the user directly ("You...").
-2. Make it feel profound and artistic (e.g., "You collect songs the way astronomers collect stars" or "You build entire cathedrals out of restraint").
-3. DO NOT wrap in quotes.
-4. DO NOT say "Here is the sentence" or add extra text. Only return the single sentence."""
+    # Strictly isolate per-user quote history when authenticated; never leak data across accounts
+    resolved_uid = None
+    raw_tok = _extract_session_token(payload.session_token, request)
+    if raw_tok:
+        try:
+            resolved_uid = _require_authenticated_user(payload.session_token, request)
+        except HTTPException:
+            resolved_uid = None
 
-        groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-        msg = groq_client.chat.completions.create(
-            model=groq_model,
-            max_tokens=100,
-            messages=[{"role": "user", "content": prompt}]
-        )
-        text = msg.choices[0].message.content.strip().strip('"').strip("'")
-        return {"message": text}
-    except Exception as e:
-        print(f"[message.error] failed to generate personalized message: {e}")
-        return {"message": "You are the only person who hears what your library means."}
+    user_scope = resolved_uid or f"anon:{hashlib.sha256((payload.primary + '|' + (payload.shadow or '')).encode('utf-8')).hexdigest()[:16]}"
+    return generate_personalized_quote(
+        user_id=user_scope,
+        primary=payload.primary,
+        shadow=payload.shadow or payload.primary,
+        scores=payload.scores,
+        genres=payload.genres,
+        languages=payload.languages,
+        moods=payload.moods,
+    )
 
 
 def is_meaningful_answer(text: str) -> bool:

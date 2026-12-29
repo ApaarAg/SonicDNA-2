@@ -3839,7 +3839,7 @@ only for you."></h2>
           </p>
           <div class="mt-10 flex flex-wrap items-center justify-between gap-4">
             <div class="mono text-[10px] tracking-[0.3em] text-white/50">
-              ENGINE · ÆON-7 · COMPOSED FROM 1,247 OF YOUR SONGS
+              ENGINE · GEMINI · PERSONALIZED REFLECTION
             </div>
             <button id="msg-next" type="button" class="magnetic inline-flex items-center gap-3 rounded-full border border-white/15 bg-white/[0.04] pl-2 pr-5 py-1.5 text-sm hover:bg-white/[0.08] transition">
               <span class="w-8 h-8 rounded-full bg-white text-ink flex items-center justify-center">
@@ -3897,25 +3897,32 @@ only for you."></h2>
         };
         tick();
       }
-      btn.addEventListener('click', async () => {
-        const token = window.sonicState?.session_token || localStorage.getItem('sonic_session');
+      let isComposingQuote = false;
+      async function composePersonalizedQuote(forceNew = true) {
+        if (isComposingQuote) return;
+        const token = window.sonicState?.session_token || localStorage.getItem('sonic_session') || '';
         const reading = window.__sonicReading;
-        if (token && reading && reading.primary) {
-          const labelSpan = btn.querySelector('.label');
-          const origLabel = labelSpan ? labelSpan.textContent : '';
+        const labelSpan = btn.querySelector('.label');
+        const origLabel = labelSpan ? labelSpan.textContent : 'COMPOSE ANOTHER';
+        if (reading && reading.primary) {
+          isComposingQuote = true;
           btn.disabled = true;
           if (labelSpan) labelSpan.textContent = 'COMPOSING…';
           try {
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            const savedLangs = (() => {
+              try { return JSON.parse(localStorage.getItem('sonic_dna_languages') || '[]'); } catch (_) { return []; }
+            })();
             const resp = await fetch(`${window.SONIC_API_BASE}/message/personalized`, {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`,
-              },
+              headers,
               body: JSON.stringify({
                 primary: reading.primary,
                 shadow: reading.shadow || reading.primary,
                 scores: reading.scores || {},
+                languages: Array.isArray(savedLangs) ? savedLangs.slice(0, 3) : [],
+                session_token: token || undefined,
               }),
             });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -3925,15 +3932,23 @@ only for you."></h2>
               return;
             }
           } catch (err) {
-            console.warn('[SonicDNA] Personalized message compose failed, using offline fallback:', err.message);
+            console.warn('[SonicDNA] Personalized quote compose failed, using offline fallback:', err?.name || 'Error');
           } finally {
+            isComposingQuote = false;
             btn.disabled = false;
             if (labelSpan) labelSpan.textContent = origLabel || 'COMPOSE ANOTHER';
           }
         }
-        i = (i+1) % lines.length;
-        type(lines[i]);
-      });
+        if (forceNew) {
+          i = (i + 1) % lines.length;
+          type(lines[i]);
+        }
+      }
+      btn.addEventListener('click', () => composePersonalizedQuote(true));
+      window.addEventListener('sonic:reading', () => composePersonalizedQuote(false));
+      if (window.__sonicReading && window.__sonicReading.primary) {
+        composePersonalizedQuote(false);
+      }
     };
   </script>
 
@@ -5670,22 +5685,22 @@ without a passport."></h2>
         </div>
       </div>
 
-      <!-- Path tickets -->
+      <!-- Path tickets (curated sonic pairings — live discovery routes populate dynamically) -->
       <div id="atlas-path-tickets" class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
-        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-          <div class="mono text-[10px] tracking-[0.3em] text-white/50">PATHWAY · 001</div>
+        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5 hover:border-white/20 transition">
+          <div class="mono text-[10px] tracking-[0.3em] text-white/50">ROUTE · 001</div>
           <div class="serif text-lg mt-2">Lagos → Reykjavík</div>
-          <p class="text-sm text-white/55 mt-2">Afrobeats reframed through glacial ambient. 12,402 listeners crossing tonight.</p>
+          <p class="text-sm text-white/55 mt-2">Afrobeats rhythmic warmth paired with glacial ambient textures.</p>
         </div>
-        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5" style="transition-delay:80ms">
-          <div class="mono text-[10px] tracking-[0.3em] text-white/50">PATHWAY · 002</div>
+        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5 hover:border-white/20 transition" style="transition-delay:80ms">
+          <div class="mono text-[10px] tracking-[0.3em] text-white/50">ROUTE · 002</div>
           <div class="serif text-lg mt-2">Seoul → Mexico City</div>
-          <p class="text-sm text-white/55 mt-2">K-R&B finds its mirror in bolero. Slow-burn matches up 38% this week.</p>
+          <p class="text-sm text-white/55 mt-2">K-R&B vocal phrasing meeting late-night bolero harmony.</p>
         </div>
-        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5" style="transition-delay:160ms">
-          <div class="mono text-[10px] tracking-[0.3em] text-white/50">PATHWAY · 003</div>
-          <div class="serif text-lg mt-2">Berlin → São Paulo</div>
-          <p class="text-sm text-white/55 mt-2">Techno hands the bassline to baile funk. Tempo locked at 130 BPM.</p>
+        <div class="reveal rounded-2xl border border-white/10 bg-white/[0.03] p-5 hover:border-white/20 transition" style="transition-delay:160ms">
+          <div class="mono text-[10px] tracking-[0.3em] text-white/50">ROUTE · 003</div>
+          <div class="serif text-lg mt-2">Chennai → London</div>
+          <p class="text-sm text-white/55 mt-2">Tamil melodic cinema intersecting with UK electronic soundscapes.</p>
         </div>
       </div>
     </div>
@@ -5767,24 +5782,59 @@ without a passport."></h2>
 
       async function loadOutlineMap() {
         if (outlineMapLoaded) return outlineMapHTML;
-        // Programmatic minimalist world graticule & continent silhouettes (zero network 404s)
+        // High-precision equirectangular world geography (real [lon, lat] polygons, zero external CDN failures)
         const latLines = [-60, -30, 0, 30, 60].map(lat => {
           const y = 241.591 + ((90 - lat) / 180) * 458.627;
-          return `<line x1="30.767" y1="${y.toFixed(1)}" x2="814.844" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.04)" stroke-width="0.6" stroke-dasharray="2 4"/>`;
+          const isEq = lat === 0;
+          return `<line x1="30.767" y1="${y.toFixed(1)}" x2="814.844" y2="${y.toFixed(1)}" stroke="${isEq ? 'rgba(139,92,246,0.16)' : 'rgba(255,255,255,0.045)'}" stroke-width="${isEq ? '0.8' : '0.5'}" stroke-dasharray="${isEq ? '4 6' : '2 5'}"/>`;
         }).join('');
-        const lonLines = [-150, -100, -50, 0, 50, 100, 150].map(lon => {
+        const lonLines = [-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150].map(lon => {
           const x = 30.767 + ((lon + 180) / 360) * 784.077;
-          return `<line x1="${x.toFixed(1)}" y1="241.591" x2="${x.toFixed(1)}" y2="700.218" stroke="rgba(255,255,255,0.04)" stroke-width="0.6" stroke-dasharray="2 4"/>`;
+          return `<line x1="${x.toFixed(1)}" y1="241.591" x2="${x.toFixed(1)}" y2="700.218" stroke="rgba(255,255,255,0.035)" stroke-width="0.5" stroke-dasharray="2 5"/>`;
         }).join('');
-        const continents = [
-          'M110,335 Q165,305 225,325 Q245,355 215,395 Q175,425 145,405 Q105,380 110,335 Z',
-          'M220,445 Q265,435 285,480 Q275,565 245,620 Q220,585 215,515 Z',
-          'M380,315 Q435,295 475,320 Q470,365 425,375 Q385,365 380,315 Z',
-          'M385,385 Q450,375 485,425 Q475,525 435,575 Q395,535 385,445 Z',
-          'M480,310 Q595,290 685,335 Q705,395 655,445 Q565,455 505,405 Q475,355 480,310 Z',
-          'M660,495 Q725,485 745,530 Q725,575 670,565 Q645,530 660,495 Z'
-        ].map(d => `<path d="${d}" class="country-path fill-white/[0.025] stroke-white/12"/>`).join('');
-        outlineMapHTML = `<g id="map-countries-outline" style="stroke-width:0.75;">${latLines}${lonLines}${continents}</g>`;
+        const polyToPath = (pts) => pts.map(([lon, lat], idx) => {
+          const [x, y] = project(lat, lon);
+          return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+        }).join(' ') + ' Z';
+        const WORLD_POLYGONS = [
+          // North America
+          [[-168,66],[-162,70],[-140,70],[-125,70],[-110,69],[-95,69],[-80,66],[-64,60],[-55,52],[-60,46],[-67,45],[-70,42],[-75,36],[-80,31],[-81,25],[-83,29],[-89,30],[-95,29],[-97,22],[-92,19],[-87,21],[-84,15],[-82,9],[-78,8],[-84,10],[-90,14],[-95,16],[-105,20],[-110,24],[-114,31],[-117,33],[-121,35],[-125,40],[-125,49],[-131,54],[-138,59],[-148,60],[-157,57],[-164,55],[-166,60]],
+          // Greenland
+          [[-44,60],[-34,66],[-20,73],[-18,80],[-30,83],[-50,82],[-62,76],[-55,68]],
+          // Iceland
+          [[-24,64],[-19,63.5],[-14,65],[-16,66.5],[-22,66]],
+          // South America
+          [[-78,9],[-72,11],[-62,10],[-52,4],[-48,0],[-41,-3],[-35,-6],[-35,-12],[-39,-18],[-42,-23],[-48,-26],[-53,-34],[-58,-38],[-65,-42],[-67,-50],[-68,-55],[-73,-53],[-75,-46],[-73,-37],[-71,-28],[-70,-18],[-76,-14],[-81,-5],[-79,2]],
+          // Europe + Scandinavia
+          [[-9,37],[-9,42],[-2,43],[-4,48],[2,51],[8,54],[10,58],[5,61],[11,65],[17,69],[26,71],[32,69],[40,67],[42,60],[38,52],[40,46],[32,46],[28,41],[24,38],[19,40],[15,38],[12,42],[8,44],[4,43],[0,39],[-5,36]],
+          // UK & Ireland
+          [[-6,50],[1,51],[2,53],[-1,55],[-2,58],[-6,58],[-5,54],[-8,54],[-10,52],[-6,51]],
+          // Africa
+          [[-17,15],[-12,24],[-6,35],[3,37],[10,37],[12,33],[20,32],[25,31],[32,31],[35,24],[39,19],[43,12],[51,11],[49,6],[41,-1],[40,-10],[35,-19],[33,-26],[28,-33],[18,-35],[15,-27],[12,-17],[12,-6],[9,2],[3,6],[-4,5],[-10,6],[-14,10]],
+          // Madagascar
+          [[44,-25],[46,-16],[50,-12],[50,-18],[47,-25]],
+          // Eurasia / Middle East / India / SE Asia / East Asia
+          [[28,41],[36,36],[35,31],[40,26],[44,13],[53,16],[59,22],[56,26],[50,30],[54,27],[60,25],[67,25],[72,21],[73,15],[77,8],[80,12],[85,20],[89,22],[92,21],[96,17],[99,13],[101,3],[104,1],[103,10],[108,12],[109,21],[116,22],[121,28],[122,31],[120,38],[125,39],[129,35],[129,40],[135,44],[141,51],[142,58],[156,51],[162,58],[172,64],[170,69],[145,72],[120,73],[95,74],[70,71],[55,70],[40,67],[42,60],[38,52],[40,46],[32,46]],
+          // Sri Lanka
+          [[80,9],[82,8],[81,6],[80,7]],
+          // Japan
+          [[130,31],[133,33],[137,35],[141,36],[142,40],[145,44],[141,45],[139,40],[136,37],[131,34]],
+          // Sumatra / Java / Borneo
+          [[95,5],[100,1],[105,-6],[104,-6],[99,0]],
+          [[106,-6],[114,-8],[115,-9],[106,-7]],
+          [[109,1],[114,4],[118,5],[118,1],[115,-3],[111,-3]],
+          // Philippines
+          [[120,18],[123,14],[126,7],[122,7],[120,14]],
+          // Australia
+          [[114,-22],[119,-20],[126,-15],[131,-12],[136,-12],[141,-16],[143,-11],[146,-17],[150,-22],[153,-28],[150,-35],[145,-38],[138,-35],[130,-32],[122,-34],[115,-34],[114,-28]],
+          // New Zealand
+          [[173,-35],[178,-38],[175,-41],[169,-46],[167,-45],[171,-41]]
+        ];
+        const continents = WORLD_POLYGONS.map(poly =>
+          `<path d="${polyToPath(poly)}" class="country-path fill-[#11131d]/90 stroke-white/[0.14] hover:fill-[#191d2e] transition-colors duration-300"/>`
+        ).join('');
+        const oceanGlow = `<defs><radialGradient id="atlasOceanGlow" cx="50%" cy="46%" r="58%"><stop offset="0%" stop-color="#4F46E5" stop-opacity="0.10"/><stop offset="55%" stop-color="#0E101A" stop-opacity="0.06"/><stop offset="100%" stop-color="#06060A" stop-opacity="0"/></radialGradient></defs><rect x="30.767" y="241.591" width="784.077" height="458.627" fill="url(#atlasOceanGlow)"/>`;
+        outlineMapHTML = `<g id="map-countries-outline" style="stroke-width:0.65; stroke-linejoin:round;">${oceanGlow}${latLines}${lonLines}${continents}</g>`;
         outlineMapLoaded = true;
         return outlineMapHTML;
       }
@@ -10349,8 +10399,44 @@ in the songs."></h2>
   let ytApiPlayer = null;
   let ytCurrentTrack = null;
   let ytPlaybackState = 'idle';
+  let ytPlayStartTs = 0;
+  window.__lastPlaybackLatencyMs = null;
   const ytAutoRecoveryAttempted = new Set();
   const ytRecoveryInFlight = new Set();
+
+  function prefetchNextQueueArtwork() {
+    try {
+      const q = Array.isArray(sonicState?.activeQueue) ? sonicState.activeQueue : [];
+      const nextIdx = (sonicState?.activeQueueIndex ?? -1) + 1;
+      if (nextIdx >= 0 && nextIdx < q.length) {
+        const art = q[nextIdx]?.artwork_url;
+        if (art && typeof window.safeExternalUrl === 'function') {
+          const safeArt = window.safeExternalUrl(art);
+          if (safeArt) {
+            const img = new Image();
+            img.decoding = 'async';
+            img.src = safeArt;
+          }
+        }
+      }
+    } catch (_) {
+      // Non-critical prefetch
+    }
+  }
+
+  // Pre-warm official YouTube IFrame Player API lazily on idle so first Play click starts faster
+  if (typeof window !== 'undefined') {
+    const _prewarmYt = () => {
+      if (typeof loadYouTubeIFrameApi === 'function') {
+        loadYouTubeIFrameApi().catch(() => {});
+      }
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(_prewarmYt, { timeout: 2500 });
+    } else {
+      setTimeout(_prewarmYt, 1800);
+    }
+  }
 
   const YT_ERROR_MESSAGES = {
     2: 'Invalid YouTube video ID. Try opening this track on YouTube Music.',
@@ -10587,14 +10673,17 @@ in the songs."></h2>
       });
     }
     if (modal) modal.classList.remove('hidden');
+    ytPlayStartTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     setPlaybackState('loading');
+    prefetchNextQueueArtwork();
 
     const immediateEmbedUrl = embedUrl || (
       videoId
         ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?enablejsapi=1&rel=0&modestbranding=1`
         : ''
     );
-    if (iframe && immediateEmbedUrl && !(ytApiPlayer && typeof ytApiPlayer.loadVideoById === 'function')) {
+    const ytApiReadyNow = Boolean(window.YT && typeof window.YT.Player === 'function');
+    if (iframe && immediateEmbedUrl && !ytApiReadyNow && !(ytApiPlayer && typeof ytApiPlayer.loadVideoById === 'function')) {
       iframe.src = immediateEmbedUrl;
       iframe.classList.remove('hidden');
     }
@@ -10632,6 +10721,11 @@ in the songs."></h2>
               const S = window.YT.PlayerState;
               if (ev.data === S.PLAYING) {
                 if (typeof recAudio !== 'undefined' && !recAudio.paused) recAudio.pause();
+                if (ytPlayStartTs > 0) {
+                  const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                  window.__lastPlaybackLatencyMs = Math.round(nowTs - ytPlayStartTs);
+                  ytPlayStartTs = 0;
+                }
                 setPlaybackState('playing');
               } else if (ev.data === S.PAUSED) {
                 setPlaybackState('paused');
