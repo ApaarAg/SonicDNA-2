@@ -241,12 +241,25 @@ def detect_track_language(
     otherwise falling back to inline Unicode script and explicit-token detection.
     """
     if _lang_intel is not None:
-        detect_fn = getattr(_lang_intel, "detect_track_language", None)
-        if callable(detect_fn):
+        classify_fn = getattr(_lang_intel, "classify_track_language", None)
+        if callable(classify_fn):
             try:
-                res = detect_fn(title=title, artist=artist, album=album, explicit_language=explicit_language)
+                res = classify_fn(
+                    {
+                        "title": title,
+                        "artist": artist,
+                        "album": album,
+                        "language": explicit_language,
+                    }
+                )
                 if isinstance(res, dict) and res.get("language"):
-                    return res
+                    out = dict(res)
+                    norm_lbl = normalize_language_label(out.get("language"))
+                    if norm_lbl:
+                        out["language"] = norm_lbl
+                    if out.get("source") == "script":
+                        out["source"] = "unicode_script"
+                    return out
             except Exception:
                 pass
 
@@ -286,18 +299,26 @@ def is_language_mismatch(
         return False
 
     if _lang_intel is not None:
-        mismatch_fn = getattr(_lang_intel, "is_language_mismatch", None)
-        if callable(mismatch_fn):
+        match_fn = getattr(_lang_intel, "matches_language_constraint", None)
+        if callable(match_fn):
             try:
-                return bool(
-                    mismatch_fn(
-                        requested_language=req_norm,
-                        detected_language=detected_language,
-                        title=title,
-                        artist=artist,
-                        allow_multilingual=allow_multilingual,
-                    )
+                track_dict = {
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "language": detected_language,
+                }
+                allowed, _mult, reason = match_fn(
+                    track_dict,
+                    req_norm,
+                    allow_multilingual=allow_multilingual,
+                    allow_instrumental=True,
                 )
+                # Unknown/ambiguous tracks with no contradictory signals are NOT dropped here
+                # (strict callers like nl_discovery filter unknown/unspecified separately).
+                if reason.startswith("ambiguous_or_unknown"):
+                    return False
+                return not bool(allowed)
             except Exception:
                 pass
 
@@ -326,6 +347,15 @@ def enrich_track_language(
         album=track.album,
         explicit_language=track.language,
     )
+    if det.get("contradictory_signals") and str(track.language or "").strip().lower() in {"en", "english"}:
+        script_det = detect_track_language(
+            track.track_name,
+            artist=track.artist_name,
+            album=track.album,
+            explicit_language=None,
+        )
+        if script_det.get("source") == "unicode_script":
+            det = script_det
     det_lang = str(det.get("language") or "unknown")
     det_src = str(det.get("source") or "none")
     if det_src in {"unicode_script", "metadata_keyword"}:
@@ -1770,7 +1800,8 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             chart_position=chart_position,
             popularity_score=popularity_score,
             popularity_tier=resolved_tier,
-            language=self._language or "unknown",
+            # Never stamp YTMusic's UI locale (self._language, e.g. "en") as the track's song language
+            language=str(item.get("language") or "unknown"),
             availability_state=playback["availability_state"],
             playback_mode=playback["playback_mode"],
             embed_url=playback["embed_url"],

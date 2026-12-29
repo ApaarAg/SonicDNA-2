@@ -522,21 +522,21 @@ def _classify_track_language(track: Mapping[str, Any]) -> Dict[str, Any]:
 
     effective_declared = declared_lang or genre_lang_hint or region_hint_lang
 
-    # Optional enrichment from external language_intelligence module when present
+    # Detect contradiction between non-Latin script in text and declared/region metadata
+    conflict = False
     if _lang_intel is not None:
         ext_fn = getattr(_lang_intel, "classify_track_language", None)
         if callable(ext_fn):
             try:
                 ext_res = ext_fn(track)
-                if isinstance(ext_res, Mapping) and ext_res.get("language"):
-                    ext_lang = normalize_language(str(ext_res.get("language")))
+                if isinstance(ext_res, Mapping):
+                    if ext_res.get("contradictory_signals"):
+                        conflict = True
+                    ext_lang = normalize_language(str(ext_res.get("language") or ""))
                     if ext_lang and not script_langs:
                         effective_declared = ext_lang
             except Exception:
                 pass
-
-    # Detect contradiction between non-Latin script in text and declared/region metadata
-    conflict = False
     if script_langs:
         primary_script_lang = script_langs[0]
         if effective_declared and effective_declared not in script_langs:
@@ -588,8 +588,8 @@ def _matches_language_constraint(
             return False, "instrumental_excluded"
         return True, "multilingual_allowed"
 
-    # Script conflict with non-matching target (e.g., claims Tamil, Arabic script title)
-    if conflict and track_lang != norm_target:
+    # Reject contradictory metadata/script signals regardless of script/target alignment
+    if conflict:
         return False, "metadata_script_conflict"
 
     if is_inst:

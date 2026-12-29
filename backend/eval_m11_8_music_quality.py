@@ -340,7 +340,7 @@ def compute_gemini_intent_extraction_accuracy(cases: Sequence[Mapping[str, Any]]
         if exp_mood:
             total_facets += 1
             got_mood = str(parsed.get("mood") or "").strip().lower()
-            if got_mood == exp_mood or exp_mood in query.lower() and got_mood:
+            if got_mood == exp_mood:
                 correct_facets += 1
     return _ratio(correct_facets, total_facets)
 
