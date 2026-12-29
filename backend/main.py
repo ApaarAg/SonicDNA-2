@@ -403,9 +403,6 @@ def validate_deployment_environment() -> dict:
 
     session_secret = os.getenv("SESSION_TOKEN_SECRET") or ""
     admin_token = (os.getenv("SONICDNA_ADMIN_TOKEN") or "").strip()
-    spotify_client_id = (os.getenv("SPOTIFY_CLIENT_ID") or "").strip()
-    spotify_redirect_uri = os.getenv("SPOTIFY_REDIRECT_URI") or ""
-    spotify_enc_key = (os.getenv("SPOTIFY_TOKEN_ENCRYPTION_KEY") or "").strip()
     frontend_url = _frontend_url() or ""
     cors_origins = _split_csv_env(os.getenv("CORS_ALLOW_ORIGINS"))
 
@@ -429,18 +426,8 @@ def validate_deployment_environment() -> dict:
         message = "SONICDNA_ADMIN_TOKEN must be at least 24 characters and not a placeholder in production."
         (errors if production else warnings).append(message)
 
-    if not spotify_redirect_uri:
-        if spotify_client_id:
-            message = "SPOTIFY_REDIRECT_URI is required when SPOTIFY_CLIENT_ID is set."
-            (errors if production else warnings).append(message)
-        else:
-            warnings.append("SPOTIFY_REDIRECT_URI is not set; Spotify OAuth is disabled/optional.")
-    elif production and (not _is_https_url(spotify_redirect_uri) or _is_local_url(spotify_redirect_uri)):
-        message = "SPOTIFY_REDIRECT_URI must be a public HTTPS URL in production."
-        (errors if spotify_client_id else warnings).append(message)
-
     if not frontend_url:
-        message = "FRONTEND_URL or SONICDNA_FRONTEND_URL is not set; OAuth redirects will use a local fallback."
+        message = "FRONTEND_URL or SONICDNA_FRONTEND_URL is not set; redirects will use a local fallback."
         (errors if production else warnings).append(message)
     elif production and (not _is_https_url(frontend_url) or _is_local_url(frontend_url)):
         errors.append("FRONTEND_URL / SONICDNA_FRONTEND_URL must be a public HTTPS URL in production.")
@@ -449,25 +436,6 @@ def validate_deployment_environment() -> dict:
         errors.append("CORS_ALLOW_ORIGINS must not include '*' in production.")
     if production and not _cors_origins():
         errors.append("Production CORS has no allowed origins configured.")
-
-    if not spotify_enc_key:
-        message = "SPOTIFY_TOKEN_ENCRYPTION_KEY is not set; token encryption uses a development fallback key."
-        (errors if production else warnings).append(message)
-    else:
-        is_valid_fernet = False
-        try:
-            from cryptography.fernet import Fernet
-            Fernet(spotify_enc_key.encode("utf-8"))
-            is_valid_fernet = True
-        except Exception:
-            is_valid_fernet = False
-        if (
-            spotify_enc_key.lower() in INSECURE_SESSION_SECRETS
-            or "replace-with" in spotify_enc_key.lower()
-            or not is_valid_fernet
-        ):
-            message = "SPOTIFY_TOKEN_ENCRYPTION_KEY must be a valid Fernet key in production."
-            (errors if production else warnings).append(message)
 
     db_status = get_database_status()
     if db_status.get("fallback_active") and not bool(os.getenv("SONICDNA_ALLOW_SQLITE_PERSISTENCE")):
@@ -500,12 +468,6 @@ def enforce_deployment_environment() -> dict:
         print(f"[startup.config.error] {error}")
     if report["production"] and report["errors"]:
         raise RuntimeError("Unsafe production configuration: " + "; ".join(report["errors"]))
-    try:
-        duplicates = count_duplicate_spotify_connections()
-        if duplicates:
-            print(f"[startup.spotify.warning] duplicate_spotify_connections={duplicates}")
-    except Exception as exc:
-        print(f"[startup.spotify.warning] duplicate_check_failed={_redact_for_log(exc)}")
     return report
 
 
@@ -1029,14 +991,6 @@ class SessionUserPayload(BaseModel):
     requested_minutes: Optional[int] = None
     target_minutes: Optional[int] = None
     session_type: Optional[str] = None
-
-class SaveSpotifyTrackPayload(BaseModel):
-    session_token: Optional[str] = None
-    track_id: str
-
-class DemoConnectPayload(BaseModel):
-    session_token: Optional[str] = None
-    preset: str = "nocturnal_ambient"
 
 class SaveSnapshotPayload(BaseModel):
     session_token: Optional[str] = None
@@ -3974,6 +3928,76 @@ def _fallback_playlist_response(payload: PlaylistTrialPayload, requested_size: i
     }
 
 
+_REGION_TO_LANGUAGE_MAP = {
+    "india_tamil": "tamil",
+    "tamil": "tamil",
+    "ta": "tamil",
+    "india_hindi": "hindi",
+    "hindi": "hindi",
+    "hi": "hindi",
+    "india_malayalam": "malayalam",
+    "malayalam": "malayalam",
+    "ml": "malayalam",
+    "india_telugu": "telugu",
+    "telugu": "telugu",
+    "te": "telugu",
+    "india_kannada": "kannada",
+    "kannada": "kannada",
+    "kn": "kannada",
+    "india_bengali": "bengali",
+    "bengali": "bengali",
+    "bn": "bengali",
+    "india_punjabi": "punjabi",
+    "punjabi": "punjabi",
+    "pa": "punjabi",
+    "india_marathi": "marathi",
+    "marathi": "marathi",
+    "mr": "marathi",
+    "india_gujarati": "gujarati",
+    "gujarati": "gujarati",
+    "gu": "gujarati",
+    "global_english": "english",
+    "english": "english",
+    "en": "english",
+    "us": "english",
+    "uk": "english",
+    "spanish": "spanish",
+    "latam": "spanish",
+    "es": "spanish",
+    "arabic": "arabic",
+    "mena": "arabic",
+    "ar": "arabic",
+    "korean": "korean",
+    "korea": "korean",
+    "kr": "korean",
+    "ko": "korean",
+    "japanese": "japanese",
+    "japan": "japanese",
+    "jp": "japanese",
+    "ja": "japanese",
+    "french": "french",
+    "france": "french",
+    "fr": "french",
+    "portuguese": "portuguese",
+    "brazil": "portuguese",
+    "pt": "portuguese",
+}
+
+
+def _region_to_language(region: Optional[str]) -> Optional[str]:
+    key = str(region or "").strip().lower().replace("-", "_")
+    if not key:
+        return None
+    if key in _REGION_TO_LANGUAGE_MAP:
+        return _REGION_TO_LANGUAGE_MAP[key]
+    for prefix in ("india_", "global_"):
+        if key.startswith(prefix):
+            suffix = key[len(prefix):]
+            if suffix in _REGION_TO_LANGUAGE_MAP:
+                return _REGION_TO_LANGUAGE_MAP[suffix]
+    return None
+
+
 class NLDiscoveryPayload(BaseModel):
     session_token: Optional[str] = None
     query: str
@@ -3982,6 +4006,10 @@ class NLDiscoveryPayload(BaseModel):
     limit: int = Field(default=12, ge=1, le=50)
     disliked_tracks: List[str] = Field(default_factory=list)
     disliked_artists: List[str] = Field(default_factory=list)
+    region: Optional[str] = None
+    language: Optional[str] = None
+    allow_multilingual: bool = True
+    allow_instrumental: bool = True
 
 
 @app.get("/ai/gemini/status")
@@ -4002,9 +4030,12 @@ def nl_discovery_recommendations(payload: NLDiscoveryPayload, request: Request):
     if not clean_query:
         raise HTTPException(status_code=400, detail="query must be non-empty.")
 
+    effective_language = (str(payload.language).strip().lower() if payload.language else None) or _region_to_language(payload.region)
+
     with SessionLocal() as db_session:
         try:
-            return run_nl_discovery(
+            result = _call_with_supported_kwargs(
+                run_nl_discovery,
                 db_session,
                 user_id=user_id,
                 session_token=_extract_session_token(payload.session_token, request),
@@ -4014,7 +4045,16 @@ def nl_discovery_recommendations(payload: NLDiscoveryPayload, request: Request):
                 limit=payload.limit,
                 disliked_tracks=payload.disliked_tracks,
                 disliked_artists=payload.disliked_artists,
+                region=payload.region,
+                language=effective_language,
+                allow_multilingual=payload.allow_multilingual,
+                allow_instrumental=payload.allow_instrumental,
             )
+            if isinstance(result, dict):
+                result.setdefault("language", effective_language)
+                result.setdefault("allow_multilingual", payload.allow_multilingual)
+                result.setdefault("allow_instrumental", payload.allow_instrumental)
+            return result
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -4151,6 +4191,7 @@ def _normalize_user_recommendation_track(
         "album_image": track.get("album_image"),
         "popularity": track.get("popularity"),
         "vocal_status": track.get("vocal_status"),
+        "language": track.get("language"),
     }
 
 
@@ -5312,21 +5353,6 @@ def auth_callback(
             return _redirect_with_spotify_status(return_to, "error", "connection_failed")
 
 
-@app.get("/spotify/login")
-def spotify_login(
-    request: Request,
-    session_token: Optional[str] = None,
-    return_to: Optional[str] = None,
-    format: Optional[str] = None,
-):
-    return auth_login(request=request, session_token=session_token, return_to=return_to, format=format)
-
-
-@app.get("/spotify/callback")
-def spotify_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
-    return auth_callback(code=code, state=state, error=error)
-
-
 @app.get("/callback")
 def legacy_spotify_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
     return auth_callback(code=code, state=state, error=error)
@@ -5355,146 +5381,6 @@ def api_trigger_email_reminders(request: Request, min_days: int = 7, force: bool
     with _latency_span("email_api", "trigger_reminders"):
         result = trigger_recalibration_reminders(min_days_since_calibration=min_days, force=force)
         return result
-
-
-def _demo_endpoints_allowed() -> bool:
-    if _is_production_environment():
-        return False
-    explicit = os.getenv("SONICDNA_ALLOW_DEMO_ENDPOINTS", "").strip().lower()
-    if explicit in {"0", "false", "no", "off"}:
-        return False
-    if explicit in {"1", "true", "yes", "on"}:
-        return True
-    return True
-
-
-@app.get("/spotify/capabilities")
-def spotify_capabilities():
-    """Return live Spotify OAuth setup state without exposing secret or env values."""
-    oauth_configured = bool(spotify_oauth and spotify_oauth.configured())
-    redirect_diag = (
-        spotify_oauth.validate_redirect_uri()
-        if spotify_oauth
-        else {"configured": False, "valid": False, "reason": "uninitialized"}
-    )
-    missing_vars = (
-        spotify_oauth.missing_env_vars()
-        if spotify_oauth
-        else ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REDIRECT_URI"]
-    )
-    demo_allowed = _demo_endpoints_allowed()
-    return {
-        "oauth_configured": oauth_configured,
-        "redirect_uri_configured": bool(redirect_diag.get("configured")),
-        "redirect_uri_valid": bool(redirect_diag.get("valid")),
-        "redirect_uri_status": redirect_diag.get("reason"),
-        "missing_env_vars": missing_vars,
-        "demo_available": demo_allowed,
-        "access_tier_note": {
-            "tier": "development_personal",
-            "max_5_authorized_users": True,
-            "kyb_required_for_business_tier": True,
-            "deprecated_endpoints_not_used": [
-                "/v1/audio-features",
-                "/v1/recommendations",
-                "/v1/artists/{id}/related-artists",
-            ],
-        },
-        "presets": [
-            {
-                "id": k,
-                "label": v["label"],
-                "description": v["description"],
-                "genres": v["genres"],
-            }
-            for k, v in DEMO_LISTENING_PRESETS.items()
-        ] if demo_allowed else [],
-    }
-
-
-@app.post("/spotify/demo/connect")
-def spotify_demo_connect(payload: DemoConnectPayload, request: Request):
-    """Connect an explicit demo listening profile preset for the authenticated user."""
-    with _latency_span("spotify_api", "spotify_demo_connect"):
-        if not _demo_endpoints_allowed():
-            raise HTTPException(
-                status_code=403,
-                detail="Demo mode is disabled in production.",
-            )
-        user_id = _require_authenticated_user(payload.session_token, request)
-        preset_key = (payload.preset or "nocturnal_ambient").strip()
-        preset = DEMO_LISTENING_PRESETS.get(preset_key)
-        if not preset:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown demo preset '{preset_key}'. Available: {', '.join(DEMO_LISTENING_PRESETS.keys())}",
-            )
-        save_spotify_connection(
-            user_id=user_id,
-            spotify_user_id=f"demo:{preset_key}",
-            access_token="demo-mode-token",
-            refresh_token="demo-mode-refresh",
-            expires_in=86400 * 30,
-        )
-        save_spotify_tracks(user_id, preset["tracks"], "medium_term")
-        return _spotify_status_payload(user_id, connected=True)
-
-
-@app.get("/spotify/status")
-def spotify_status(request: Request, session_token: Optional[str] = None):
-    with _latency_span("spotify_api", "spotify_status"):
-        user_id = _require_authenticated_user(session_token, request)
-        return _spotify_status_payload(user_id, connected=True)
-
-
-@app.post("/spotify/disconnect")
-def spotify_disconnect(payload: SessionUserPayload, request: Request):
-    with _latency_span("spotify_api", "spotify_disconnect"):
-        user_id = _require_authenticated_user(payload.session_token, request)
-        delete_spotify_connection(user_id)
-        return {"connected": False, "disconnected": True}
-
-
-@app.post("/spotify/save_track")
-def save_spotify_track(payload: SaveSpotifyTrackPayload, request: Request):
-    with _latency_span("spotify_api", "spotify_save_track"):
-        user_id = _require_authenticated_user(payload.session_token, request)
-
-        connection = get_spotify_connection(user_id)
-        if not connection:
-            raise HTTPException(status_code=400, detail="Spotify account not connected.")
-        if str(connection.get("spotify_user_id") or "").startswith("demo:"):
-            raise HTTPException(
-                status_code=400,
-                detail="Spotify track saving requires a live Spotify OAuth connection (Demo Mode is active).",
-            )
-
-        if not spotify_oauth or not spotify_oauth.configured():
-            raise HTTPException(status_code=503, detail="Spotify OAuth is not configured on the server.")
-
-        access_token = connection.get("access_token")
-        if spotify_oauth.token_expired(connection):
-            try:
-                print(f"[spotify.save] Refreshing expired token for user={user_id}")
-                tokens = spotify_oauth.refresh_access_token(connection["refresh_token"])
-                access_token = tokens["access_token"]
-                expires_in = int(tokens.get("expires_in", 3600))
-                update_spotify_tokens(
-                    user_id=user_id,
-                    access_token=access_token,
-                    expires_in=expires_in,
-                    refresh_token=tokens.get("refresh_token") or connection["refresh_token"],
-                )
-            except Exception as e:
-                print(f"[error] Spotify token refresh failed: {_redact_for_log(e)}")
-                raise HTTPException(status_code=401, detail="Spotify connection needs re-authentication.")
-
-        try:
-            spotify_oauth.save_track_for_user(access_token, payload.track_id)
-            return {"saved": True, "track_id": payload.track_id}
-        except Exception as e:
-            print(f"[error] Spotify save track failed: {_redact_for_log(e)}")
-            raise HTTPException(status_code=500, detail=_production_safe_detail("Failed to save track", e))
 
 
 @app.post("/recommendations/playlist")
@@ -6996,11 +6882,20 @@ def search_music_providers(
     adaptive: bool = Query(default=True),
     vocal_filter: Optional[str] = Query(default=None),
     version_filter: Optional[str] = Query(default=None),
+    language: Optional[str] = Query(default=None),
+    region: Optional[str] = Query(default=None),
+    allow_multilingual: bool = Query(default=True),
+    allow_instrumental: bool = Query(default=True),
 ):
-    """Search external music providers via router or registry with optional vocal/version filtering."""
+    """Search external music providers via router or registry with optional vocal/version/language filtering."""
     clean_q = str(q or "").strip()
     if not clean_q:
         raise HTTPException(status_code=400, detail="q must be non-empty.")
+
+    effective_language = (str(language).strip().lower() if language else None) or _region_to_language(region)
+    effective_vocal_filter = vocal_filter
+    if effective_vocal_filter is None and not allow_instrumental:
+        effective_vocal_filter = "vocal"
 
     with _latency_span("providers_api", "search"):
         try:
@@ -7009,7 +6904,7 @@ def search_music_providers(
             raw_res = None
             router_handled_offset = False
 
-            has_post_filter = bool(str(vocal_filter or "").strip() or str(version_filter or "").strip())
+            has_post_filter = bool(str(effective_vocal_filter or "").strip() or str(version_filter or "").strip())
             registry_limit = max(50, limit + offset) if has_post_filter else (limit + offset)
 
             if router is not None and callable(getattr(router, "search", None)):
@@ -7022,20 +6917,37 @@ def search_music_providers(
                         offset=offset,
                         verify_embed=verify_embed,
                         adaptive=adaptive,
-                        vocal_filter=vocal_filter,
+                        vocal_filter=effective_vocal_filter,
                         version_filter=version_filter,
+                        language=effective_language,
+                        allow_multilingual=allow_multilingual,
+                        allow_instrumental=allow_instrumental,
                     )
                     router_handled_offset = True
                 except TypeError:
                     try:
                         raw_res = router.search(
                             clean_q,
+                            provider=provider,
                             provider_ids=pids,
-                            limit=registry_limit,
+                            limit=limit,
+                            offset=offset,
                             verify_embed=verify_embed,
+                            adaptive=adaptive,
+                            vocal_filter=effective_vocal_filter,
+                            version_filter=version_filter,
                         )
+                        router_handled_offset = True
                     except TypeError:
-                        raw_res = router.search(clean_q, limit=registry_limit)
+                        try:
+                            raw_res = router.search(
+                                clean_q,
+                                provider_ids=pids,
+                                limit=registry_limit,
+                                verify_embed=verify_embed,
+                            )
+                        except TypeError:
+                            raw_res = router.search(clean_q, limit=registry_limit)
             else:
                 registry = _get_music_provider_registry()
                 if registry is None:
@@ -7044,8 +6956,11 @@ def search_music_providers(
                         "provider": provider,
                         "offset": offset,
                         "adaptive": adaptive,
-                        "vocal_filter": vocal_filter,
+                        "vocal_filter": effective_vocal_filter,
                         "version_filter": version_filter,
+                        "language": effective_language,
+                        "allow_multilingual": allow_multilingual,
+                        "allow_instrumental": allow_instrumental,
                         "count": 0,
                         "tracks": [],
                         "available": False,
@@ -7064,8 +6979,11 @@ def search_music_providers(
                         "provider": provider,
                         "offset": offset,
                         "adaptive": adaptive,
-                        "vocal_filter": vocal_filter,
+                        "vocal_filter": effective_vocal_filter,
                         "version_filter": version_filter,
+                        "language": effective_language,
+                        "allow_multilingual": allow_multilingual,
+                        "allow_instrumental": allow_instrumental,
                         "count": 0,
                         "tracks": [],
                         "available": False,
@@ -7079,7 +6997,7 @@ def search_music_providers(
             )
             dedup_cap = max(50, len(raw_list)) if has_post_filter else (limit if router_handled_offset else (limit + offset))
             tracks = _deduplicate_provider_tracks(raw_list, limit=max(dedup_cap, limit))
-            tracks = _filter_provider_tracks(tracks, vocal_filter=vocal_filter, version_filter=version_filter)
+            tracks = _filter_provider_tracks(tracks, vocal_filter=effective_vocal_filter, version_filter=version_filter)
             if not router_handled_offset and offset > 0:
                 tracks = tracks[offset : offset + limit]
             else:
@@ -7090,8 +7008,11 @@ def search_music_providers(
                 "provider": provider,
                 "offset": offset,
                 "adaptive": adaptive,
-                "vocal_filter": vocal_filter,
+                "vocal_filter": effective_vocal_filter,
                 "version_filter": version_filter,
+                "language": effective_language,
+                "allow_multilingual": allow_multilingual,
+                "allow_instrumental": allow_instrumental,
                 "count": len(tracks),
                 "tracks": tracks,
                 "available": True,
@@ -7103,8 +7024,11 @@ def search_music_providers(
                 "provider": provider,
                 "offset": offset,
                 "adaptive": adaptive,
-                "vocal_filter": vocal_filter,
+                "vocal_filter": effective_vocal_filter,
                 "version_filter": version_filter,
+                "language": effective_language,
+                "allow_multilingual": allow_multilingual,
+                "allow_instrumental": allow_instrumental,
                 "count": 0,
                 "tracks": [],
                 "available": False,
@@ -7752,6 +7676,9 @@ _YOUTUBE_DISALLOWED_HOSTS = (
 class IntelligenceRecommendPayload(BaseModel):
     mode: str = Field(default="for_you", min_length=1, max_length=64)
     region: str = Field(default="IN", min_length=2, max_length=32)
+    language: Optional[str] = Field(default=None, max_length=64)
+    allow_multilingual: bool = True
+    allow_instrumental: bool = True
     query: Optional[str] = Field(default=None, max_length=500)
     exploration_ratio: float = Field(default=0.35, ge=0.0, le=1.0, allow_inf_nan=False)
     exclude_track_ids: Optional[List[str]] = Field(default=None, max_length=200)
@@ -7894,7 +7821,13 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
     exclude_ids = [str(x).strip() for x in (payload.exclude_track_ids or []) if str(x).strip()]
     user_id = _resolve_optional_user_id(payload.session_token, request)
     user_ctx = _extract_user_personalization_context(user_id)
-    language = user_ctx["preferred_languages"][0] if user_ctx.get("preferred_languages") else None
+    language = (
+        (str(payload.language).strip().lower() if payload.language else None)
+        or _region_to_language(payload.region)
+        or (user_ctx["preferred_languages"][0] if user_ctx.get("preferred_languages") else None)
+    )
+    allow_multilingual = bool(payload.allow_multilingual)
+    allow_instrumental = bool(payload.allow_instrumental)
 
     with _latency_span("music_intelligence", f"recommend_{clean_mode}"):
         rec_mod = _get_recommendations_module()
@@ -7929,6 +7862,8 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
                     user_id=user_id,
                     profile_dims=user_ctx.get("profile_16d"),
                     language=language,
+                    allow_multilingual=allow_multilingual,
+                    allow_instrumental=allow_instrumental,
                     seed_artists=user_ctx.get("seed_artists"),
                 )
                 raw_list = (
@@ -7941,12 +7876,15 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
                 extra = {
                     k: v
                     for k, v in (res.items() if isinstance(res, dict) else ())
-                    if k not in ("mode", "region", "tracks", "results", "count", "available", "degraded", "engine")
+                    if k not in ("mode", "region", "tracks", "results", "count", "available", "degraded", "engine", "language", "allow_multilingual", "allow_instrumental")
                 }
                 return {
                     "ok": True,
                     "mode": clean_mode,
                     "region": clean_region,
+                    "language": language,
+                    "allow_multilingual": allow_multilingual,
+                    "allow_instrumental": allow_instrumental,
                     "query": payload.query,
                     "exploration_ratio": exploration_ratio,
                     "tracks": tracks,
@@ -7971,6 +7909,8 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
                     user_id=user_id,
                     profile_dims=user_ctx.get("profile_16d"),
                     language=language,
+                    allow_multilingual=allow_multilingual,
+                    allow_instrumental=allow_instrumental,
                     seed_artists=user_ctx.get("seed_artists"),
                     query=payload.query,
                     exploration_ratio=exploration_ratio,
@@ -7988,6 +7928,9 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
                     "ok": True,
                     "mode": clean_mode,
                     "region": clean_region,
+                    "language": language,
+                    "allow_multilingual": allow_multilingual,
+                    "allow_instrumental": allow_instrumental,
                     "query": payload.query,
                     "exploration_ratio": exploration_ratio,
                     "tracks": tracks,
@@ -8011,6 +7954,9 @@ def post_intelligence_recommend(payload: IntelligenceRecommendPayload, request: 
             "ok": True,
             "mode": clean_mode,
             "region": clean_region,
+            "language": language,
+            "allow_multilingual": allow_multilingual,
+            "allow_instrumental": allow_instrumental,
             "query": payload.query,
             "exploration_ratio": exploration_ratio,
             "tracks": tracks,

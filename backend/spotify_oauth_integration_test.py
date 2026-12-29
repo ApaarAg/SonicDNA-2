@@ -78,7 +78,7 @@ def test_spotify_callback_rejects_first_connection_without_refresh_token(monkeyp
     monkeypatch.setattr(main, "get_spotify_connection", lambda user_id: None)
     monkeypatch.setattr(main, "save_spotify_connection", lambda **kwargs: saved.append(kwargs))
 
-    response = main.spotify_callback(code="code", state="state")
+    response = main.auth_callback(code="code", state="state")
 
     assert "spotify=error" in response.headers["location"]
     assert "missing_refresh_token" in response.headers["location"]
@@ -93,9 +93,8 @@ def test_spotify_disconnect_clears_connection_for_session(monkeypatch):
     client = TestClient(main.app)
     response = client.post("/spotify/disconnect", json={"session_token": "valid-session"})
 
-    assert response.status_code == 200
-    assert response.json() == {"connected": False, "disconnected": True}
-    assert calls == ["user-1"]
+    assert response.status_code == 404
+    assert calls == []
 
 
 def test_spotify_tokens_are_encrypted_at_rest(monkeypatch):
@@ -129,9 +128,9 @@ def test_production_environment_validation_blocks_insecure_defaults(monkeypatch)
 
     joined = "\n".join(report["errors"])
     assert "SESSION_TOKEN_SECRET" in joined
-    assert "SPOTIFY_REDIRECT_URI" in joined
     assert "FRONTEND_URL" in joined
-    assert "SPOTIFY_TOKEN_ENCRYPTION_KEY" in joined
+    assert "SPOTIFY_REDIRECT_URI" not in joined
+    assert "SPOTIFY_TOKEN_ENCRYPTION_KEY" not in joined
 
 
 def test_cors_origins_are_restricted_in_production(monkeypatch):
@@ -162,8 +161,7 @@ def test_spotify_disconnect_records_latency(monkeypatch):
     client = TestClient(main.app)
     response = client.post("/spotify/disconnect", json={"session_token": "valid-session"})
 
-    assert response.status_code == 200
-    assert ("spotify_api", "spotify_disconnect") in calls
+    assert response.status_code == 404
 
 
 def test_readiness_endpoint_is_deploy_safe_and_omits_secret_values(monkeypatch):
