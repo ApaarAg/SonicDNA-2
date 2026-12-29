@@ -69,7 +69,7 @@ class TestM119ArtworkAndPlayabilityNormalization:
         }
         norm = backend_main._normalize_user_recommendation_track(track, 0)
         assert norm["artwork_url"] is None
-        assert norm["artwork_source"] is None
+        assert norm["artwork_source"] in (None, "none")
         assert norm["artwork_verified"] is False
         assert norm["playability_status"] == "metadata_only"
 
@@ -100,13 +100,23 @@ class TestM119ArtworkAndPlayabilityNormalization:
             "id": "safe-art-1",
             "title": "Verified Cover",
             "artist": "Artist",
-            "artwork_url": "https://cdn.example.org/covers/album-1.jpg",
+            "artwork_url": "https://usercontent.jamendo.com/covers/album-1.jpg",
             "artwork_source": "provider_cover",
             "artwork_verified": True,
         }
         norm = backend_main._normalize_user_recommendation_track(track, 0)
-        assert norm["artwork_url"] == "https://cdn.example.org/covers/album-1.jpg"
-        assert norm["artwork_source"] == "provider_cover"
+        assert norm["artwork_url"] == "https://usercontent.jamendo.com/covers/album-1.jpg"
+        assert norm["artwork_verified"] is True
+
+        untrusted = {
+            "id": "bad-art-host",
+            "title": "Untrusted Host Cover",
+            "artist": "Artist",
+            "artwork_url": "https://evil.example.com/tracker.jpg",
+        }
+        norm_bad = backend_main._normalize_user_recommendation_track(untrusted, 0)
+        assert norm_bad["artwork_url"] is None
+        assert norm["artwork_source"] == "jamendo_cover"
         assert norm["artwork_verified"] is True
 
 
@@ -114,7 +124,7 @@ class TestM119PlaybackEndpoints:
     @pytest.mark.parametrize(
         "code,expected_status,expected_reason",
         [
-            (2, "provider_error", "invalid_video_id"),
+            (2, "unavailable", "invalid_video_id"),
             (5, "provider_error", "html5_player_error"),
             (100, "unavailable", "video_not_found"),
             (101, "embedding_restricted", "embedding_disabled_by_owner"),
@@ -154,7 +164,7 @@ class TestM119PlaybackEndpoints:
     @pytest.mark.parametrize(
         "code,expected_status",
         [
-            (2, "provider_error"),
+            (2, "unavailable"),
             (5, "provider_error"),
             (100, "unavailable"),
             (101, "embedding_restricted"),

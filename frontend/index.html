@@ -10499,7 +10499,7 @@ in the songs."></h2>
     const rawEmbedStr = String(track.embed_url || '').trim();
     const embedUrl = (
       window.safeExternalUrl
-      && /^https:\/\/www\.(?:youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{6,32}(?:[?#].*)?$/.test(rawEmbedStr)
+      && /^https:\/\/www\.(?:youtube-nocookie|youtube)\.com\/embed\/[A-Za-z0-9_-]{11}(?:[?#].*)?$/.test(rawEmbedStr)
     ) ? window.safeExternalUrl(rawEmbedStr) : '';
     const videoId = extractYouTubeVideoId(track);
     const extUrl = (window.safeExternalUrl ? window.safeExternalUrl(track.external_url || track.source_url) : '') ||

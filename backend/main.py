@@ -4130,7 +4130,7 @@ _CANONICAL_PLAYABILITY_STATUSES = {
 }
 _YOUTUBE_ERROR_CODE_MAP: Dict[int, Dict[str, Any]] = {
     2: {
-        "playability_status": "provider_error",
+        "playability_status": "unavailable",
         "failure_reason": "invalid_video_id",
         "message": "Invalid YouTube video identifier.",
         "recoverable": False,
@@ -4168,13 +4168,12 @@ def _is_safe_artwork_url(value: Any) -> bool:
     raw = value.strip()
     if not raw:
         return False
-    low = raw.lower()
-    if low.startswith(("javascript:", "data:", "vbscript:", "file:", "//")):
+    try:
+        from artwork_engine import is_valid_artwork_url  # type: ignore
+
+        return bool(is_valid_artwork_url(raw))
+    except ImportError:
         return False
-    if raw.startswith("/"):
-        return True
-    parsed = urlparse(raw)
-    return parsed.scheme == "https" and bool(parsed.netloc)
 
 
 def _extract_youtube_video_id(track: dict) -> Optional[str]:
@@ -4201,28 +4200,26 @@ def _extract_youtube_video_id(track: dict) -> Optional[str]:
 
 
 def _resolve_track_artwork_meta(track: dict) -> Dict[str, Any]:
-    # Gracefully use artwork_engine.resolve_track_artwork when available (post-merge)
+    """Resolve artwork provenance strictly via artwork_engine (fail closed on untrusted/malicious URLs)."""
     try:
         from artwork_engine import resolve_track_artwork  # type: ignore
 
         resolved = resolve_track_artwork(track)
-        if isinstance(resolved, dict) and _is_safe_artwork_url(resolved.get("artwork_url")):
+        if isinstance(resolved, dict):
+            url = resolved.get("artwork_url")
+            if url and _is_safe_artwork_url(url):
+                return {
+                    "artwork_url": str(url).strip(),
+                    "artwork_source": resolved.get("artwork_source") or "artwork_engine",
+                    "artwork_verified": bool(resolved.get("artwork_verified", False)),
+                }
             return {
-                "artwork_url": str(resolved["artwork_url"]).strip(),
-                "artwork_source": resolved.get("artwork_source") or "artwork_engine",
-                "artwork_verified": bool(resolved.get("artwork_verified", False)),
+                "artwork_url": None,
+                "artwork_source": resolved.get("artwork_source") or "none",
+                "artwork_verified": False,
             }
-    except Exception:
+    except ImportError:
         pass
-
-    for key in ("artwork_url", "album_image", "thumbnail_url"):
-        cand = track.get(key)
-        if _is_safe_artwork_url(cand):
-            return {
-                "artwork_url": str(cand).strip(),
-                "artwork_source": track.get("artwork_source") or "provider_metadata",
-                "artwork_verified": bool(track.get("artwork_verified", False)),
-            }
 
     vid = _extract_youtube_video_id(track)
     if vid:
