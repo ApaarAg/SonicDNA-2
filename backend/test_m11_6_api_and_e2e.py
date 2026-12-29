@@ -172,13 +172,14 @@ def test_intelligence_profile_uses_evolving_profile_when_present(client: TestCli
 
 
 def test_intelligence_audio_analyze_real_wav_and_rejects_youtube_ssrf(client: TestClient, tmp_path: pathlib.Path):
+    token, _uid = _create_anon_session(client)
     assessment_dir = pathlib.Path(__file__).resolve().parent / "data" / "assessment_audio"
     real_wavs = sorted(assessment_dir.glob("*.wav"))
     assert real_wavs, "Expected real WAV assets in backend/data/assessment_audio/"
 
     ok_resp = client.post(
         "/intelligence/audio/analyze",
-        json={"track_path": str(real_wavs[0]), "track_id": "local_wav_test"},
+        json={"session_token": token, "track_path": str(real_wavs[0]), "track_id": "local_wav_test"},
     )
     assert ok_resp.status_code == 200, ok_resp.text
     ok_body = ok_resp.json()
@@ -192,7 +193,7 @@ def test_intelligence_audio_analyze_real_wav_and_rejects_youtube_ssrf(client: Te
     _write_test_wav(wav_file, duration_sec=0.8)
     outside_resp = client.post(
         "/intelligence/audio/analyze",
-        json={"track_path": str(wav_file), "track_id": "outside_wav_test"},
+        json={"session_token": token, "track_path": str(wav_file), "track_id": "outside_wav_test"},
     )
     assert outside_resp.status_code == 400
 
@@ -203,7 +204,7 @@ def test_intelligence_audio_analyze_real_wav_and_rejects_youtube_ssrf(client: Te
         "http://169.254.169.254/latest/meta-data/",
         "https://example.com/unverified.mp3",
     ):
-        bad_resp = client.post("/intelligence/audio/analyze", json={"audio_url": bad_url})
+        bad_resp = client.post("/intelligence/audio/analyze", json={"session_token": token, "audio_url": bad_url})
         assert bad_resp.status_code == 400
 
 

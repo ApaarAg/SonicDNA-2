@@ -120,9 +120,33 @@ def test_intelligence_recommend_rejects_out_of_bounds_and_nonfinite(client: Test
     ],
 )
 def test_audio_analyze_rejects_ssrf_youtube_spotify_and_traversal(client: TestClient, payload: dict):
-    resp = client.post("/intelligence/audio/analyze", json=payload)
+    token, _uid = _create_anon_session(client)
+    req_payload = {**payload, "session_token": token}
+    resp = client.post("/intelligence/audio/analyze", json=req_payload)
     assert resp.status_code in (400, 422), f"Expected 400/422 for {payload}, got {resp.status_code}: {resp.text}"
     assert "Traceback" not in resp.text
+
+
+def test_audio_analyze_requires_auth_and_blocks_existence_oracle(client: TestClient, tmp_path: pathlib.Path):
+    unauth = client.post("/intelligence/audio/analyze", json={"track_path": "/real-audio/nonexistent.wav"})
+    assert unauth.status_code == 401
+
+    token, _uid = _create_anon_session(client)
+    existing_outside = tmp_path / "existing_outside.wav"
+    existing_outside.write_bytes(b"RIFF")
+    missing_outside = tmp_path / "missing_outside.wav"
+
+    r1 = client.post(
+        "/intelligence/audio/analyze",
+        json={"session_token": token, "track_path": str(existing_outside)},
+    )
+    r2 = client.post(
+        "/intelligence/audio/analyze",
+        json={"session_token": token, "track_path": str(missing_outside)},
+    )
+    assert r1.status_code == 400
+    assert r2.status_code == 400
+    assert r1.json()["detail"] == r2.json()["detail"] == "Audio path is outside permitted local audio directories."
 
 
 def test_audio_analyze_no_stack_trace_on_internal_error(client: TestClient, monkeypatch):
@@ -136,7 +160,8 @@ def test_audio_analyze_no_stack_trace_on_internal_error(client: TestClient, monk
         raise RuntimeError("internal secret path /var/secrets/key")
 
     monkeypatch.setattr(audio_feature_extractor, "analyze_legitimate_audio_track", _boom)
-    resp = client.post("/intelligence/audio/analyze", json={"track_path": str(real_wavs[0])})
+    token, _uid = _create_anon_session(client)
+    resp = client.post("/intelligence/audio/analyze", json={"session_token": token, "track_path": str(real_wavs[0])})
     assert resp.status_code == 400
     body = resp.json()
     assert "Traceback" not in resp.text

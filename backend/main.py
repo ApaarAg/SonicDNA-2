@@ -7858,6 +7858,10 @@ def _is_youtube_or_unsafe_url(target: str) -> Optional[str]:
         host in ("localhost", "localhost.localdomain", "metadata.google.internal")
         or host.endswith((".local", ".internal", ".localhost"))
         or host.isdigit()
+        or any(
+            part.startswith("0x") or (len(part) > 1 and part.startswith("0") and part.isdigit())
+            for part in host.split(".")
+        )
     ):
         return "Private or loopback URLs are not permitted."
     try:
@@ -8078,8 +8082,9 @@ def get_intelligence_profile(
 
 
 @app.post("/intelligence/audio/analyze")
-def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
+def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload, request: Request):
     """Analyze a legitimate local or verified CC-licensed audio track; reject YouTube/external URLs."""
+    _require_authenticated_user(payload.session_token, request)
     target = str(
         payload.track_path or payload.file_path or payload.audio_url or payload.url or ""
     ).strip()
@@ -8101,13 +8106,19 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
     analyze_fn = getattr(afe_mod, "analyze_legitimate_audio_track", None) if afe_mod is not None else None
 
     if is_http:
-        # Only allow verified CC-licensed external URLs when analyze_legitimate_audio_track explicitly handles them;
-        # never fetch arbitrary raw external URLs (zero SSRF).
-        is_verified_cc = bool(payload.license_id and str(payload.license_id).upper().startswith("CC"))
-        if not callable(analyze_fn) or not is_verified_cc:
+        # Only allow verified CC-licensed Jamendo stream URLs validated by audio_feature_extractor;
+        # never trust client-supplied license_id alone or fetch arbitrary external URLs (zero SSRF).
+        validate_url_fn = getattr(afe_mod, "_validate_jamendo_cc_url", None) if afe_mod is not None else None
+        if not callable(analyze_fn) or not callable(validate_url_fn):
             raise HTTPException(
                 status_code=400,
                 detail="Unverified external URLs are rejected; provide a local audio file or verified CC-licensed track.",
+            )
+        url_ok, url_reason = validate_url_fn(target)
+        if not url_ok:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Rejected external audio URL: {url_reason}",
             )
         try:
             try:
@@ -8118,7 +8129,7 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
                         "license_id": payload.license_id,
                         "source_id": payload.source_id,
                     },
-                    allow_remote_cc=is_verified_cc,
+                    allow_remote_cc=True,
                 )
             except TypeError:
                 res = _call_with_supported_kwargs(
@@ -8139,14 +8150,21 @@ def post_intelligence_audio_analyze(payload: IntelligenceAudioAnalyzePayload):
         except Exception:
             raise HTTPException(status_code=400, detail="Could not analyze audio URL.")
 
-    # Local file resolution
+    # Local file resolution: enforce allowed_roots BEFORE any filesystem existence check (no oracle).
     real_audio_root = (BASE_DIR.parent / "frontend" / "real-audio").resolve()
+    allowed_roots = (
+        (BASE_DIR / "data").resolve(),
+        real_audio_root,
+    )
     if target.startswith("/real-audio/"):
         resolved = (BASE_DIR.parent / "frontend" / target.lstrip("/")).resolve()
         if not resolved.is_relative_to(real_audio_root):
             raise HTTPException(status_code=400, detail="Invalid local audio path.")
     else:
         resolved = Path(target).resolve()
+
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(status_code=400, detail="Audio path is outside permitted local audio directories.")
 
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(status_code=400, detail="Local audio file not found.")
