@@ -188,6 +188,468 @@ _NON_PENALIZING_SIGNALS = frozenset({"skip", "replay"})
 _POSITIVE_SIGNALS = frozenset({"like", "save", "more_like_this"})
 _NEGATIVE_TRACK_SIGNALS = frozenset({"dislike", "less_like_this"})
 
+# ── M11.8 Canonical Language Intelligence & Constraint Layer ─────────────────
+try:
+    import language_intelligence as _lang_intel  # type: ignore[import-not-found]
+except ImportError:
+    _lang_intel = None  # type: ignore[assignment]
+
+_CANONICAL_REGION_ALIASES: Dict[str, str] = {
+    "india_tamil": "india_tamil",
+    "tamil": "india_tamil",
+    "kollywood": "india_tamil",
+    "ta": "india_tamil",
+    "india_hindi": "india_hindi",
+    "hindi": "india_hindi",
+    "bollywood": "india_hindi",
+    "hindustani": "india_hindi",
+    "hi": "india_hindi",
+    "india_malayalam": "india_malayalam",
+    "malayalam": "india_malayalam",
+    "mollywood": "india_malayalam",
+    "ml": "india_malayalam",
+    "india_telugu": "india_telugu",
+    "telugu": "india_telugu",
+    "tollywood": "india_telugu",
+    "te": "india_telugu",
+    "india_kannada": "india_kannada",
+    "kannada": "india_kannada",
+    "sandalwood": "india_kannada",
+    "kn": "india_kannada",
+    "india_bengali": "india_bengali",
+    "bengali": "india_bengali",
+    "bangla": "india_bengali",
+    "bn": "india_bengali",
+    "india_punjabi": "india_punjabi",
+    "punjabi": "india_punjabi",
+    "bhangra": "india_punjabi",
+    "pa": "india_punjabi",
+    "india_marathi": "india_marathi",
+    "marathi": "india_marathi",
+    "mr": "india_marathi",
+    "arab_world": "arab_world",
+    "global_arabic": "arab_world",
+    "arabic": "arab_world",
+    "arab": "arab_world",
+    "middle_east": "arab_world",
+    "mena": "arab_world",
+    "ar": "arab_world",
+    "global_english": "global_english",
+    "english": "global_english",
+    "global": "global_english",
+    "en": "global_english",
+    "uk": "uk",
+    "british": "uk",
+    "united_kingdom": "uk",
+    "global_spanish": "global_spanish",
+    "spanish": "global_spanish",
+    "espanol": "global_spanish",
+    "es": "global_spanish",
+    "latin_america": "latin_america",
+    "latin": "latin_america",
+    "japan": "japan",
+    "japanese": "japan",
+    "jp": "japan",
+    "ja": "japan",
+    "south_korea": "south_korea",
+    "korea": "south_korea",
+    "korean": "south_korea",
+    "kr": "south_korea",
+    "ko": "south_korea",
+    "france": "france",
+    "french": "france",
+    "fr": "france",
+    "brazil": "brazil",
+    "brazilian": "brazil",
+    "br": "brazil",
+    "portuguese": "brazil",
+    "pt": "brazil",
+    "nigeria": "nigeria",
+    "nigerian": "nigeria",
+    "west_africa": "nigeria",
+    "afrobeats": "nigeria",
+    "south_asia": "south_asia",
+    "india": "south_asia",
+    "in": "south_asia",
+}
+
+_REGION_TO_LANGUAGE: Dict[str, str] = {
+    "india_tamil": "tamil",
+    "india_hindi": "hindi",
+    "india_malayalam": "malayalam",
+    "india_telugu": "telugu",
+    "india_kannada": "kannada",
+    "india_bengali": "bengali",
+    "india_punjabi": "punjabi",
+    "india_marathi": "marathi",
+    "arab_world": "arabic",
+    "global_arabic": "arabic",
+    "middle_east": "arabic",
+    "global_english": "english",
+    "uk": "english",
+    "global_spanish": "spanish",
+    "latin_america": "spanish",
+    "japan": "japanese",
+    "south_korea": "korean",
+    "korea": "korean",
+    "france": "french",
+    "brazil": "portuguese",
+}
+
+_CANONICAL_LANGUAGE_ALIASES: Dict[str, str] = {
+    "ta": "tamil",
+    "tam": "tamil",
+    "tamil": "tamil",
+    "kollywood": "tamil",
+    "india_tamil": "tamil",
+    "hi": "hindi",
+    "hin": "hindi",
+    "hindi": "hindi",
+    "bollywood": "hindi",
+    "hindustani": "hindi",
+    "india_hindi": "hindi",
+    "ml": "malayalam",
+    "mal": "malayalam",
+    "malayalam": "malayalam",
+    "mollywood": "malayalam",
+    "india_malayalam": "malayalam",
+    "te": "telugu",
+    "tel": "telugu",
+    "telugu": "telugu",
+    "tollywood": "telugu",
+    "india_telugu": "telugu",
+    "kn": "kannada",
+    "kan": "kannada",
+    "kannada": "kannada",
+    "sandalwood": "kannada",
+    "india_kannada": "kannada",
+    "bn": "bengali",
+    "ben": "bengali",
+    "bengali": "bengali",
+    "bangla": "bengali",
+    "india_bengali": "bengali",
+    "pa": "punjabi",
+    "pan": "punjabi",
+    "punjabi": "punjabi",
+    "bhangra": "punjabi",
+    "india_punjabi": "punjabi",
+    "mr": "marathi",
+    "marathi": "marathi",
+    "india_marathi": "marathi",
+    "ar": "arabic",
+    "ara": "arabic",
+    "arabic": "arabic",
+    "arab": "arabic",
+    "arab_world": "arabic",
+    "global_arabic": "arabic",
+    "middle_east": "arabic",
+    "en": "english",
+    "eng": "english",
+    "english": "english",
+    "global_english": "english",
+    "es": "spanish",
+    "spa": "spanish",
+    "spanish": "spanish",
+    "espanol": "spanish",
+    "global_spanish": "spanish",
+    "latin_america": "spanish",
+    "ja": "japanese",
+    "jpn": "japanese",
+    "japanese": "japanese",
+    "japan": "japanese",
+    "ko": "korean",
+    "kor": "korean",
+    "korean": "korean",
+    "korea": "korean",
+    "south_korea": "korean",
+    "fr": "french",
+    "fra": "french",
+    "french": "french",
+    "france": "french",
+    "pt": "portuguese",
+    "por": "portuguese",
+    "portuguese": "portuguese",
+    "brazil": "portuguese",
+    "instrumental": "instrumental",
+}
+
+_NON_CONSTRAINT_LANG_TOKENS = frozenset(
+    {"", "any", "all", "none", "unspecified", "unknown", "multilingual", "mixed"}
+)
+
+_SCRIPT_RANGES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("arabic", re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+")),
+    ("tamil", re.compile(r"[\u0B80-\u0BFF]+")),
+    ("malayalam", re.compile(r"[\u0D00-\u0D7F]+")),
+    ("telugu", re.compile(r"[\u0C00-\u0C7F]+")),
+    ("kannada", re.compile(r"[\u0C80-\u0CFF]+")),
+    ("bengali", re.compile(r"[\u0980-\u09FF]+")),
+    ("punjabi", re.compile(r"[\u0A00-\u0A7F]+")),
+    ("hindi", re.compile(r"[\u0900-\u097F]+")),
+    ("korean", re.compile(r"[\uAC00-\uD7AF\u1100-\u11FF]+")),
+    ("japanese", re.compile(r"[\u3040-\u30FF]+")),
+    ("hebrew", re.compile(r"[\u0590-\u05FF]+")),
+    ("thai", re.compile(r"[\u0E00-\u0E7F]+")),
+    ("russian", re.compile(r"[\u0400-\u04FF]+")),
+)
+
+_YTMUSIC_PROVIDER_IDS = frozenset({"ytmusic", "youtube_music", "youtube_data_v3", "youtube"})
+_SYNTHETIC_PROVENANCE_TOKENS = ("illustrative", "synthetic", "fallback", "offline_pool", "curated_metadata")
+
+
+def normalize_region(region: Optional[str]) -> Optional[str]:
+    """Normalize a region label into a fine-grained canonical key without collapsing Indian languages."""
+    if region is None:
+        return None
+    if _lang_intel is not None:
+        fn = getattr(_lang_intel, "normalize_region", None)
+        if callable(fn):
+            try:
+                res = fn(region)
+                if res:
+                    return str(res).strip().lower()
+            except Exception:
+                pass
+    key = str(region).strip().lower().replace("-", "_").replace(" ", "_")
+    if key in {"", "all", "any", "none"}:
+        return None
+    return _CANONICAL_REGION_ALIASES.get(key, key)
+
+
+def normalize_language(language: Optional[str]) -> Optional[str]:
+    """Normalize a language label, ISO code, or region key to a canonical lowercase language name."""
+    if language is None:
+        return None
+    if _lang_intel is not None:
+        fn = getattr(_lang_intel, "normalize_language", None)
+        if callable(fn):
+            try:
+                res = fn(language)
+                if res:
+                    low = str(res).strip().lower()
+                    if low not in _NON_CONSTRAINT_LANG_TOKENS:
+                        return low
+            except Exception:
+                pass
+    key = str(language).strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _NON_CONSTRAINT_LANG_TOKENS:
+        return None
+    return _CANONICAL_LANGUAGE_ALIASES.get(key, key)
+
+
+def _resolve_language(region: Optional[str] = None, language: Optional[str] = None) -> Optional[str]:
+    """Resolve the effective canonical language constraint from explicit language or fine-grained region."""
+    norm_lang = normalize_language(language)
+    if norm_lang:
+        return norm_lang
+    norm_reg = normalize_region(region)
+    if norm_reg and norm_reg in _REGION_TO_LANGUAGE:
+        return _REGION_TO_LANGUAGE[norm_reg]
+    return None
+
+
+def _detect_script_languages(text: str) -> List[str]:
+    """Detect non-Latin script languages present in text."""
+    if not text:
+        return []
+    found: List[str] = []
+    for lang, pattern in _SCRIPT_RANGES:
+        if pattern.search(text):
+            found.append(lang)
+    return found
+
+
+def _classify_track_language(track: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    Classify a track's effective language using Unicode script checks and explicit metadata.
+    Detects contradictory metadata (e.g., claims Tamil but title contains Arabic script).
+    """
+    title = str(track.get("track_name") or track.get("title") or track.get("name") or "").strip()
+    artist = str(track.get("artist_name") or track.get("artist") or "").strip()
+    album = str(track.get("album") or "").strip()
+    script_langs = _detect_script_languages(f"{title} {artist} {album}")
+
+    # Check explicit declared language metadata
+    raw_decl = (
+        track.get("detected_language")
+        or track.get("language")
+        or track.get("lang")
+    )
+    declared_lang = normalize_language(str(raw_decl)) if raw_decl else None
+
+    # Secondary hint from region / seed_region (only when specific)
+    region_hint_lang = _resolve_language(region=track.get("seed_region") or track.get("region"))
+
+    # Genre/subgenre explicit language keyword hint
+    genre_blob = " ".join(
+        str(track.get(k) or "") for k in ("raw_genre", "genre", "subgenre")
+    ).lower()
+    genre_lang_hint: Optional[str] = None
+    for tok, lang in (
+        ("tamil", "tamil"),
+        ("kollywood", "tamil"),
+        ("malayalam", "malayalam"),
+        ("mollywood", "malayalam"),
+        ("telugu", "telugu"),
+        ("tollywood", "telugu"),
+        ("kannada", "kannada"),
+        ("sandalwood", "kannada"),
+        ("bengali", "bengali"),
+        ("bangla", "bengali"),
+        ("punjabi", "punjabi"),
+        ("bhangra", "punjabi"),
+        ("hindi", "hindi"),
+        ("bollywood", "hindi"),
+        ("arabic", "arabic"),
+        ("k-pop", "korean"),
+        ("kpop", "korean"),
+        ("j-pop", "japanese"),
+        ("jpop", "japanese"),
+    ):
+        if re.search(rf"\b{re.escape(tok)}\b", genre_blob):
+            genre_lang_hint = lang
+            break
+
+    # Determine instrumental status
+    vs = str(track.get("vocal_status") or "").strip().lower()
+    is_inst = (
+        vs == "instrumental"
+        or bool(track.get("is_instrumental"))
+        or declared_lang == "instrumental"
+    )
+    if declared_lang == "instrumental":
+        declared_lang = None
+
+    effective_declared = declared_lang or genre_lang_hint or region_hint_lang
+
+    # Optional enrichment from external language_intelligence module when present
+    if _lang_intel is not None:
+        ext_fn = getattr(_lang_intel, "classify_track_language", None)
+        if callable(ext_fn):
+            try:
+                ext_res = ext_fn(track)
+                if isinstance(ext_res, Mapping) and ext_res.get("language"):
+                    ext_lang = normalize_language(str(ext_res.get("language")))
+                    if ext_lang and not script_langs:
+                        effective_declared = ext_lang
+            except Exception:
+                pass
+
+    # Detect contradiction between non-Latin script in text and declared/region metadata
+    conflict = False
+    if script_langs:
+        primary_script_lang = script_langs[0]
+        if effective_declared and effective_declared not in script_langs:
+            conflict = True
+        resolved_lang: Optional[str] = primary_script_lang
+        confidence = 0.95
+    elif effective_declared:
+        resolved_lang = effective_declared
+        confidence = 0.85 if declared_lang else 0.70
+    else:
+        resolved_lang = None
+        confidence = 0.0
+
+    return {
+        "language": resolved_lang,
+        "detected_scripts": script_langs,
+        "declared_language": effective_declared,
+        "conflict": conflict,
+        "is_instrumental": is_inst,
+        "confidence": confidence,
+    }
+
+
+def _matches_language_constraint(
+    track: Mapping[str, Any],
+    target_language: Optional[str],
+    *,
+    allow_multilingual: bool = False,
+    allow_instrumental: bool = True,
+) -> Tuple[bool, str]:
+    """
+    Evaluate whether a candidate satisfies `target_language`.
+    Strongly rejects clearly mismatched or contradictory-script tracks unless `allow_multilingual=True`.
+    """
+    norm_target = normalize_language(target_language)
+    if not norm_target:
+        return True, "no_constraint"
+
+    info = _classify_track_language(track)
+    is_inst = bool(info["is_instrumental"])
+    track_lang = info["language"]
+    conflict = bool(info["conflict"])
+
+    if norm_target == "instrumental":
+        return (is_inst, "instrumental_match" if is_inst else "not_instrumental")
+
+    if allow_multilingual:
+        if is_inst and not allow_instrumental:
+            return False, "instrumental_excluded"
+        return True, "multilingual_allowed"
+
+    # Script conflict with non-matching target (e.g., claims Tamil, Arabic script title)
+    if conflict and track_lang != norm_target:
+        return False, "metadata_script_conflict"
+
+    if is_inst:
+        if not allow_instrumental:
+            return False, "instrumental_excluded"
+        if track_lang and track_lang != norm_target:
+            return False, "language_mismatch"
+        return True, "instrumental_allowed"
+
+    if track_lang:
+        if track_lang == norm_target:
+            return True, "language_match"
+        return False, "language_mismatch"
+
+    return True, "unknown_language"
+
+
+def _canonical_video_id(track: Mapping[str, Any]) -> Optional[str]:
+    """Extract canonical video ID if present on a track dict."""
+    for key in ("video_id", "youtube_video_id", "yt_video_id"):
+        val = str(track.get(key) or "").strip()
+        if val:
+            return val.lower()
+    src_id = str(track.get("source_id") or "").strip()
+    prov = str(track.get("provider_id") or track.get("source") or "").strip().lower()
+    if src_id and prov in _YTMUSIC_PROVIDER_IDS:
+        return src_id.lower()
+    return None
+
+
+def _norm_title_artist_pair(track: Mapping[str, Any]) -> Tuple[str, str]:
+    title = str(track.get("track_name") or track.get("title") or track.get("name") or "").strip().lower()
+    artist = str(track.get("artist_name") or track.get("artist") or "").strip().lower()
+    return (re.sub(r"\s+", " ", title), re.sub(r"\s+", " ", artist))
+
+
+def _is_ytmusic_or_real_candidate(track: Mapping[str, Any]) -> int:
+    """
+    Return priority tier (higher is better):
+      3 = YouTube Music / YouTube real candidate
+      2 = Verified real recording (other external provider or real catalog playable)
+      1 = Unverified / metadata-only non-synthetic candidate
+      0 = Synthetic / illustrative / local fallback asset
+    """
+    prov = str(track.get("provider_id") or track.get("source") or "").strip().lower()
+    provenance = str(track.get("provenance") or "").strip().lower()
+    asset_class = str(track.get("asset_class") or "").strip().lower()
+    if prov in _YTMUSIC_PROVIDER_IDS or bool(track.get("video_id") or track.get("youtube_video_id")):
+        return 3
+    if asset_class == "verified_real_recording" or (
+        bool(track.get("playable_real_audio"))
+        and not any(tok in provenance for tok in _SYNTHETIC_PROVENANCE_TOKENS)
+    ):
+        return 2
+    if any(tok in asset_class for tok in _SYNTHETIC_PROVENANCE_TOKENS) or any(
+        tok in provenance for tok in _SYNTHETIC_PROVENANCE_TOKENS
+    ):
+        return 0
+    return 1
+
 
 def _utcnow_naive() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
@@ -247,6 +709,8 @@ class RecRequest(BaseModel):
     include_extended: bool = True
     genres: List[str] = Field(default_factory=list)
     language: Optional[str] = None
+    allow_multilingual: bool = False
+    allow_instrumental: bool = True
     vocal_preference: Optional[str] = None
     energy_target: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     custom_dimensions: Optional[Dict[str, float]] = None
@@ -383,7 +847,17 @@ class RecommendationService:
             "hindi": "india_hindi",
             "bollywood": "india_hindi",
             "tamil": "india_tamil",
+            "kollywood": "india_tamil",
+            "malayalam": "india_malayalam",
+            "mollywood": "india_malayalam",
+            "telugu": "india_telugu",
+            "tollywood": "india_telugu",
+            "kannada": "india_kannada",
+            "sandalwood": "india_kannada",
+            "bengali": "india_bengali",
+            "bangla": "india_bengali",
             "punjabi": "india_punjabi",
+            "marathi": "india_marathi",
             "south_asia": "india_hindi",
             "india": "india_hindi",
             "nigerian": "nigeria",
@@ -1396,7 +1870,8 @@ class RecommendationService:
                     "source": rt.get("source", "discovery"),
                     "provenance": "playlist_generator_regional_pool",
                     "genre": self._resolve_track_genre(rt.get("genre"), default_genre=default_genre, region=r_key),
-                    "region": self._resolve_independent_region(r_key) or r_key,
+                    "region": normalize_region(r_key) or r_key,
+                    "language": rt.get("language") or _resolve_language(region=r_key),
                     "is_regional_seed": True,
                     "seed_region": r_key,
                     "audio_features": {
@@ -1707,11 +2182,14 @@ class RecommendationService:
         trait_summary = " & ".join(readable_traits[:2]) if readable_traits else "balanced 16D sonic profile"
         mode_note = f" [{MODE_BADGES[mode]}]" if mode in MODE_BADGES else ""
         mood_note = f" for a {mood_norm} mood" if mood_norm else ""
-        region_note = (
-            f" ({track_region} · {genre}, {bpm} BPM)"
-            if track_region.lower() != "global english"
-            else f" ({genre}, {bpm} BPM)"
-        )
+        lang_info = _classify_track_language(track)
+        target_lang = _resolve_language(region=region)
+        if target_lang and lang_info["language"] == target_lang and not lang_info["conflict"]:
+            region_note = f" ({track_region} · {target_lang.title()} match · {genre}, {bpm} BPM)"
+        elif track_region.lower() != "global english" and not lang_info["conflict"]:
+            region_note = f" ({track_region} · {genre}, {bpm} BPM)"
+        else:
+            region_note = f" ({genre}, {bpm} BPM)"
         reason = (
             f"Matches your {arch_label} profile{mood_note} via {trait_summary}"
             f"{region_note}{mode_note}."
@@ -1767,17 +2245,21 @@ class RecommendationService:
         genres: Sequence[str] = (),
         language: Optional[str] = None,
         vocal_preference: Optional[str] = None,
+        region: Optional[str] = None,
+        allow_multilingual: bool = False,
+        allow_instrumental: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Filter candidates by strict genre, language, and vocal preference constraints."""
+        """Filter candidates by strict genre, language, script, and vocal preference constraints."""
         req_genres = [self._norm_filter_token(g) for g in (genres or ()) if str(g or "").strip()]
-        req_lang = str(language or "").strip().lower()
-        if req_lang in {"", "any", "all"}:
-            req_lang = ""
+        raw_lang = str(language or "").strip().lower()
+        if raw_lang in {"", "any", "all"}:
+            raw_lang = ""
+        req_lang = normalize_language(raw_lang) if raw_lang else _resolve_language(region=region)
         req_vocal = str(vocal_preference or "").strip().lower()
         if req_vocal in {"", "any", "all"}:
             req_vocal = ""
 
-        if not req_genres and not req_lang and not req_vocal:
+        if not req_genres and not req_lang and not req_vocal and allow_instrumental:
             return list(candidates)
 
         filtered: List[Dict[str, Any]] = []
@@ -1821,8 +2303,17 @@ class RecommendationService:
                     )
                     if not is_inst:
                         continue
-                elif t_lang != req_lang:
-                    continue
+                else:
+                    lang_ok, _ = _matches_language_constraint(
+                        track,
+                        req_lang,
+                        allow_multilingual=allow_multilingual,
+                        allow_instrumental=allow_instrumental,
+                    )
+                    if not lang_ok:
+                        continue
+            elif not allow_instrumental and (vs == "instrumental" or t_lang == "instrumental"):
+                continue
 
             if req_vocal:
                 if req_vocal == "instrumental":
@@ -2092,6 +2583,7 @@ class RecommendationService:
         """
         selected: List[Tuple[int, int, List[Tuple[str, float]], Dict[str, Any]]] = []
         seen_ids: Set[str] = set()
+        seen_video_ids: Set[str] = set()
         seen_pairs: Set[Tuple[str, str]] = set()
         artist_counts: Dict[str, int] = {}
         region_counts: Dict[str, int] = {}
@@ -2100,12 +2592,13 @@ class RecommendationService:
         def _try_add(item_tuple, max_per_artist: int, max_per_region: Optional[int] = None, max_per_subgenre: Optional[int] = None) -> bool:
             _, _, bpm, match_score, dim_matches, track = item_tuple
             t_id = str(track.get("track_id") or track.get("id") or "").strip().lower()
-            pair = (str(track.get("name", "")).strip().lower(), str(track.get("artist", "")).strip().lower())
-            primary_artist = str(track.get("artist", "")).split(",")[0].strip().lower()
+            vid = _canonical_video_id(track)
+            pair = _norm_title_artist_pair(track)
+            primary_artist = str(track.get("artist") or track.get("artist_name") or "").split(",")[0].strip().lower()
             t_region = str(track.get("region") or "global_english").strip().lower()
             t_subgenre = str(track.get("subgenre") or track.get("genre") or "indie").strip().lower()
 
-            if (t_id and t_id in seen_ids) or pair in seen_pairs:
+            if (t_id and t_id in seen_ids) or (vid and vid in seen_video_ids) or (pair != ("", "") and pair in seen_pairs):
                 return False
             if artist_counts.get(primary_artist, 0) >= max_per_artist:
                 return False
@@ -2116,7 +2609,10 @@ class RecommendationService:
 
             if t_id:
                 seen_ids.add(t_id)
-            seen_pairs.add(pair)
+            if vid:
+                seen_video_ids.add(vid)
+            if pair != ("", ""):
+                seen_pairs.add(pair)
             artist_counts[primary_artist] = artist_counts.get(primary_artist, 0) + 1
             region_counts[t_region] = region_counts.get(t_region, 0) + 1
             subgenre_counts[t_subgenre] = subgenre_counts.get(t_subgenre, 0) + 1
@@ -2313,10 +2809,14 @@ class RecommendationService:
             | profile_ctx["disliked_artists_extra"]
         )
 
+        effective_lang = _resolve_language(
+            region=region if mode != "cultural_exploration" else None,
+            language=req.language,
+        )
         has_constraints = bool(
             req.strict_real_only
             or req.genres
-            or (req.language and str(req.language).strip().lower() not in {"any", "all"})
+            or effective_lang
             or (req.vocal_preference and str(req.vocal_preference).strip().lower() not in {"any", "all"})
         )
 
@@ -2325,8 +2825,10 @@ class RecommendationService:
         eligible = self.filter_constraints(
             eligible,
             genres=req.genres,
-            language=req.language,
+            language=effective_lang,
             vocal_preference=req.vocal_preference,
+            allow_multilingual=bool(getattr(req, "allow_multilingual", False)),
+            allow_instrumental=bool(getattr(req, "allow_instrumental", True)),
         )
 
         # Stage 7 (pre-score exclusion for negative preferences so dislikes never leak)
@@ -2398,8 +2900,14 @@ class RecommendationService:
                 and not disliked
             )
             real_audio_bonus = 0.0
-            if strategy != "baseline_popularity" and is_real_playable:
-                real_audio_bonus = 0.24 if avail_state == "verified_playable" else 0.18
+            if strategy != "baseline_popularity":
+                tier = _is_ytmusic_or_real_candidate(track)
+                if tier == 3 and not disliked:
+                    real_audio_bonus = 0.30
+                elif is_real_playable:
+                    real_audio_bonus = 0.24 if avail_state == "verified_playable" else 0.18
+                elif tier == 0:
+                    real_audio_bonus = -0.10
 
             genre_match_bonus = 0.0
             if req.genres:
@@ -3496,6 +4004,8 @@ def normalize_candidates(
             "provider": provider_name,
             "provider_id": provider_name,
             "source_id": str(raw.get("source_id") or provider_name),
+            "video_id": _canonical_video_id(raw),
+            "youtube_video_id": raw.get("youtube_video_id") or _canonical_video_id(raw),
             "provenance": str(raw.get("provenance") or f"{provider_name}_discovery"),
             "license_id": raw.get("license_id") or raw.get("license"),
             "license_url": raw.get("license_url"),
@@ -3699,6 +4209,8 @@ def select_diverse_candidates(
 
     selected: List[Dict[str, Any]] = []
     selected_ids: Set[str] = set()
+    selected_video_ids: Set[str] = set()
+    selected_pairs: Set[Tuple[str, str]] = set()
     artist_counts: Dict[str, int] = {}
     genre_counts: Dict[str, int] = {}
     subgenre_counts: Dict[str, int] = {}
@@ -3720,7 +4232,9 @@ def select_diverse_candidates(
         artist_cap: Optional[int] = None,
     ) -> bool:
         tid = str(tr.get("track_id") or "").strip()
-        if tid in selected_ids:
+        vid = _canonical_video_id(tr)
+        pair = _norm_title_artist_pair(tr)
+        if (tid and tid in selected_ids) or (vid and vid in selected_video_ids) or (pair != ("", "") and pair in selected_pairs):
             return False
         art_key = _artist_key(tr)
         cap = eff_max_artist if artist_cap is None else max(1, artist_cap)
@@ -3734,7 +4248,12 @@ def select_diverse_candidates(
             if subgenre_counts.get(sub_key, 0) >= max(1, max_per_subgenre):
                 return False
         selected.append(tr)
-        selected_ids.add(tid)
+        if tid:
+            selected_ids.add(tid)
+        if vid:
+            selected_video_ids.add(vid)
+        if pair != ("", ""):
+            selected_pairs.add(pair)
         artist_counts[art_key] = artist_counts.get(art_key, 0) + 1
         genre_counts[gen_key] = genre_counts.get(gen_key, 0) + 1
         subgenre_counts[sub_key] = subgenre_counts.get(sub_key, 0) + 1
@@ -3778,9 +4297,17 @@ def select_diverse_candidates(
             if len(selected) >= capped_limit:
                 break
             tid = str(tr.get("track_id") or "").strip()
-            if tid not in selected_ids:
-                selected.append(tr)
+            vid = _canonical_video_id(tr)
+            pair = _norm_title_artist_pair(tr)
+            if (tid and tid in selected_ids) or (vid and vid in selected_video_ids) or (pair != ("", "") and pair in selected_pairs):
+                continue
+            selected.append(tr)
+            if tid:
                 selected_ids.add(tid)
+            if vid:
+                selected_video_ids.add(vid)
+            if pair != ("", ""):
+                selected_pairs.add(pair)
 
     return selected
 
@@ -5227,6 +5754,8 @@ def generate_discovery_feed(
     limit: int = 12,
     include_external: bool = True,
     allow_beats_and_backing: bool = False,
+    allow_multilingual: bool = False,
+    allow_instrumental: bool = True,
     router: Optional[Any] = None,
     registry: Optional[Any] = None,
 ) -> Dict[str, Any]:
@@ -5530,11 +6059,21 @@ def generate_discovery_feed(
                 row.setdefault("source_id", "local_catalog")
                 raw_candidates.append(row)
 
-    if language:
-        lang_low = str(language).strip().lower()
+    eff_lang_constraint = _resolve_language(region=region, language=language)
+    if eff_lang_constraint:
         raw_candidates = [
             c for c in raw_candidates
-            if not c.get("language") or str(c.get("language") or "").strip().lower() in {lang_low, "unspecified"}
+            if _matches_language_constraint(
+                c,
+                eff_lang_constraint,
+                allow_multilingual=bool(allow_multilingual),
+                allow_instrumental=bool(allow_instrumental),
+            )[0]
+        ]
+    elif not allow_instrumental:
+        raw_candidates = [
+            c for c in raw_candidates
+            if not _classify_track_language(c)["is_instrumental"]
         ]
     if genre:
         g_low = str(genre).strip().lower()
@@ -5750,7 +6289,11 @@ def _build_accurate_personalization_reasons(
         if any(k in low for k in ("exploration", "novelty")):
             return nov_val >= 0.50 and eff_exploration >= 0.45
         if "language match" in low:
-            return bool(eff_language) and ctx_val > 0.0
+            norm_req = normalize_language(eff_language)
+            if not norm_req:
+                return False
+            t_info = _classify_track_language(track)
+            return bool(t_info["language"] == norm_req and not t_info["conflict"] and ctx_val > 0.0)
         return True
 
     reasons: List[str] = []
@@ -5772,8 +6315,16 @@ def _build_accurate_personalization_reasons(
 
     if eff_mood and ctx_val >= 0.65:
         reasons.append(f"Fits {eff_mood} mood & context")
-    if eff_language and str(track.get("language") or "").strip().lower() == eff_language.lower() and ctx_val > 0.0:
-        reasons.append(f"{eff_language} language match")
+    if eff_language:
+        norm_eff_lang = normalize_language(eff_language)
+        tr_lang_info = _classify_track_language(track)
+        if (
+            norm_eff_lang
+            and tr_lang_info["language"] == norm_eff_lang
+            and not tr_lang_info["conflict"]
+            and ctx_val > 0.0
+        ):
+            reasons.append(f"{eff_language} language match")
     if ac_val >= 0.72:
         reasons.append("Strong acoustic/DSP texture match")
     if fb_val > 0.55:
@@ -5847,6 +6398,8 @@ class UnifiedMusicIntelligenceEngine:
         limit: int = 12,
         include_external: bool = True,
         allow_beats_and_backing: bool = False,
+        allow_multilingual: bool = False,
+        allow_instrumental: bool = True,
         router: Optional[Any] = None,
         registry: Optional[Any] = None,
     ) -> Dict[str, Any]:
@@ -5859,7 +6412,12 @@ class UnifiedMusicIntelligenceEngine:
         facet_map = dict(facets or {})
 
         eff_mood = mood or facet_map.get("mood")
-        eff_language = language or facet_map.get("language")
+        eff_language = _resolve_language(
+            region=region,
+            language=language or facet_map.get("language"),
+        )
+        eff_allow_multilingual = bool(allow_multilingual or facet_map.get("allow_multilingual", False))
+        eff_allow_instrumental = bool(allow_instrumental if "allow_instrumental" not in facet_map else facet_map.get("allow_instrumental"))
         eff_era = era if (era and str(era).lower() != "all") else (facet_map.get("era") or "all")
         eff_seed_artists = list(seed_artists or ()) or [
             str(a).strip() for a in (facet_map.get("seed_artists") or ()) if str(a).strip()
@@ -5928,6 +6486,8 @@ class UnifiedMusicIntelligenceEngine:
             limit=fetch_limit,
             include_external=include_external,
             allow_beats_and_backing=allow_beats_and_backing,
+            allow_multilingual=eff_allow_multilingual,
+            allow_instrumental=eff_allow_instrumental,
             router=router,
             registry=registry,
         )
@@ -5951,12 +6511,14 @@ class UnifiedMusicIntelligenceEngine:
             except Exception:
                 pass
 
-        # 3. Anti-repetition & explicit dislike filtering
+        # 3. Anti-repetition, language constraint & explicit dislike filtering
         exclude_set = {str(x).strip().lower() for x in (exclude_track_ids or ()) if str(x).strip()}
         disliked_t_set = {str(x).strip().lower() for x in (disliked_tracks or ()) if str(x).strip()}
         disliked_a_set = {str(x).strip().lower() for x in (disliked_artists or ()) if str(x).strip()}
 
         filtered_candidates: List[Dict[str, Any]] = []
+        seen_vids: Set[str] = set()
+        seen_pairs: Set[Tuple[str, str]] = set()
         for cand in raw_candidates:
             tid = str(cand.get("track_id") or cand.get("id") or "").strip().lower()
             tname = str(cand.get("track_name") or cand.get("name") or "").strip().lower()
@@ -5967,6 +6529,25 @@ class UnifiedMusicIntelligenceEngine:
                 continue
             if aname and aname in disliked_a_set:
                 continue
+            if eff_language:
+                lang_ok, _ = _matches_language_constraint(
+                    cand,
+                    eff_language,
+                    allow_multilingual=eff_allow_multilingual,
+                    allow_instrumental=eff_allow_instrumental,
+                )
+                if not lang_ok:
+                    continue
+            elif not eff_allow_instrumental and _classify_track_language(cand)["is_instrumental"]:
+                continue
+            vid = _canonical_video_id(cand)
+            pair = _norm_title_artist_pair(cand)
+            if (vid and vid in seen_vids) or (pair != ("", "") and pair in seen_pairs):
+                continue
+            if vid:
+                seen_vids.add(vid)
+            if pair != ("", ""):
+                seen_pairs.add(pair)
             filtered_candidates.append(cand)
 
         # 4. Normalize, score musical relevance, and apply M11.4 real-song-first policy
@@ -6048,8 +6629,18 @@ class UnifiedMusicIntelligenceEngine:
                 if eff_mood else 0.70
             ]
             if eff_language and eff_language.lower() != "instrumental":
-                tr_lang = str(tr.get("language") or "").strip().lower()
-                ctx_signals.append(1.0 if tr_lang == eff_language.lower() else (0.55 if not tr_lang or tr_lang == "unknown" else 0.15))
+                tr_lang_info = _classify_track_language(tr)
+                tr_lang = tr_lang_info["language"]
+                if tr_lang_info["conflict"] and tr_lang != eff_language.lower():
+                    ctx_signals.append(0.05)
+                elif tr_lang == eff_language.lower():
+                    ctx_signals.append(1.0)
+                elif tr_lang_info["is_instrumental"]:
+                    ctx_signals.append(0.65 if eff_vocal_pref != "vocal" else 0.45)
+                elif not tr_lang:
+                    ctx_signals.append(0.50)
+                else:
+                    ctx_signals.append(0.10)
             if eff_era and str(eff_era).lower() != "all":
                 tr_era = str(tr.get("era") or "").strip().lower()
                 tr_year = tr.get("release_year")
@@ -6074,6 +6665,9 @@ class UnifiedMusicIntelligenceEngine:
 
             context_match = _clamp01(sum(ctx_signals) / max(1, len(ctx_signals)))
 
+            source_priority_tier = _is_ytmusic_or_real_candidate(tr)
+            source_bonus = 0.08 if source_priority_tier == 3 else (0.04 if source_priority_tier == 2 else (-0.04 if source_priority_tier == 0 else 0.0))
+
             unified_score = _clamp01(
                 w_dna * sonic_dna_match
                 + w_acoustic * acoustic_similarity
@@ -6081,6 +6675,7 @@ class UnifiedMusicIntelligenceEngine:
                 + w_novelty * novelty_balance
                 + w_context * context_match
                 + 0.08 * float(tr.get("policy_adjustment") or 0.0)
+                + source_bonus
             )
 
             tr["unified_score"] = round(unified_score, 4)
