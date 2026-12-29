@@ -1449,7 +1449,7 @@ class GeminiProviderAdapter:
         last_error_exc: Optional[Exception] = None
         attempt = 0
         model_switches = 0
-        for _ in range(8):
+        for _ in range((self.max_retries + 1) * 3):
             try:
                 response = self._invoke_with_timeout(
                     prompt='Respond with JSON matching {"ok": true, "status": "ping"}.',
@@ -1538,8 +1538,10 @@ class GeminiProviderAdapter:
             "status": self.auth_status,
             "model": self.model,
             "configured_model": self.configured_model,
+            "fallback_used": self.model != self.configured_model,
             "latency_ms": round(latency_ms, 2),
             "error_code": self.last_error_code,
+            "request_id": self.last_request_id,
         }
 
     def _record_usage(

@@ -176,6 +176,7 @@ class TestM1111ModelFallbackRouter:
         intent = adapter.parse_nl_music_request("sad Tamil indie songs for late night drive")
         assert isinstance(intent, NaturalLanguageMusicIntent)
         assert intent.language == "Tamil"
+        assert intent.mood is not None and intent.mood.strip() != ""
         assert adapter.auth_status == "error"
         assert adapter.get_usage_logs()[-1].status.startswith("fallback:")
         assert "test-key-offline" not in repr(adapter.get_usage_logs())
