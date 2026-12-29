@@ -10350,6 +10350,7 @@ in the songs."></h2>
   let ytCurrentTrack = null;
   let ytPlaybackState = 'idle';
   const ytAutoRecoveryAttempted = new Set();
+  const ytRecoveryInFlight = new Set();
 
   const YT_ERROR_MESSAGES = {
     2: 'Invalid YouTube video ID. Try opening this track on YouTube Music.',
@@ -10442,6 +10443,30 @@ in the songs."></h2>
     return window.__ytApiLoadPromise;
   }
 
+  function formatRecoveryFetchError(err) {
+    const raw = String(err?.message || err || '').toLowerCase();
+    const status = Number(err?.status || err?.statusCode || 0);
+    if (status === 401 || status === 403 || raw.includes('401') || raw.includes('403') || raw.includes('unauthorized')) {
+      return 'Sign in to run automatic playback recovery, or open this track on YouTube Music.';
+    }
+    if (status === 429 || raw.includes('429') || raw.includes('rate limit')) {
+      return 'Playback recovery is temporarily rate-limited. Wait a moment and click Retry.';
+    }
+    if (status >= 500 || raw.includes('500') || raw.includes('502') || raw.includes('503') || raw.includes('504')) {
+      return 'Playback recovery service is temporarily unavailable. Click Retry or open on YouTube Music.';
+    }
+    if (err?.name === 'AbortError' || raw.includes('timeout') || raw.includes('timed out')) {
+      return 'Playback recovery timed out. Check your connection and click Retry.';
+    }
+    if (err instanceof SyntaxError || raw.includes('json') || raw.includes('unexpected token')) {
+      return 'Received an invalid response while checking for an alternate stream.';
+    }
+    if (raw.includes('failed to fetch') || raw.includes('networkerror') || raw.includes('offline')) {
+      return 'Network error while trying to recover playback. Check your connection and retry.';
+    }
+    return 'Automatic playback recovery could not complete. Click Retry or open on YouTube Music.';
+  }
+
   async function handleYouTubePlayerError(errCode, track) {
     const code = Number(errCode);
     const msg = YT_ERROR_MESSAGES[code] || `YouTube playback error (code ${code}).`;
@@ -10454,27 +10479,53 @@ in the songs."></h2>
     if (errMsgEl) errMsgEl.textContent = msg;
 
     const trackKey = getTrackKey(track || {});
-    if (track && trackKey && !ytAutoRecoveryAttempted.has(trackKey)) {
+    if (
+      track
+      && trackKey
+      && !ytAutoRecoveryAttempted.has(trackKey)
+      && !ytRecoveryInFlight.has(trackKey)
+    ) {
       ytAutoRecoveryAttempted.add(trackKey);
+      ytRecoveryInFlight.add(trackKey);
       try {
+        const token = typeof ensureSessionTokenSafe === 'function' ? await ensureSessionTokenSafe() : '';
+        const failedVid = extractYouTubeVideoId(track);
         const recoverRes = await api('POST', '/playback/recover', {
-          track_id: String(track.track_id || track.id || extractYouTubeVideoId(track) || trackKey),
+          session_token: token || undefined,
+          track_id: String(track.track_id || track.id || failedVid || trackKey),
           error_code: Number.isFinite(code) ? code : null,
           provider: 'youtube_embed',
           title: track.track_name || track.name || track.title || '',
           artist: track.artist_name || track.artist || '',
-          video_id: extractYouTubeVideoId(track) || null,
+          video_id: failedVid || null,
+          failed_video_ids: failedVid ? [failedVid] : [],
+          language: track.language || '',
         });
-        if (recoverRes && recoverRes.recovered && recoverRes.replacement_candidate) {
+        if (!recoverRes || typeof recoverRes !== 'object') {
+          if (errMsgEl) errMsgEl.textContent = `${msg} Invalid recovery response received.`;
+          return;
+        }
+        if (recoverRes.recovered && recoverRes.replacement_candidate) {
           openYoutubeEmbedModal(recoverRes.replacement_candidate);
           return;
         }
-        if (recoverRes && recoverRes.external_url) {
+        if (recoverRes.external_url) {
           const extLinkEl = document.getElementById('yt-embed-external-link');
           const safeExt = window.safeExternalUrl ? window.safeExternalUrl(recoverRes.external_url) : '';
           if (extLinkEl && safeExt) extLinkEl.href = safeExt;
         }
-      } catch (_) {}
+        if (recoverRes.message && errMsgEl) {
+          errMsgEl.textContent = String(recoverRes.message);
+        }
+      } catch (err) {
+        const recoveryMsg = formatRecoveryFetchError(err);
+        console.warn('YouTube playback recovery request failed:', err?.name || 'Error');
+        if (errBanner) errBanner.classList.remove('hidden');
+        if (errMsgEl) errMsgEl.textContent = `${msg} ${recoveryMsg}`;
+        setPlaybackState(isUnavail ? 'unavailable' : 'error');
+      } finally {
+        ytRecoveryInFlight.delete(trackKey);
+      }
     }
   }
 
@@ -10596,6 +10647,8 @@ in the songs."></h2>
           },
         });
       }).catch(() => {
+        if (errBanner) errBanner.classList.remove('hidden');
+        if (errMsgEl) errMsgEl.textContent = 'YouTube Player API could not load; using privacy-enhanced embed fallback.';
         if (host) host.classList.add('hidden');
         if (iframe) {
           iframe.classList.remove('hidden');

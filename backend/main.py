@@ -5658,6 +5658,12 @@ class PlaybackRecoverPayload(BaseModel):
     title: Optional[str] = None
     artist: Optional[str] = None
     video_id: Optional[str] = None
+    failed_video_ids: Optional[List[str]] = None
+    language: Optional[str] = None
+
+
+_playback_recovery_lock = threading.Lock()
+_playback_recovery_in_flight: set[str] = set()
 
 
 class AssessmentComparePayload(BaseModel):
@@ -6145,27 +6151,120 @@ def recover_playback(payload: PlaybackRecoverPayload, request: Request):
     )
     if not tid or not playback_service.has_record(tid):
         if is_external_yt:
-            status_val = yt_meta["playability_status"] if yt_meta else "unavailable"
-            failure_reason = yt_meta["failure_reason"] if yt_meta else "external_stream_unavailable"
+            import playback_service as _ps_mod
+
+            status_val, classified_reason = _ps_mod.classify_youtube_error(payload.error_code)
+            if payload.error_code is None and not yt_meta:
+                status_val = "unavailable"
+                classified_reason = "external_stream_unavailable"
+            fallback_url = _build_safe_ytmusic_url(
+                track_id=tid,
+                title=payload.title or "",
+                artist=payload.artist or "",
+                video_id=payload.video_id,
+            )
             message = yt_meta["message"] if yt_meta else "No verified in-app replacement stream is available."
-            return {
-                "ok": True,
-                "track_id": tid,
-                "playable": False,
-                "recovered": False,
-                "replacement_candidate": None,
-                "playability_status": status_val,
-                "error_code": payload.error_code,
-                "failure_reason": failure_reason,
-                "error_reason": failure_reason,
-                "message": message,
-                "external_url": _build_safe_ytmusic_url(
-                    track_id=tid,
-                    title=payload.title or "",
-                    artist=payload.artist or "",
-                    video_id=payload.video_id,
-                ),
-            }
+            inflight_key = f"{user_id}:{tid}:{payload.video_id or ''}"
+            with _playback_recovery_lock:
+                already_in_flight = inflight_key in _playback_recovery_in_flight
+                if not already_in_flight:
+                    _playback_recovery_in_flight.add(inflight_key)
+            if already_in_flight:
+                return {
+                    "ok": True,
+                    "track_id": tid,
+                    "playable": False,
+                    "recovered": False,
+                    "recovery_in_progress": True,
+                    "replacement_candidate": None,
+                    "playability_status": "verification_pending",
+                    "error_code": payload.error_code,
+                    "failure_reason": "recovery_already_in_progress",
+                    "error_reason": "recovery_already_in_progress",
+                    "message": "Playback recovery is already in progress for this track.",
+                    "external_url": fallback_url,
+                }
+            try:
+                rec_result: Dict[str, Any] = {}
+                clean_title = str(payload.title or "").strip()
+                clean_artist = str(payload.artist or "").strip()
+                if clean_title:
+                    track_input: Dict[str, Any] = {
+                        "track_id": tid,
+                        "track_name": clean_title,
+                        "title": clean_title,
+                        "artist_name": clean_artist,
+                        "artist": clean_artist,
+                        "video_id": payload.video_id or "",
+                        "provider": payload.provider or "youtube_embed",
+                        "language": payload.language or "",
+                    }
+                    failed_ids = [str(v).strip() for v in (payload.failed_video_ids or ()) if str(v).strip()]
+                    if payload.video_id and str(payload.video_id).strip() not in failed_ids:
+                        failed_ids.append(str(payload.video_id).strip())
+                    rec_result = _ps_mod.recover_playback_track(
+                        track_input,
+                        error_code=payload.error_code,
+                        failure_reason=classified_reason,
+                        failed_video_ids=failed_ids,
+                        max_attempts=2,
+                    )
+                if rec_result.get("recovered") and isinstance(rec_result.get("candidate"), dict):
+                    raw_cand = dict(rec_result["candidate"])
+                    norm_cand = _normalize_user_recommendation_track(raw_cand, 0)
+                    cand_vid = _extract_youtube_video_id(raw_cand)
+                    if cand_vid and not norm_cand.get("video_id"):
+                        norm_cand["video_id"] = cand_vid
+                    return {
+                        "ok": True,
+                        "track_id": tid,
+                        "playable": True,
+                        "recovered": True,
+                        "replacement_candidate": norm_cand,
+                        "playability_status": str(rec_result.get("playability_status") or "playable"),
+                        "error_code": payload.error_code,
+                        "failure_reason": str(rec_result.get("failure_reason") or classified_reason),
+                        "error_reason": None,
+                        "attempts": int(rec_result.get("attempts") or 1),
+                        "message": "Found a verified matching stream for this track.",
+                        "external_url": rec_result.get("fallback_external_url") or fallback_url,
+                    }
+                eff_status = (
+                    status_val
+                    if payload.error_code in (2, 5, 100, 101, 150)
+                    else str(rec_result.get("playability_status") or status_val)
+                )
+                return {
+                    "ok": True,
+                    "track_id": tid,
+                    "playable": False,
+                    "recovered": False,
+                    "replacement_candidate": None,
+                    "playability_status": eff_status,
+                    "error_code": payload.error_code,
+                    "failure_reason": str(rec_result.get("failure_reason") or classified_reason),
+                    "error_reason": str(rec_result.get("failure_reason") or classified_reason),
+                    "attempts": int(rec_result.get("attempts") or 0),
+                    "message": message,
+                    "external_url": rec_result.get("fallback_external_url") or fallback_url,
+                }
+            except Exception:
+                return {
+                    "ok": True,
+                    "track_id": tid,
+                    "playable": False,
+                    "recovered": False,
+                    "replacement_candidate": None,
+                    "playability_status": "provider_error",
+                    "error_code": payload.error_code,
+                    "failure_reason": "recovery_service_error",
+                    "error_reason": "recovery_service_error",
+                    "message": "Playback recovery could not reach the music provider. Try again or open on YouTube Music.",
+                    "external_url": fallback_url,
+                }
+            finally:
+                with _playback_recovery_lock:
+                    _playback_recovery_in_flight.discard(inflight_key)
         raise HTTPException(status_code=404, detail="Track not found in verified playback catalog.")
 
     existing_rec = playback_service.get_record(tid) or {}
