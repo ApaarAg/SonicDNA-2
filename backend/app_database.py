@@ -2704,17 +2704,21 @@ def _profile_version_to_dict(row: ProfileVersion) -> dict:
         raw_dimensions = json.loads(row.dimensions_json) if row.dimensions_json else {}
     except Exception:
         raw_dimensions = {}
-    dimensions = _sanitize_dimensions_dict(raw_dimensions)
+    is_evolving = str(row.source or "") == "evolving_taste"
+    dimensions = _sanitize_dimensions_dict(raw_dimensions) if is_evolving else (
+        raw_dimensions if isinstance(raw_dimensions, dict) else {}
+    )
     try:
         profile = json.loads(row.profile_json) if row.profile_json else {}
     except Exception:
         profile = {}
     if not isinstance(profile, dict):
         profile = {}
-    if isinstance(profile.get("dimensions"), Mapping):
-        profile["dimensions"] = _sanitize_dimensions_dict(profile["dimensions"])
-    if isinstance(profile.get("baseline_dimensions"), Mapping):
-        profile["baseline_dimensions"] = _sanitize_dimensions_dict(profile["baseline_dimensions"])
+    if is_evolving:
+        if isinstance(profile.get("dimensions"), Mapping):
+            profile["dimensions"] = _sanitize_dimensions_dict(profile["dimensions"])
+        if isinstance(profile.get("baseline_dimensions"), Mapping):
+            profile["baseline_dimensions"] = _sanitize_dimensions_dict(profile["baseline_dimensions"])
     return {
         "id": str(row.id),
         "user_id": str(row.user_id),
@@ -3195,7 +3199,7 @@ def save_evolving_taste_state(
     source: str = "evolving_taste",
     db: Optional[Session] = None,
 ) -> dict:
-    """Persist evolving 16D taste state as an active ProfileVersion row."""
+    """Persist evolving 16D taste state as an isolated ProfileVersion row (is_active=False) without overwriting SonicDNAProfileV2."""
     uid = str(user_id)
     owns_session = db is None
     session = SessionLocal() if owns_session else db
@@ -3210,8 +3214,19 @@ def save_evolving_taste_state(
         )
         next_ver = int(max_ver or 0) + 1
 
+        has_active_v2 = (
+            session.query(ProfileVersion.id)
+            .filter(
+                ProfileVersion.user_id == uid,
+                ProfileVersion.is_active == True,  # noqa: E712
+                ProfileVersion.source != source,
+            )
+            .first()
+            is not None
+        )
         session.query(ProfileVersion).filter(
             ProfileVersion.user_id == uid,
+            ProfileVersion.source == source,
             ProfileVersion.is_active == True,  # noqa: E712
         ).update({"is_active": False})
 
@@ -3239,7 +3254,7 @@ def save_evolving_taste_state(
             dimensions_json=json.dumps(dimensions, allow_nan=False),
             profile_json=json.dumps(sanitized_state, allow_nan=False, default=str),
             source=source,
-            is_active=True,
+            is_active=not has_active_v2,
             created_at=now,
         )
         session.add(row)
@@ -3265,7 +3280,7 @@ def load_evolving_taste_state(
     *,
     db: Optional[Session] = None,
 ) -> Optional[dict]:
-    """Load the active ProfileVersion (or GenomeSnapshot fallback) for `user_id`."""
+    """Load the latest evolving_taste ProfileVersion (or active ProfileVersion / GenomeSnapshot fallback) for `user_id`."""
     uid = str(user_id)
     owns_session = db is None
     session = SessionLocal() if owns_session else db
@@ -3273,10 +3288,17 @@ def load_evolving_taste_state(
     try:
         pv = (
             session.query(ProfileVersion)
-            .filter(ProfileVersion.user_id == uid, ProfileVersion.is_active == True)  # noqa: E712
+            .filter(ProfileVersion.user_id == uid, ProfileVersion.source == "evolving_taste")
             .order_by(desc(ProfileVersion.version_number), desc(ProfileVersion.created_at))
             .first()
         )
+        if pv is None:
+            pv = (
+                session.query(ProfileVersion)
+                .filter(ProfileVersion.user_id == uid, ProfileVersion.is_active == True)  # noqa: E712
+                .order_by(desc(ProfileVersion.version_number), desc(ProfileVersion.created_at))
+                .first()
+            )
         if pv is not None:
             return _profile_version_to_dict(pv)
 
