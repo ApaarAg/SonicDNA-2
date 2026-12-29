@@ -47,11 +47,12 @@ def test_01_root_and_static_serving():
     assert status == 200
     assert "<!doctype html>" in body.lower()
 
-    # Direct GET to /login.html
+    # Direct GET to /login.html (M11.8: Spotify auth-btn removed in favor of SonicDNA account sign-in)
     status, body, _ = request_raw("GET", "/login.html")
     assert status == 200
     assert "login" in body.lower()
-    assert 'id="auth-btn"' in body
+    assert 'id="auth-btn"' not in body
+    assert 'id="btn-signin-submit"' in body
     assert "guest-btn" not in body
     assert "demo-btn" not in body
 
