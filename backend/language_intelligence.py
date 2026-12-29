@@ -283,8 +283,7 @@ _LANGUAGE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "gujarati folk", "gujarati film", "gujarati pop",
     ),
     "english": (
-        "english", "uk garage", "britpop", "american pop", "indie folk",
-        "country pop", "grunge", "classic rock",
+        "english", "uk garage", "britpop", "american pop",
     ),
     "spanish": (
         "spanish", "espanol", "español", "reggaeton", "salsa", "bachata",
