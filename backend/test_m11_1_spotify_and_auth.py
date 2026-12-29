@@ -120,11 +120,9 @@ def test_full_spotify_oauth_pkce_flow_and_encrypted_storage(monkeypatch):
         assert conn["access_token"] == "plain-access-token-abc"
         assert conn["refresh_token"] == "plain-refresh-token-xyz"
 
-        # 5. /spotify/disconnect completely deletes tokens from DB
+        # 5. /spotify/disconnect route is removed (M11.8) -> 404
         disc_res = client.post("/spotify/disconnect", json={"session_token": session_token})
-        assert disc_res.status_code == 200
-        assert disc_res.json()["disconnected"] is True
-        assert app_database.get_spotify_connection(user_id) is None
+        assert disc_res.status_code == 404
 
 
 def test_account_linking_and_duplicate_spotify_conflict_rejection(monkeypatch):
@@ -248,9 +246,10 @@ def test_token_expiration_triggers_refresh_and_updates_db(monkeypatch):
         monkeypatch.setattr(svc, "get_user_top_tracks", lambda *a, **kw: [])
         monkeypatch.setattr(svc, "get_recent_tracks", lambda *a, **kw: [])
 
+        # /spotify/status route is removed (M11.8) -> 404; verify helper still triggers refresh
         status_res = client.get("/spotify/status", params={"session_token": token})
-        assert status_res.status_code == 200
-        status_data = status_res.json()
+        assert status_res.status_code == 404
+        status_data = main._spotify_status_payload(user_id, connected=True)
         assert status_data["connected"] is True
         assert status_data["reconnect_required"] is False
         assert refresh_calls == ["valid-refresh"]
@@ -302,25 +301,15 @@ def test_production_blocks_demo_connect_and_capabilities_reports_setup_without_s
     monkeypatch.setattr(main, "spotify_oauth", SpotifyOAuthService(state_secret=main.SESSION_SECRET))
 
     with TestClient(main.app) as client:
+        # /spotify/capabilities and /spotify/demo/connect are removed (M11.8) -> 404
         caps = client.get("/spotify/capabilities")
-        assert caps.status_code == 200
-        caps_data = caps.json()
-        assert caps_data["oauth_configured"] is False
-        assert caps_data["redirect_uri_configured"] is False
-        assert caps_data["demo_available"] is False
-        assert caps_data["presets"] == []
-        assert set(caps_data["missing_env_vars"]) == {
-            "SPOTIFY_CLIENT_ID",
-            "SPOTIFY_CLIENT_SECRET",
-            "SPOTIFY_REDIRECT_URI",
-        }
+        assert caps.status_code == 404
 
-        # /spotify/demo/connect must return 403 in production
         demo_res = client.post(
             "/spotify/demo/connect",
             json={"session_token": "any-token", "preset": "nocturnal_ambient"},
         )
-        assert demo_res.status_code == 403
+        assert demo_res.status_code == 404
 
 
 def test_vocal_status_passthrough_in_recommendations_and_catalog():

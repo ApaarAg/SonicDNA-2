@@ -883,7 +883,7 @@ All Along."></h1>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
             </span>
           </a>
-          <div class="mono text-[10px] tracking-[0.3em] text-white/40">3 MINUTES · SPOTIFY OPTIONAL · NO NOISE</div>
+          <div class="mono text-[10px] tracking-[0.3em] text-white/40">3 MINUTES · NO LOGIN REQUIRED · NO NOISE</div>
         </div>
       </div>
 
@@ -1463,11 +1463,18 @@ One genome."></h2>
 
       // Global onboarding journey state
       window.journeyState = {
-        step: 'spotify', // 'spotify' | 'region' | 'assessment' | 'analyzing' | 'completed'
+        step: 'region', // 'region' | 'assessment' | 'analyzing' | 'completed'
         selectedRegion: localStorage.getItem('sonic_dna_region') || 'global_english',
         clipCount: parseInt(localStorage.getItem('sonic_dna_clip_count') || '8', 10) || 8,
         audioSource: localStorage.getItem('sonic_dna_audio_source') || 'real_music',
-        preferredLanguages: [],
+        preferredLanguages: (() => {
+          try {
+            const saved = JSON.parse(localStorage.getItem('sonic_dna_languages') || '[]');
+            return Array.isArray(saved) ? saved : [];
+          } catch (_) {
+            return [];
+          }
+        })(),
         seedArtists: [],
         assessmentId: null,
         assessmentState: null,
@@ -1485,9 +1492,6 @@ One genome."></h2>
         askedQuestions: [],
         coveredDimensions: [],
         activeQuestion: null,
-        spotifyConnected: false,
-        spotifyProfile: null,
-        oauthConfigured: null,
         clipSessionKey: '',
       };
 
@@ -1635,64 +1639,9 @@ One genome."></h2>
       }
       window.ensureSessionToken = ensureSessionToken;
 
-      async function fetchSpotifyCapabilities(force = false) {
-        if (!force && window.journeyState.oauthConfigured !== null) {
-          return window.__spotifyCapabilities || { oauth_configured: window.journeyState.oauthConfigured };
-        }
-        try {
-          const caps = await apiCall('GET', '/spotify/capabilities');
-          window.__spotifyCapabilities = caps;
-          window.journeyState.oauthConfigured = Boolean(caps && caps.oauth_configured);
-          return caps;
-        } catch (e) {
-          window.journeyState.oauthConfigured = false;
-          return { oauth_configured: false };
-        }
-      }
-
-      // Check if Spotify is already connected
-      async function checkSpotifyStatus() {
-        const token = localStorage.getItem('sonic_session');
-        if (!token) {
-          window.journeyState.spotifyConnected = false;
-          window.journeyState.spotifyProfile = null;
-          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
-          return;
-        }
-        try {
-          const res = await apiCall('GET', `/spotify/status?session_token=${encodeURIComponent(token)}`);
-          window.journeyState.spotifyConnected = Boolean(res && res.connected);
-          window.journeyState.spotifyProfile = res && res.connected ? res : null;
-          if (window.sonicState) {
-            window.sonicState.spotifyConnected = window.journeyState.spotifyConnected;
-          }
-          if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
-          if (window.journeyState.step === 'spotify') {
-            renderStep();
-          }
-        } catch (e) {
-          console.warn('Spotify status check failed', e);
-        }
-      }
-      window.checkSpotifyStatus = checkSpotifyStatus;
-
       // Handle query params on boot
       function handleQueryParams() {
-        const params = new URLSearchParams(window.location.search);
-        const spotifyParam = params.get('spotify');
-        if (spotifyParam) {
-          if (spotifyParam === 'connected') {
-            showToast('Spotify connected successfully!');
-            window.journeyState.spotifyConnected = true;
-            window.journeyState.step = 'spotify';
-          } else {
-            showToast('Spotify connection failed.');
-            window.journeyState.step = 'spotify';
-          }
-          params.delete('spotify');
-          const cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
-          window.history.replaceState({}, document.title, cleanUrl);
-        }
+        // No external OAuth callback parameters required
       }
 
       function formatRemainingText(rem) {
@@ -1770,16 +1719,10 @@ One genome."></h2>
           }
         }
 
-        if (state.step === 'spotify') {
-          titleEl.innerHTML = 'Optional<br/>Music Link.';
-          descEl.textContent = 'Connect Spotify for optional playlist export & preview showcase only. Your Sonic DNA comes strictly from your listening calibration.';
-          lbl.textContent = 'ONBOARDING · STEP 01';
-          pct.textContent = '0%';
-          bar.style.width = '0%';
-        } else if (state.step === 'region') {
+        if (state.step === 'region') {
           titleEl.innerHTML = 'Where are you<br/>from?';
-          descEl.textContent = 'Select your musical origin so your discovery recommendations honor your cultural context.';
-          lbl.textContent = 'ONBOARDING · STEP 02';
+          descEl.textContent = 'Select your musical language & region so your discovery recommendations honor your cultural context.';
+          lbl.textContent = 'ONBOARDING · STEP 01';
           pct.textContent = '10%';
           bar.style.width = '10%';
         } else if (state.step === 'assessment') {
@@ -2710,11 +2653,7 @@ One genome."></h2>
         prev.dataset.wired = '1';
         prev.addEventListener('click', () => {
           const state = window.journeyState;
-          if (state.step === 'region') {
-            stopAllAudio();
-            state.step = 'spotify';
-            renderStep();
-          } else if (state.step === 'assessment') {
+          if (state.step === 'assessment') {
             stepBackAssessment();
           }
         });
@@ -2733,7 +2672,7 @@ One genome."></h2>
 
         const state = window.journeyState;
         const aState = state.assessmentState;
-        const canGoBack = state.step === 'region' || state.step === 'assessment';
+        const canGoBack = state.step === 'assessment';
         if (prev) {
           prev.style.display = canGoBack ? '' : 'none';
           prev.disabled = !canGoBack;
@@ -2757,185 +2696,13 @@ One genome."></h2>
           }
         }
 
-        if (state.step === 'spotify') {
-          const esc = window.escapeHtml || (s => String(s ?? ''));
-          const prof = state.spotifyProfile;
-
-          if (state.spotifyConnected && prof) {
-            const artists = Array.isArray(prof.top_artists) ? prof.top_artists : [];
-            const genres = Array.isArray(prof.top_genres) ? prof.top_genres : [];
-            const tracks = Array.isArray(prof.top_tracks) ? prof.top_tracks : (Array.isArray(prof.sample_tracks) ? prof.sample_tracks : (Array.isArray(prof.tracks) ? prof.tracks : []));
-
-            stage.innerHTML = `
-              <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
-                <div>
-                  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <span class="mono text-[10px] tracking-[0.3em] text-white/45">STEP 01 // LISTENING ARCHIVE</span>
-                    <span class="mono text-[9px] tracking-[0.2em] px-2.5 py-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-200">
-                      SPOTIFY LIVE · CONNECTED
-                    </span>
-                  </div>
-                  <h3 class="display text-3xl md:text-4xl font-light leading-[1.08]">
-                    Spotify Archive Synced.
-                  </h3>
-                  <p class="mt-2 text-xs md:text-sm text-white/55 max-w-xl leading-relaxed">
-                    Spotify connected for optional playlist export &amp; listening context. Your Sonic DNA is built purely from your adaptive listening assessment.
-                  </p>
-
-                  <div class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-3">
-                      <div class="mono text-[9px] tracking-[0.25em] text-white/45">TOP ARTISTS</div>
-                      <div class="flex flex-wrap gap-1.5">
-                        ${artists.length > 0
-                          ? artists.slice(0, 8).map(a => `<span class="px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/10 text-xs text-white/85">${esc(typeof a === 'string' ? a : (a.name || ''))}</span>`).join('')
-                          : '<span class="text-xs text-white/40">Artists loaded into calibration context</span>'}
-                      </div>
-                      <div class="mono text-[9px] tracking-[0.25em] text-white/45 pt-2">TOP GENRES</div>
-                      <div class="flex flex-wrap gap-1.5">
-                        ${genres.length > 0
-                          ? genres.slice(0, 8).map(g => `<span class="px-2 py-0.5 rounded bg-indigo/15 border border-indigo/30 text-[10px] mono text-indigo-200">${esc(g)}</span>`).join('')
-                          : '<span class="text-xs text-white/40">Multi-genre profile</span>'}
-                      </div>
-                    </div>
-
-                    <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-4 space-y-2.5">
-                      <div class="mono text-[9px] tracking-[0.25em] text-white/45">SAMPLE TRACKS</div>
-                      <ul class="space-y-2 max-h-40 overflow-y-auto pr-1">
-                        ${tracks.length > 0
-                          ? tracks.slice(0, 6).map((t, idx) => `
-                            <li class="flex items-center justify-between gap-2 text-xs border-b border-white/5 pb-1.5 last:border-0">
-                              <span class="truncate text-white/85"><span class="mono text-[10px] text-white/35 mr-1.5">${idx + 1}.</span>${esc(t.name || t.track_name || t.title || 'Track')}</span>
-                              <span class="truncate text-white/45 text-[11px] max-w-[120px]">${esc(t.artist || t.artist_name || '')}</span>
-                            </li>`).join('')
-                          : '<li class="text-xs text-white/40">Ready for calibration</li>'}
-                      </ul>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-                  <button id="btn-spotify-disconnect" type="button" class="inline-flex items-center gap-2 rounded-full border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-200 hover:bg-rose-500/20 transition">
-                    Disconnect Spotify
-                  </button>
-                  <button id="btn-spotify-continue" type="button" class="magnetic inline-flex items-center gap-2 rounded-full bg-white text-ink px-6 py-2.5 text-sm font-medium hover:bg-white/95 transition">
-                    <span class="label">Continue to Region →</span>
-                  </button>
-                </div>
-              </div>
-            `;
-
-            document.getElementById('btn-spotify-continue').addEventListener('click', () => {
-              state.step = 'region';
-              renderStep();
-            });
-            document.getElementById('btn-spotify-disconnect').addEventListener('click', async () => {
-              const btn = document.getElementById('btn-spotify-disconnect');
-              if (btn) { btn.disabled = true; btn.textContent = 'Disconnecting…'; }
-              try {
-                const token = localStorage.getItem('sonic_session');
-                if (token) {
-                  await apiCall('POST', '/spotify/disconnect', { session_token: token });
-                }
-                state.spotifyConnected = false;
-                state.spotifyProfile = null;
-                if (window.sonicState) {
-                  window.sonicState.spotifyConnected = false;
-                }
-                if (typeof window.updateHeaderAccountUI === 'function') window.updateHeaderAccountUI();
-                showToast('Music source disconnected.');
-                renderStep();
-              } catch (e) {
-                showToast(e.message || 'Could not disconnect music source.');
-                if (btn) { btn.disabled = false; btn.textContent = 'Disconnect'; }
-              }
-            });
-            return;
-          }
-
-          const oauthKnown = state.oauthConfigured !== null;
-          const oauthReady = state.oauthConfigured === true;
-
-          stage.innerHTML = `
-            <div class="flex flex-col justify-between h-full min-h-[420px] space-y-6">
-              <div>
-                <div class="mono text-[10px] tracking-[0.3em] text-white/45 mb-3">STEP 01 // SYNC ARCHIVE</div>
-                <h3 class="display text-3xl md:text-5xl font-light leading-[1.05]">Connect Your Music.</h3>
-                <p class="mt-3 text-sm text-white/55 max-w-xl leading-relaxed">
-                  Link your Spotify account for optional playlist export, or continue directly into independent listening calibration. Your Sonic DNA is built purely from your real-time audio clip choices.
-                </p>
-              </div>
-
-              <!-- Path 1: Live Spotify OAuth -->
-              <div class="rounded-2xl border border-white/10 bg-white/[0.02] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div class="mono text-[9px] tracking-[0.25em] text-white/45">PATH 01 · LIVE SPOTIFY OAUTH</div>
-                  <div id="spotify-step-cap-msg" class="text-xs text-white/60 mt-1">
-                    ${!oauthKnown ? 'Checking server Spotify OAuth configuration…' : (oauthReady ? 'Connect your live Spotify account to enable playlist export.' : 'Spotify sign-in is unavailable until server OAuth keys are configured.')}
-                  </div>
-                </div>
-                <button id="btn-spotify-connect" type="button" ${oauthKnown && !oauthReady ? 'disabled' : ''} class="shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition ${oauthKnown && !oauthReady ? 'border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60' : 'bg-[#1DB954] text-ink hover:bg-[#1ed760]'}">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-                  <span class="label">Connect Spotify</span>
-                </button>
-              </div>
-
-              <!-- Path 2: Independent Listening Calibration -->
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/10">
-                <span class="mono text-[9px] tracking-[0.2em] text-white/45">PATH 02 · INDEPENDENT LISTENING CALIBRATION</span>
-                <button id="btn-spotify-bypass" type="button" class="magnetic inline-flex items-center justify-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-5 py-2.5 text-xs hover:bg-white/[0.08] transition">
-                  <span class="label">Continue without Spotify</span>
-                </button>
-              </div>
-            </div>
-          `;
-
-          // Refresh capabilities asynchronously and update UI without jarring flicker
-          fetchSpotifyCapabilities().then((caps) => {
-            const btn = document.getElementById('btn-spotify-connect');
-            const msg = document.getElementById('spotify-step-cap-msg');
-            if (!btn || !msg) return;
-            const ready = Boolean(caps && caps.oauth_configured);
-            if (ready) {
-              btn.disabled = false;
-              btn.className = 'shrink-0 magnetic inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition bg-[#1DB954] text-ink hover:bg-[#1ed760]';
-              msg.textContent = 'Connect your live Spotify account to enable playlist export.';
-            } else {
-              btn.disabled = true;
-              btn.className = 'shrink-0 inline-flex items-center justify-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-medium transition border border-white/10 bg-white/5 text-white/40 cursor-not-allowed opacity-60';
-              msg.textContent = 'Spotify sign-in is unavailable until server OAuth keys are configured.';
-            }
-          });
-
-          document.getElementById('btn-spotify-connect').addEventListener('click', async () => {
-            if (!state.oauthConfigured) {
-              showToast('Spotify sign-in is unavailable until server OAuth keys are configured.');
-              return;
-            }
-            const btn = document.getElementById('btn-spotify-connect');
-            if (btn) btn.disabled = true;
-            try {
-              const token = (await ensureSessionToken()) || '';
-              const returnTo = window.location.href.split('?')[0];
-              const tokenParam = token ? `session_token=${encodeURIComponent(token)}&` : '';
-              window.location.href = `${API_URL}/auth/login?${tokenParam}return_to=${encodeURIComponent(returnTo)}`;
-            } catch (e) {
-              if (btn) btn.disabled = false;
-              showToast('Could not start Spotify connection.');
-            }
-          });
-
-          document.getElementById('btn-spotify-bypass').addEventListener('click', () => {
-            ensureSessionToken().catch(() => null);
-            state.step = 'region';
-            renderStep();
-          });
-        } else if (state.step === 'region') {
+        if (state.step === 'region') {
           stage.innerHTML = `
             <div class="flex flex-col justify-between h-full min-h-[530px] space-y-8">
               <div class="space-y-8">
                 <!-- Header with stronger storytelling and typography -->
                 <div class="space-y-3.5">
-                  <div class="mono text-[8px] tracking-[0.3em] text-white/40">STEP 02 // PERSONALIZATION</div>
+                  <div class="mono text-[8px] tracking-[0.3em] text-white/40">STEP 01 // LANGUAGE &amp; REGION</div>
                   <h3 class="serif text-3.5xl md:text-4xl font-light tracking-wide text-white leading-tight">
                     Where did your listening story begin?
                   </h3>
@@ -3082,15 +2849,18 @@ One genome."></h2>
             });
           });
 
-          document.getElementById('btn-region-prev').addEventListener('click', () => {
-            state.step = 'spotify';
-            renderStep();
-          });
+          const btnRegionPrev = document.getElementById('btn-region-prev');
+          if (btnRegionPrev) {
+            btnRegionPrev.classList.add('hidden');
+          }
 
           const prefLangInput = document.getElementById('assess-pref-languages');
           if (prefLangInput) {
             prefLangInput.addEventListener('input', () => {
               state.preferredLanguages = prefLangInput.value.split(',').map(s => s.trim()).filter(Boolean);
+              try {
+                localStorage.setItem('sonic_dna_languages', JSON.stringify(state.preferredLanguages));
+              } catch (_) {}
             });
           }
           const seedArtistsInput = document.getElementById('assess-seed-artists');
@@ -3522,8 +3292,7 @@ One genome."></h2>
           });
           const r = document.getElementById('quiz-restart');
           if (r) r.addEventListener('click', () => {
-            window.journeyState.step = 'spotify';
-            checkSpotifyStatus();
+            window.journeyState.step = 'region';
             renderStep();
           });
         }
@@ -3531,7 +3300,6 @@ One genome."></h2>
 
       // Boot initialization
       handleQueryParams();
-      checkSpotifyStatus();
       renderStep();
 
       // Expose render callback so backend integration layer can update the view on session restore
@@ -4513,12 +4281,7 @@ as you."></h2>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 17H5a2 2 0 0 0-2 2v2h18v-2a2 2 0 0 0-2-2h-4"/><path d="M12 2v15M8 6l4-4 4 4"/></svg>
                   Export .M3U
                 </button>
-                <button id="btn-pl-spotify" type="button" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-4 py-2 text-xs text-white/75 hover:bg-white/[0.1] disabled:opacity-50 disabled:cursor-not-allowed transition">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.42 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-                  <span id="btn-pl-spotify-label">Spotify Export (Pending OAuth)</span>
-                </button>
               </div>
-              <div id="pl-spotify-cap-note" class="mt-2 mono text-[9px] tracking-[0.18em] text-amber-200/75">Checking Spotify OAuth capability…</div>
             </div>
 
             <!-- Custom Prompt & Energy-Arc Playlist Builder -->
@@ -7975,8 +7738,7 @@ in the songs."></h2>
       mobileAuthLink.href = isRegistered ? 'login.html?mode=signin' : 'login.html';
     }
 
-    const isConnected = Boolean(sonicState.spotifyConnected || window.journeyState?.spotifyConnected);
-    const showSignout = Boolean(sonicState.session_token && (isRegistered || isConnected || sonicState.result));
+    const showSignout = Boolean(sonicState.session_token && (isRegistered || sonicState.result));
 
     if (signoutBtn) {
       signoutBtn.classList.toggle('hidden', !showSignout);
@@ -7986,13 +7748,8 @@ in the songs."></h2>
     }
 
     if (musicDot && musicLabel) {
-      if (isConnected) {
-        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34D399]';
-        musicLabel.textContent = 'Spotify Live';
-      } else {
-        musicDot.className = 'w-1.5 h-1.5 rounded-full bg-white/35';
-        musicLabel.textContent = 'No Music Link';
-      }
+      musicDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400/80';
+      musicLabel.textContent = 'YouTube Music';
     }
   }
   window.updateHeaderAccountUI = updateHeaderAccountUI;
@@ -8041,9 +7798,7 @@ in the songs."></h2>
     document.getElementById('pl-editor-panel')?.classList.add('hidden');
     if (window.journeyState) {
       Object.assign(window.journeyState, {
-        step: 'spotify',
-        spotifyConnected: false,
-        spotifyProfile: null,
+        step: 'region',
         assessmentId: null,
         assessmentState: null,
         clips: [],
@@ -8131,11 +7886,10 @@ in the songs."></h2>
   }
 
   async function boot() {
-    // 1. Capture session_token if returning from OAuth or login
+    // 1. Capture session_token if returning from login
     try {
       const urlParams = new URLSearchParams(window.location.search);
       const urlToken = urlParams.get('session_token');
-      const spotifyStatus = urlParams.get('spotify');
       if (urlToken) {
         localStorage.setItem('sonic_session', urlToken);
       }
@@ -8144,14 +7898,6 @@ in the songs."></h2>
         cleanParams.delete('session_token');
         const nextUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
         window.history.replaceState({}, document.title, nextUrl);
-      }
-      if (urlToken && spotifyStatus === 'connected') {
-        showScene('quiz');
-        if (window.journeyState) {
-          window.journeyState.spotifyConnected = true;
-          window.journeyState.step = 'spotify';
-          if (typeof window.journeyState.render === 'function') window.journeyState.render();
-        }
       }
     } catch (urlErr) {
       console.warn('[SonicDNA] Failed to parse URL session token:', urlErr);
@@ -8178,7 +7924,7 @@ in the songs."></h2>
               profile_v2: hydratedProfile,
               cluster_id: hydratedProfile.primary_archetype?.archetype_id ?? me.cluster_id ?? 0,
             });
-            if (window.journeyState && (window.journeyState.step === 'spotify' || window.journeyState.step === 'region')) {
+            if (window.journeyState && window.journeyState.step === 'region') {
               window.journeyState.step = 'completed';
               if (typeof window.journeyState.render === 'function') window.journeyState.render();
             }
@@ -8187,7 +7933,6 @@ in the songs."></h2>
           loadTimeline(); // also triggers loadDriftTimeline() internally
           loadSavedPlaylists();
           loadProfileVersions();
-          if (typeof window.checkSpotifyStatus === 'function') window.checkSpotifyStatus();
           // Update location
           updateUserLocation(me.user_id);
         } catch {
@@ -11093,30 +10838,6 @@ in the songs."></h2>
     return pl;
   }
 
-  async function syncSpotifyExportButton() {
-    const btn = document.getElementById('btn-pl-spotify');
-    const lbl = document.getElementById('btn-pl-spotify-label');
-    const note = document.getElementById('pl-spotify-cap-note');
-    try {
-      const caps = await api('GET', '/spotify/capabilities');
-      const oauthReady = Boolean(caps && caps.oauth_configured);
-      if (btn) btn.disabled = !oauthReady;
-      if (lbl) lbl.textContent = oauthReady ? 'Export to Spotify' : 'Spotify Export (OAuth Pending)';
-      if (note) {
-        note.textContent = oauthReady
-          ? 'Spotify OAuth configured on server — connect live Spotify to export.'
-          : 'Spotify OAuth not configured on server (pending) — Save to Profile and .M3U Export are active.';
-        note.className = oauthReady
-          ? 'mt-2 mono text-[9px] tracking-[0.18em] text-emerald-300/80'
-          : 'mt-2 mono text-[9px] tracking-[0.18em] text-amber-200/75';
-      }
-    } catch (_) {
-      if (btn) btn.disabled = true;
-      if (lbl) lbl.textContent = 'Spotify Export (OAuth Pending)';
-      if (note) note.textContent = 'Spotify OAuth unavailable — Save to Profile and .M3U Export work offline.';
-    }
-  }
-
   function wirePlaylistWorkspace() {
     const builderForm = document.getElementById('pl-builder-form');
     const createEmptyBtn = document.getElementById('btn-pl-create-empty');
@@ -11338,8 +11059,6 @@ in the songs."></h2>
         }
       });
     }
-
-    syncSpotifyExportButton();
   }
 
   /* ── 11. PLAYLIST GENERATION → BACKEND ──────────────────────────────── */
@@ -11401,7 +11120,7 @@ in the songs."></h2>
         const safePlaylistUrl = rawSafePlUrl ? esc(rawSafePlUrl) : '';
         if (status) {
           if (safePlaylistUrl) {
-            status.innerHTML = `READY · ${tracks.length} TRACKS · ${esc(result.actual_minutes || 30)} MIN · <a href="${safePlaylistUrl}" target="_blank" rel="noopener noreferrer" class="underline text-emerald-300">OPEN ON SPOTIFY</a>`;
+            status.innerHTML = `READY · ${tracks.length} TRACKS · ${esc(result.actual_minutes || 30)} MIN · <a href="${safePlaylistUrl}" target="_blank" rel="noopener noreferrer" class="underline text-emerald-300">OPEN PLAYLIST</a>`;
           } else {
             status.textContent = `READY · ${tracks.length} TRACKS · ${result.actual_minutes || 30} MIN · SAVED TO YOUR PROFILE`;
           }
@@ -11436,7 +11155,6 @@ in the songs."></h2>
       btn.addEventListener('click', () => runPlaylistGeneration(false));
     }
 
-    const btnSpotify = document.getElementById('btn-pl-spotify');
     const btnSave = document.getElementById('btn-pl-save');
     const btnM3u = document.getElementById('btn-pl-m3u');
 
@@ -11456,7 +11174,7 @@ in the songs."></h2>
           const tTitle = t.name || t.track_name || t.title || t.t || 'Unknown';
           const tArtist = t.artist || t.artist_name || t.a || 'Unknown';
           content += `#EXTINF:${duration},${tArtist} - ${tTitle}\n`;
-          const url = t.spotify_url || t.external_url || t.preview_url || (t.id ? `https://open.spotify.com/track/${t.id}` : '');
+          const url = t.external_url || t.source_url || t.playback_url || t.preview_url || (t.video_id ? `https://music.youtube.com/watch?v=${t.video_id}` : '');
           if (url) content += `${url}\n`;
         });
         const blob = new Blob([content], { type: 'audio/x-mpegurl' });
@@ -11483,62 +11201,6 @@ in the songs."></h2>
           showToast('Playlist saved to your SonicDNA profile!');
         } else {
           await runPlaylistGeneration(true);
-        }
-      });
-    }
-
-    if (btnSpotify && !btnSpotify.dataset.wired) {
-      btnSpotify.dataset.wired = '1';
-      btnSpotify.addEventListener('click', async () => {
-        const tracks = sonicState.playlistTracks?.length ? sonicState.playlistTracks : sonicState.recommendations;
-        if (!tracks || tracks.length === 0) {
-          showToast('Generate your playlist first.');
-          return;
-        }
-        if (!sonicState.session_token) {
-          showToast('Sign in or complete calibration first.');
-          return;
-        }
-
-        try {
-          showToast('Checking Spotify status…');
-          const spStatus = await api('GET', `/spotify/status?session_token=${encodeURIComponent(sonicState.session_token)}`);
-          if (!spStatus.connected) {
-            showToast('Live Spotify OAuth is required to export to Spotify. Connect a live Spotify account or use Export .M3U.');
-            return;
-          }
-
-          const spotifyTracks = tracks.filter(t => {
-            const rawId = String(t.track_id || t.id || t.uri || t.spotify_uri || '').trim();
-            if (!rawId) return false;
-            if (/^(sonicdna:track:|ind_|pool_|demo_|mock_|fallback_|spotify:track:fallback_)/i.test(rawId)) return false;
-            if (rawId.includes('mock_')) return false;
-            return true;
-          });
-
-          if (spotifyTracks.length === 0) {
-            showToast('These tracks are from the independent SonicDNA catalog — use Export .M3U instead of Spotify Liked Songs.');
-            return;
-          }
-
-          showToast('Saving tracks to your Spotify Liked Songs…');
-          let savedCount = 0;
-          for (const t of spotifyTracks) {
-            const id = t.track_id || t.id || t.uri || t.spotify_uri;
-            try {
-              await api('POST', '/spotify/save_track', {
-                session_token: sonicState.session_token,
-                track_id: id
-              });
-              savedCount++;
-            } catch (err) {
-              console.warn('Failed to save track', id, err);
-            }
-          }
-          showToast(`Successfully saved ${savedCount} tracks to your Spotify Liked Songs!`);
-        } catch (err) {
-          console.warn('Spotify action failed', err);
-          showToast('Live Spotify OAuth is required for Spotify export. Export .M3U works immediately!');
         }
       });
     }
@@ -11701,7 +11363,7 @@ in the songs."></h2>
         fetchRecommendations(reading.cluster_id);
 
         // Transition quiz stage to completed if it's currently on an onboarding step
-        if (window.journeyState && (window.journeyState.step === 'spotify' || window.journeyState.step === 'region')) {
+        if (window.journeyState && window.journeyState.step === 'region') {
           window.journeyState.step = 'completed';
           if (typeof window.journeyState.render === 'function') {
             window.journeyState.render();
@@ -13016,7 +12678,7 @@ in the songs."></h2>
     if (typeEl) {
       typeEl.textContent = isRegistered
         ? 'Registered Account'
-        : (sonicState.spotifyConnected ? 'Spotify Linked' : (sonicState.session_token ? 'Calibration Session' : 'Not Signed In'));
+        : (sonicState.session_token ? 'Calibration Session' : 'Not Signed In');
     }
     if (codeEl) codeEl.textContent = sonicState.profile_code || '—';
     if (confirmBox) confirmBox.classList.add('hidden');
