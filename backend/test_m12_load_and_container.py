@@ -151,14 +151,19 @@ def test_render_yaml_blueprint_contract():
         for secret_key in (
             "SESSION_TOKEN_SECRET",
             "GEMINI_API_KEY",
-            "SPOTIFY_TOKEN_ENCRYPTION_KEY",
-            "SPOTIFY_CLIENT_ID",
-            "SPOTIFY_CLIENT_SECRET",
             "SONICDNA_ADMIN_TOKEN",
         ):
             assert secret_key in env_by_key, f"Missing {secret_key} in render.yaml envVars"
             assert env_by_key[secret_key].get("sync") is False, f"{secret_key} must use sync: false"
             assert "value" not in env_by_key[secret_key], f"{secret_key} must not hardcode a value"
+        # M11.8: Spotify OAuth login/env vars removed
+        for removed_key in (
+            "SPOTIFY_TOKEN_ENCRYPTION_KEY",
+            "SPOTIFY_CLIENT_ID",
+            "SPOTIFY_CLIENT_SECRET",
+            "SPOTIFY_REDIRECT_URI",
+        ):
+            assert removed_key not in env_by_key, f"Stale {removed_key} must not remain in render.yaml"
 
 
 def test_github_actions_ci_contract():
