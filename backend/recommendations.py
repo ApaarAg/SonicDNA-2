@@ -3656,6 +3656,28 @@ def score_musical_relevance(
     return scored
 
 
+def _apply_artist_cooldown(tracks: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Reorder selected tracks greedily so consecutive items do not share the
+    same artist when an alternative artist is available in the remaining pool.
+    """
+    remaining = [dict(t) for t in (tracks or ())]
+    if len(remaining) <= 2:
+        return remaining
+    reordered: List[Dict[str, Any]] = []
+    while remaining:
+        last_art = str(reordered[-1].get("artist_name") or "").strip().lower() if reordered else ""
+        pick_idx = 0
+        if last_art and last_art != "unknown":
+            for idx, cand in enumerate(remaining):
+                cand_art = str(cand.get("artist_name") or "").strip().lower()
+                if cand_art != last_art:
+                    pick_idx = idx
+                    break
+        reordered.append(remaining.pop(pick_idx))
+    return reordered
+
+
 def select_diverse_candidates(
     scored_candidates: Sequence[Mapping[str, Any]],
     *,
@@ -3663,39 +3685,58 @@ def select_diverse_candidates(
     vocal_preference: Optional[str] = "any",
     max_per_artist: int = 2,
     max_per_subgenre: int = 3,
+    max_per_genre: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Stage 4: Select diverse candidates while allowing the same artist to produce
-    both vocal and instrumental tracks when matching.
+    Stage 4: Select diverse candidates enforcing strict per-artist repetition cap,
+    genre/subgenre diversity balancing, and optional vocal/instrumental interleaving.
     """
     capped_limit = max(1, min(50, int(limit or 12)))
     req_vocal = str(vocal_preference or "any").strip().lower() or "any"
+    eff_max_artist = max(1, int(max_per_artist or 2))
+    eff_max_genre = max(2, int(max_per_genre)) if max_per_genre is not None else max(3, (capped_limit + 2) // 3)
     pool = [dict(c) for c in (scored_candidates or ()) if not c.get("feedback_suppressed")]
 
     selected: List[Dict[str, Any]] = []
     selected_ids: Set[str] = set()
-    # Track per-(artist, vocal_bucket) so an artist can contribute both vocal and instrumental tracks
-    artist_vocal_counts: Dict[Tuple[str, str], int] = {}
+    artist_counts: Dict[str, int] = {}
+    genre_counts: Dict[str, int] = {}
     subgenre_counts: Dict[str, int] = {}
 
     def _vocal_bucket(tr: Mapping[str, Any]) -> str:
         vs = str(tr.get("vocal_status") or "unknown").strip().lower()
         return "instrumental" if vs in {"instrumental", "minimal_vocal"} else "vocal"
 
-    def _try_pick(tr: Dict[str, Any], enforce_subgenre: bool = True) -> bool:
+    def _artist_key(tr: Mapping[str, Any]) -> str:
+        art = str(tr.get("artist_name") or "").strip().lower()
+        if not art or art in {"unknown", "unknown artist", "various artists"}:
+            return f"__anon_{tr.get('track_id') or len(selected)}"
+        return art
+
+    def _try_pick(
+        tr: Dict[str, Any],
+        *,
+        enforce_genre: bool = True,
+        artist_cap: Optional[int] = None,
+    ) -> bool:
         tid = str(tr.get("track_id") or "").strip()
         if tid in selected_ids:
             return False
-        art_key = str(tr.get("artist_name") or "").strip().lower()
-        v_bucket = _vocal_bucket(tr)
-        if artist_vocal_counts.get((art_key, v_bucket), 0) >= max(1, max_per_artist):
+        art_key = _artist_key(tr)
+        cap = eff_max_artist if artist_cap is None else max(1, artist_cap)
+        if artist_counts.get(art_key, 0) >= cap:
             return False
+        gen_key = str(tr.get("genre") or tr.get("subgenre") or "indie").strip().lower()
         sub_key = str(tr.get("subgenre") or tr.get("genre") or "indie").strip().lower()
-        if enforce_subgenre and subgenre_counts.get(sub_key, 0) >= max(1, max_per_subgenre):
-            return False
+        if enforce_genre:
+            if genre_counts.get(gen_key, 0) >= eff_max_genre:
+                return False
+            if subgenre_counts.get(sub_key, 0) >= max(1, max_per_subgenre):
+                return False
         selected.append(tr)
         selected_ids.add(tid)
-        artist_vocal_counts[(art_key, v_bucket)] = artist_vocal_counts.get((art_key, v_bucket), 0) + 1
+        artist_counts[art_key] = artist_counts.get(art_key, 0) + 1
+        genre_counts[gen_key] = genre_counts.get(gen_key, 0) + 1
         subgenre_counts[sub_key] = subgenre_counts.get(sub_key, 0) + 1
         return True
 
@@ -3705,23 +3746,33 @@ def select_diverse_candidates(
         vi, ii = 0, 0
         while len(selected) < capped_limit and (vi < len(voc) or ii < len(inst)):
             if vi < len(voc):
-                _try_pick(voc[vi])
+                _try_pick(voc[vi], enforce_genre=True)
                 vi += 1
             if len(selected) < capped_limit and ii < len(inst):
-                _try_pick(inst[ii])
+                _try_pick(inst[ii], enforce_genre=True)
                 ii += 1
 
+    # Pass 1: Strict artist + genre/subgenre diversity
     for tr in pool:
         if len(selected) >= capped_limit:
             break
-        _try_pick(tr, enforce_subgenre=True)
+        _try_pick(tr, enforce_genre=True)
 
+    # Pass 2: Relax genre/subgenre cap when pool is narrow, keep strict artist cap
     if len(selected) < capped_limit:
         for tr in pool:
             if len(selected) >= capped_limit:
                 break
-            _try_pick(tr, enforce_subgenre=False)
+            _try_pick(tr, enforce_genre=False)
 
+    # Pass 3: If eff_max_artist == 1 was too strict for pool size, allow up to 2 per artist
+    if len(selected) < capped_limit and eff_max_artist < 2:
+        for tr in pool:
+            if len(selected) >= capped_limit:
+                break
+            _try_pick(tr, enforce_genre=False, artist_cap=2)
+
+    # Pass 4: Last resort only when catalog has fewer unique artists than needed
     if len(selected) < capped_limit:
         for tr in pool:
             if len(selected) >= capped_limit:
@@ -4734,11 +4785,13 @@ def discover_classic_tracks(
         allow_beats_and_backing=False,
         mode="classics",
     )
-    diverse = select_diverse_candidates(
-        policy_ranked,
-        limit=capped_limit,
-        vocal_preference="vocal",
-        max_per_artist=2,
+    diverse = _apply_artist_cooldown(
+        select_diverse_candidates(
+            policy_ranked,
+            limit=capped_limit,
+            vocal_preference="vocal",
+            max_per_artist=2,
+        )
     )
 
     return {
@@ -5539,6 +5592,7 @@ def generate_discovery_feed(
                 vocal_preference=eff_vocal_pref,
                 max_per_artist=2,
             )
+    diverse = _apply_artist_cooldown(diverse)
 
     bucket_dist: Dict[str, int] = {}
     for tr in diverse:
@@ -5656,6 +5710,100 @@ def _compute_track_acoustic_similarity(
     return _clamp01(1.0 - (sum(diffs) / max(1, len(diffs))))
 
 
+def _build_accurate_personalization_reasons(
+    *,
+    breakdown: Mapping[str, float],
+    existing_reasons: Sequence[Any],
+    has_personal_profile: bool,
+    eff_mode: str,
+    bucket: str,
+    eff_mood: Optional[str],
+    eff_language: Optional[str],
+    eff_exploration: float,
+    is_discovery: bool,
+    art_low: str,
+    compat_artist_lows: Set[str],
+    track: Mapping[str, Any],
+) -> List[str]:
+    """
+    Build `personalization_reasons` that strictly reflect active, non-zero
+    signals in `intelligence_breakdown` without emitting misleading claims.
+    """
+    dna_val = float(breakdown.get("sonic_dna_match") or 0.0)
+    ac_val = float(breakdown.get("acoustic_similarity") or 0.0)
+    fb_val = float(breakdown.get("feedback_affinity") or 0.0)
+    nov_val = float(breakdown.get("novelty_balance") or 0.0)
+    ctx_val = float(breakdown.get("context_match") or 0.0)
+
+    def _reason_is_supported(text: str) -> bool:
+        low = text.lower()
+        if any(k in low for k in ("sonicdna", "taste profile", "core sonicdna", "vocal match")):
+            return has_personal_profile and dna_val >= 0.45
+        if any(k in low for k in ("acoustic", "dsp", "texture")):
+            return ac_val >= 0.65
+        if any(k in low for k in ("feedback", "liked")):
+            return fb_val > 0.52
+        if any(k in low for k in ("affinity", "affinities")):
+            return fb_val > 0.52 or (has_personal_profile and art_low in compat_artist_lows and dna_val >= 0.45)
+        if any(k in low for k in ("mood", "context")):
+            return bool(eff_mood) and ctx_val >= 0.60
+        if any(k in low for k in ("exploration", "novelty")):
+            return nov_val >= 0.50 and eff_exploration >= 0.45
+        if "language match" in low:
+            return bool(eff_language) and ctx_val > 0.0
+        return True
+
+    reasons: List[str] = []
+    for raw_r in existing_reasons or ():
+        rs = str(raw_r).strip()
+        if rs and _reason_is_supported(rs):
+            reasons.append(rs)
+
+    if has_personal_profile and dna_val >= 0.60:
+        if bucket == "hidden_gem":
+            reasons.append("Hidden gem aligned with your SonicDNA profile")
+        else:
+            reasons.append("Aligned with your SonicDNA profile")
+    elif bucket == "hidden_gem":
+        reasons.append("Hidden gem real-song discovery")
+
+    if bucket == "latest_release":
+        reasons.append(f"Latest release from {track.get('artist_name') or 'compatible artist'}")
+
+    if eff_mood and ctx_val >= 0.65:
+        reasons.append(f"Fits {eff_mood} mood & context")
+    if eff_language and str(track.get("language") or "").strip().lower() == eff_language.lower() and ctx_val > 0.0:
+        reasons.append(f"{eff_language} language match")
+    if ac_val >= 0.72:
+        reasons.append("Strong acoustic/DSP texture match")
+    if fb_val > 0.55:
+        reasons.append("Boosted by your positive listening feedback")
+    if is_discovery and eff_exploration >= 0.5 and nov_val >= 0.50:
+        reasons.append("Surfaced for exploration balance")
+    elif has_personal_profile and art_low in compat_artist_lows and fb_val > 0.50 and len(reasons) < 3:
+        reasons.append("Compatible with your top artist affinities")
+
+    if not reasons:
+        mode_fallbacks = {
+            "trending": "Trending real-song selection",
+            "classics": "Classic era vocal selection",
+            "instrumentals": "Instrumental composition discovery",
+            "independent": "Independent vocal discovery",
+            "similar": "Musically similar real-song selection",
+            "for_you": "Curated real-song discovery",
+        }
+        reasons.append(mode_fallbacks.get(eff_mode, "Curated real-song discovery"))
+
+    seen_r: Set[str] = set()
+    clean_reasons: List[str] = []
+    for r in reasons:
+        rs = str(r).strip()
+        if rs and rs.lower() not in seen_r:
+            seen_r.add(rs.lower())
+            clean_reasons.append(rs)
+    return clean_reasons[:4]
+
+
 class UnifiedMusicIntelligenceEngine:
     """
     M11.6 Unified Music Intelligence Engine consolidating:
@@ -5744,6 +5892,14 @@ class UnifiedMusicIntelligenceEngine:
         if eff_mode == "similar" and seed_tracks:
             eff_profile_16d = _derive_seed_centroid(seed_tracks)
         fb_adjustments = get_user_feedback_adjustments(user_id) if user_id else {}
+        has_personal_profile = bool(
+            profile_dims
+            or used_evolving_taste
+            or seed_tracks
+            or preferred_genres
+            or preferred_languages
+            or eff_seed_artists
+        )
 
         # Reference acoustic features for DSP/acoustic similarity
         ref_features: Optional[Dict[str, Any]] = None
@@ -5937,43 +6093,20 @@ class UnifiedMusicIntelligenceEngine:
                 "context_match": round(context_match, 4),
             }
 
-            reasons = list(tr.get("personalization_reasons") or ())
-            if not reasons:
-                if bucket == "latest_release":
-                    reasons.append(f"Latest release from {tr.get('artist_name') or 'compatible artist'}")
-                elif bucket == "hidden_gem":
-                    reasons.append("Hidden gem aligned with your SonicDNA profile")
-                elif eff_mode == "trending":
-                    reasons.append("Trending vocal track matching your taste")
-                elif eff_mode == "classics":
-                    reasons.append("Classic era vocal selection")
-                elif eff_mode == "instrumentals":
-                    reasons.append("Instrumental composition matching your SonicDNA")
-                elif eff_mode == "independent":
-                    reasons.append("Independent vocal discovery")
-                else:
-                    reasons.append("Aligned with your SonicDNA profile")
-
-            if eff_mood and context_match >= 0.65:
-                reasons.append(f"Fits {eff_mood} mood & context")
-            if eff_language and str(tr.get("language") or "").strip().lower() == eff_language.lower():
-                reasons.append(f"{eff_language} language match")
-            if acoustic_similarity >= 0.72:
-                reasons.append("Strong acoustic/DSP texture match")
-            if is_discovery and eff_exploration >= 0.5:
-                reasons.append("Surfaced for exploration balance")
-            elif art_low in compat_artist_lows and len(reasons) < 3:
-                reasons.append("Compatible with your top artist affinities")
-
-            # Deduplicate reasons preserving order
-            seen_r: Set[str] = set()
-            clean_reasons: List[str] = []
-            for r in reasons:
-                rs = str(r).strip()
-                if rs and rs.lower() not in seen_r:
-                    seen_r.add(rs.lower())
-                    clean_reasons.append(rs)
-            tr["personalization_reasons"] = clean_reasons[:4]
+            tr["personalization_reasons"] = _build_accurate_personalization_reasons(
+                breakdown=tr["intelligence_breakdown"],
+                existing_reasons=list(tr.get("personalization_reasons") or ()),
+                has_personal_profile=has_personal_profile,
+                eff_mode=eff_mode,
+                bucket=bucket,
+                eff_mood=eff_mood,
+                eff_language=eff_language,
+                eff_exploration=eff_exploration,
+                is_discovery=is_discovery,
+                art_low=art_low,
+                compat_artist_lows=compat_artist_lows,
+                track=tr,
+            )
             enriched.append(tr)
 
         enriched.sort(
@@ -5987,26 +6120,14 @@ class UnifiedMusicIntelligenceEngine:
 
         # 6. Anti-repetition artist cooldown & diverse selection
         max_per_artist = 1 if len(enriched) >= capped_limit + 2 else 2
-        selected = select_diverse_candidates(
-            enriched,
-            limit=capped_limit,
-            vocal_preference=eff_vocal_pref,
-            max_per_artist=max_per_artist,
+        selected = _apply_artist_cooldown(
+            select_diverse_candidates(
+                enriched,
+                limit=capped_limit,
+                vocal_preference=eff_vocal_pref,
+                max_per_artist=max_per_artist,
+            )
         )
-
-        # Smooth artist cooldown so consecutive tracks don't repeat the same artist when avoidable
-        if len(selected) > 2:
-            reordered: List[Dict[str, Any]] = []
-            remaining_pool = list(selected)
-            while remaining_pool:
-                last_art = str(reordered[-1].get("artist_name") or "").strip().lower() if reordered else ""
-                pick_idx = 0
-                for idx, cand in enumerate(remaining_pool):
-                    if str(cand.get("artist_name") or "").strip().lower() != last_art:
-                        pick_idx = idx
-                        break
-                reordered.append(remaining_pool.pop(pick_idx))
-            selected = reordered
 
         bucket_dist: Dict[str, int] = {}
         for tr in selected:
