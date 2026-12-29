@@ -31,6 +31,11 @@ import httpx
 
 from real_catalog import load_real_catalog
 
+try:
+    import language_intelligence as _lang_intel
+except ImportError:
+    _lang_intel = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 VALID_AVAILABILITY_STATES = frozenset({
@@ -107,7 +112,325 @@ VALID_DISCOVERY_BUCKETS = frozenset({
 })
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+PRIMARY_DISCOVERY_PROVIDER = "ytmusic_discovery"
 _WHITESPACE_RE = re.compile(r"\s+")
+
+
+def is_valid_youtube_video_id(video_id: Any) -> bool:
+    """Strictly validate a real YouTube video ID (`^[A-Za-z0-9_-]{11}$`)."""
+    text = str(video_id or "").strip()
+    return bool(YOUTUBE_VIDEO_ID_RE.match(text))
+
+
+_LANG_ALIAS_MAP: Dict[str, str] = {
+    "tamil": "Tamil",
+    "kollywood": "Tamil",
+    "ta": "Tamil",
+    "tam": "Tamil",
+    "hindi": "Hindi",
+    "bollywood": "Hindi",
+    "hi": "Hindi",
+    "hin": "Hindi",
+    "malayalam": "Malayalam",
+    "mollywood": "Malayalam",
+    "ml": "Malayalam",
+    "mal": "Malayalam",
+    "telugu": "Telugu",
+    "tollywood": "Telugu",
+    "te": "Telugu",
+    "tel": "Telugu",
+    "kannada": "Kannada",
+    "sandalwood": "Kannada",
+    "kn": "Kannada",
+    "kan": "Kannada",
+    "bengali": "Bengali",
+    "bangla": "Bengali",
+    "bn": "Bengali",
+    "punjabi": "Punjabi",
+    "pa": "Punjabi",
+    "marathi": "Marathi",
+    "mr": "Marathi",
+    "gujarati": "Gujarati",
+    "gu": "Gujarati",
+    "urdu": "Urdu",
+    "ur": "Urdu",
+    "arabic": "Arabic",
+    "ar": "Arabic",
+    "english": "English",
+    "en": "English",
+    "spanish": "Spanish",
+    "es": "Spanish",
+    "french": "French",
+    "fr": "French",
+    "portuguese": "Portuguese",
+    "pt": "Portuguese",
+    "japanese": "Japanese",
+    "ja": "Japanese",
+    "korean": "Korean",
+    "ko": "Korean",
+    "german": "German",
+    "de": "German",
+    "italian": "Italian",
+    "it": "Italian",
+    "instrumental": "Instrumental",
+}
+
+_UNICODE_SCRIPT_LANGS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"[\u0B80-\u0BFF]"), "Tamil"),
+    (re.compile(r"[\u0D00-\u0D7F]"), "Malayalam"),
+    (re.compile(r"[\u0C00-\u0C7F]"), "Telugu"),
+    (re.compile(r"[\u0C80-\u0CFF]"), "Kannada"),
+    (re.compile(r"[\u0980-\u09FF]"), "Bengali"),
+    (re.compile(r"[\u0A00-\u0A7F]"), "Punjabi"),
+    (re.compile(r"[\u0900-\u097F]"), "Hindi"),
+    (re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]"), "Arabic"),
+    (re.compile(r"[\u3040-\u30FF]"), "Japanese"),
+    (re.compile(r"[\uAC00-\uD7AF]"), "Korean"),
+)
+
+_EXPLICIT_LANG_TOKEN_RE: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:tamil|kollywood)\b", re.IGNORECASE), "Tamil"),
+    (re.compile(r"\b(?:malayalam|mollywood)\b", re.IGNORECASE), "Malayalam"),
+    (re.compile(r"\b(?:telugu|tollywood)\b", re.IGNORECASE), "Telugu"),
+    (re.compile(r"\b(?:kannada|sandalwood)\b", re.IGNORECASE), "Kannada"),
+    (re.compile(r"\b(?:hindi|bollywood)\b", re.IGNORECASE), "Hindi"),
+    (re.compile(r"\b(?:bengali|bangla)\b", re.IGNORECASE), "Bengali"),
+    (re.compile(r"\bpunjabi\b", re.IGNORECASE), "Punjabi"),
+    (re.compile(r"\bmarathi\b", re.IGNORECASE), "Marathi"),
+    (re.compile(r"\barabic\b", re.IGNORECASE), "Arabic"),
+    (re.compile(r"\bspanish\b", re.IGNORECASE), "Spanish"),
+    (re.compile(r"\bjapanese\b", re.IGNORECASE), "Japanese"),
+    (re.compile(r"\bkorean\b", re.IGNORECASE), "Korean"),
+    (re.compile(r"\bfrench\b", re.IGNORECASE), "French"),
+)
+
+_LANG_COMPAT_GROUPS: Dict[str, frozenset[str]] = {
+    "Tamil": frozenset({"Tamil"}),
+    "Hindi": frozenset({"Hindi"}),
+    "Malayalam": frozenset({"Malayalam"}),
+    "Telugu": frozenset({"Telugu"}),
+    "Kannada": frozenset({"Kannada"}),
+    "Bengali": frozenset({"Bengali"}),
+    "Punjabi": frozenset({"Punjabi"}),
+    "Arabic": frozenset({"Arabic"}),
+}
+
+
+def normalize_language_label(value: Optional[str]) -> Optional[str]:
+    """Normalize language names, regional film industry aliases, or ISO codes."""
+    raw = str(value or "").strip().lower()
+    if not raw or raw in {"unknown", "unspecified", "none", "null", "any", "all"}:
+        return None
+    if raw in _LANG_ALIAS_MAP:
+        return _LANG_ALIAS_MAP[raw]
+    for alias, canonical in _LANG_ALIAS_MAP.items():
+        if len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", raw):
+            return canonical
+    return raw.title()
+
+
+def detect_track_language(
+    title: str,
+    artist: str = "",
+    album: str = "",
+    explicit_language: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Detect track language metadata using `language_intelligence` if available,
+    otherwise falling back to inline Unicode script and explicit-token detection.
+    """
+    if _lang_intel is not None:
+        detect_fn = getattr(_lang_intel, "detect_track_language", None)
+        if callable(detect_fn):
+            try:
+                res = detect_fn(title=title, artist=artist, album=album, explicit_language=explicit_language)
+                if isinstance(res, dict) and res.get("language"):
+                    return res
+            except Exception:
+                pass
+
+    text = " ".join(p for p in (str(title or ""), str(artist or ""), str(album or "")) if p)
+    for pattern, lang_name in _UNICODE_SCRIPT_LANGS:
+        if pattern.search(text):
+            return {"language": lang_name, "confidence": 0.95, "source": "unicode_script"}
+
+    for pattern, lang_name in _EXPLICIT_LANG_TOKEN_RE:
+        if pattern.search(text):
+            return {"language": lang_name, "confidence": 0.78, "source": "metadata_keyword"}
+
+    norm_explicit = normalize_language_label(explicit_language)
+    if norm_explicit:
+        return {"language": norm_explicit, "confidence": 0.70, "source": "explicit_metadata"}
+
+    return {"language": "unknown", "confidence": 0.0, "source": "none"}
+
+
+def is_language_mismatch(
+    requested_language: Optional[str],
+    detected_language: Optional[str] = None,
+    *,
+    title: str = "",
+    artist: str = "",
+    album: str = "",
+    allow_multilingual: bool = False,
+) -> bool:
+    """
+    Return True when a track clearly conflicts with `requested_language`
+    (e.g., Arabic track returned for a Tamil query) and `allow_multilingual=False`.
+    """
+    if allow_multilingual:
+        return False
+    req_norm = normalize_language_label(requested_language)
+    if not req_norm or req_norm == "Instrumental":
+        return False
+
+    if _lang_intel is not None:
+        mismatch_fn = getattr(_lang_intel, "is_language_mismatch", None)
+        if callable(mismatch_fn):
+            try:
+                return bool(
+                    mismatch_fn(
+                        requested_language=req_norm,
+                        detected_language=detected_language,
+                        title=title,
+                        artist=artist,
+                        allow_multilingual=allow_multilingual,
+                    )
+                )
+            except Exception:
+                pass
+
+    det_info = detect_track_language(title, artist=artist, album=album, explicit_language=detected_language)
+    det_norm = normalize_language_label(det_info.get("language"))
+    det_conf = float(det_info.get("confidence") or 0.0)
+
+    if not det_norm or det_norm == "Instrumental" or det_conf < 0.65:
+        return False
+
+    # Never let a generic provider default like "en"/"English" cause false drops when metadata has no script/keyword signal
+    if det_norm == "English" and det_info.get("source") == "explicit_metadata" and req_norm != "English":
+        return False
+
+    return det_norm.lower() != req_norm.lower()
+
+
+def enrich_track_language(
+    track: "ProviderTrack",
+    *,
+    requested_language: Optional[str] = None,
+) -> "ProviderTrack":
+    """
+    Enrich a `ProviderTrack`'s `language` field from script/keyword signals
+    without overwriting strong explicit metadata with `unknown`.
+    """
+    det = detect_track_language(
+        track.track_name,
+        artist=track.artist_name,
+        album=track.album,
+        explicit_language=track.language,
+    )
+    det_lang = str(det.get("language") or "unknown")
+    det_src = str(det.get("source") or "none")
+    if det_src in {"unicode_script", "metadata_keyword"}:
+        track.language = det_lang
+    elif track.language in {"", "unknown", "unspecified"} and det_lang != "unknown":
+        track.language = det_lang
+    _ = requested_language
+    return track
+
+
+def build_language_aware_query(query: str, language: Optional[str] = None) -> str:
+    """
+    Build a clean language-aware query without duplicating an already-present
+    language token or regional industry alias.
+    """
+    clean_q = _WHITESPACE_RE.sub(" ", str(query or "").strip())
+    norm_lang = normalize_language_label(language)
+    if not clean_q:
+        return f"{norm_lang} songs" if norm_lang and norm_lang != "Instrumental" else ""
+    if not norm_lang or norm_lang in {"English", "Instrumental"}:
+        return clean_q
+
+    q_low = clean_q.lower()
+    if norm_lang.lower() in q_low:
+        return clean_q
+
+    alias_present = any(
+        canon == norm_lang and len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", q_low)
+        for alias, canon in _LANG_ALIAS_MAP.items()
+    )
+    if alias_present:
+        return clean_q
+    return f"{norm_lang} {clean_q}"
+
+
+def score_track_relevance(
+    track: "ProviderTrack",
+    query: str,
+    *,
+    language: Optional[str] = None,
+    allow_multilingual: bool = False,
+) -> float:
+    """
+    Compute a deterministic relevance score for ranking search candidates.
+    Rewards query token overlap, exact/primary language match, YouTube Music
+    discovery primacy, and real-song categories; penalizes language mismatches
+    and karaoke/backing/beat noise.
+    """
+    q_tokens = set(_normalize_text(query).split())
+    title_norm = _normalize_text(track.track_name)
+    artist_norm = _normalize_text(track.artist_name)
+    album_norm = _normalize_text(track.album)
+    haystack = f"{title_norm} {artist_norm} {album_norm}".strip()
+
+    score = 0.0
+    if q_tokens:
+        overlap = sum(1 for tok in q_tokens if tok in haystack)
+        score += 0.45 * (overlap / len(q_tokens))
+        title_overlap = sum(1 for tok in q_tokens if tok in title_norm)
+        artist_overlap = sum(1 for tok in q_tokens if tok in artist_norm)
+        score += 0.18 * (title_overlap / len(q_tokens))
+        score += 0.12 * (artist_overlap / len(q_tokens))
+
+    norm_req = normalize_language_label(language)
+    if norm_req and norm_req != "Instrumental":
+        det_info = detect_track_language(
+            track.track_name,
+            artist=track.artist_name,
+            album=track.album,
+            explicit_language=track.language,
+        )
+        det_norm = normalize_language_label(det_info.get("language"))
+        if det_norm == norm_req:
+            score += 0.25 if det_info.get("source") in {"unicode_script", "metadata_keyword"} else 0.15
+        elif is_language_mismatch(
+            norm_req,
+            track.language,
+            title=track.track_name,
+            artist=track.artist_name,
+            album=track.album,
+            allow_multilingual=allow_multilingual,
+        ):
+            score -= 0.75
+
+    if track.provider_id == PRIMARY_DISCOVERY_PROVIDER:
+        score += 0.06
+    elif track.provider_id == "youtube_data_v3":
+        score += 0.03
+
+    if track.song_category in {
+        "mainstream_vocal_song",
+        "popular_vocal_song",
+        "classic_vocal_song",
+        "independent_vocal_song",
+        "instrumental_song",
+    }:
+        score += 0.08
+    elif track.song_category in {"karaoke", "backing_track", "instrumental_beat"}:
+        score -= 0.35
+
+    return round(score, 4)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 _SECRET_KV_RE = re.compile(
     r"(?<![A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:key|client_id|token|secret|password|authorization))=([^&\s]+)",
@@ -829,12 +1152,20 @@ class YouTubeEmbedPlaybackAdapter(BaseMusicProvider):
                 self._oembed_cache[vid] = (now + self._cache_ttl_sec, dict(result))
         return result
 
-    def resolve_playback(self, video_id: str, *, verify_embed: bool = False) -> Dict[str, Any]:
+    def resolve_playback(
+        self,
+        video_id: str,
+        *,
+        verify_embed: bool = False,
+        strict_video_id: bool = False,
+    ) -> Dict[str, Any]:
         """
         Resolve playback mode, availability state, and embed/external URLs for a YouTube videoId.
+        When `strict_video_id=True`, strictly enforces `^[A-Za-z0-9_-]{11}$`.
         """
         vid = str(video_id or "").strip()
-        if not _VIDEO_ID_RE.match(vid):
+        is_valid = is_valid_youtube_video_id(vid) if strict_video_id else bool(_VIDEO_ID_RE.match(vid))
+        if not is_valid:
             return {
                 "availability_state": "discovery_only",
                 "playback_mode": "external_handoff",
@@ -988,6 +1319,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
         *,
         order: str,
         verify_embed: bool = False,
+        strict_video_id: bool = False,
     ) -> Optional[ProviderTrack]:
         id_block = item.get("id")
         if isinstance(id_block, dict):
@@ -997,7 +1329,8 @@ class YouTubeDataV3Provider(BaseMusicProvider):
 
         snippet = item.get("snippet") if isinstance(item.get("snippet"), dict) else {}
         title = str(snippet.get("title") or "").strip()
-        if not _VIDEO_ID_RE.match(video_id) or not title:
+        valid_id = is_valid_youtube_video_id(video_id) if strict_video_id else bool(_VIDEO_ID_RE.match(video_id))
+        if not valid_id or not title:
             return None
 
         artist_name = str(snippet.get("channelTitle") or "Unknown Artist").strip() or "Unknown Artist"
@@ -1034,7 +1367,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
             provider_id="youtube_data_v3",
         )
 
-        return ProviderTrack(
+        return enrich_track_language(ProviderTrack(
             provider_id="youtube_data_v3",
             external_id=video_id,
             track_name=title,
@@ -1057,7 +1390,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
             external_url=playback["external_url"],
             direct_audio_url=None,
             license_notes="YouTube Data API v3 metadata; subject to YouTube Terms of Service.",
-        )
+        ))
 
     def search(
         self,
@@ -1069,6 +1402,8 @@ class YouTubeDataV3Provider(BaseMusicProvider):
         region_code: Optional[str] = None,
         video_embeddable: str = "true",
         verify_embed: bool = False,
+        language: Optional[str] = None,
+        strict_video_id: bool = False,
         **kwargs: Any,
     ) -> List[ProviderTrack]:
         """Search YouTube Data API v3 music videos (`videoCategoryId=10`)."""
@@ -1079,7 +1414,7 @@ class YouTubeDataV3Provider(BaseMusicProvider):
         if not self._api_key or safe_limit <= 0:
             return []
 
-        q = str(query or "").strip()
+        q = build_language_aware_query(query, language=language) if language else str(query or "").strip()
         safe_order = str(order or "relevance").strip()
         if safe_order not in self._VALID_ORDERS:
             safe_order = "relevance"
@@ -1135,7 +1470,12 @@ class YouTubeDataV3Provider(BaseMusicProvider):
         results: List[ProviderTrack] = []
         for item in raw_items:
             if isinstance(item, dict):
-                track = self._normalize_v3_item(item, order=safe_order, verify_embed=verify_embed)
+                track = self._normalize_v3_item(
+                    item,
+                    order=safe_order,
+                    verify_embed=verify_embed,
+                    strict_video_id=strict_video_id,
+                )
                 if track is not None:
                     results.append(track)
             if len(results) >= safe_limit:
@@ -1370,13 +1710,19 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         chart_position: Optional[int] = None,
         popularity_score: Optional[float] = None,
         popularity_tier: str = "standard",
+        strict_video_id: bool = False,
     ) -> Optional[ProviderTrack]:
         video_id = str(item.get("videoId") or "").strip()
         title = str(item.get("title") or "").strip()
-        if not _VIDEO_ID_RE.match(video_id) or not title:
+        valid_id = is_valid_youtube_video_id(video_id) if strict_video_id else bool(_VIDEO_ID_RE.match(video_id))
+        if not valid_id or not title:
             return None
 
-        playback = self._embed_adapter.resolve_playback(video_id, verify_embed=verify_embed)
+        playback = self._embed_adapter.resolve_playback(
+            video_id,
+            verify_embed=verify_embed,
+            strict_video_id=strict_video_id,
+        )
         duration = _parse_duration_sec(
             item.get("duration_seconds") or item.get("duration") or item.get("length")
         )
@@ -1411,7 +1757,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             provider_id="ytmusic_discovery",
             is_catalog_song=is_catalog_song,
         )
-        return ProviderTrack(
+        return enrich_track_language(ProviderTrack(
             provider_id="ytmusic_discovery",
             external_id=video_id,
             track_name=title,
@@ -1435,7 +1781,7 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
             external_url=playback["external_url"],
             direct_audio_url=None,
             license_notes="YouTube Music discovery metadata; subject to YouTube Terms of Service.",
-        )
+        ))
 
     def search(
         self,
@@ -1444,9 +1790,11 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         filter: str = "songs",
         *,
         verify_embed: bool = False,
+        language: Optional[str] = None,
+        strict_video_id: bool = False,
     ) -> List[ProviderTrack]:
         """Search YouTube Music discovery catalog without extracting audio streams."""
-        q = str(query or "").strip()
+        q = build_language_aware_query(query, language=language) if language else str(query or "").strip()
         try:
             safe_limit = int(limit)
         except (TypeError, ValueError):
@@ -1466,7 +1814,11 @@ class YTMusicDiscoveryProvider(BaseMusicProvider):
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            track = self._normalize_yt_track(item, verify_embed=verify_embed)
+            track = self._normalize_yt_track(
+                item,
+                verify_embed=verify_embed,
+                strict_video_id=strict_video_id,
+            )
             if track is not None:
                 results.append(track)
             if len(results) >= safe_limit:
@@ -2097,11 +2449,20 @@ class AdaptiveQueryRouter:
             return "mood"
         return "general"
 
-    def expand_query(self, query: str, intent: str) -> List[str]:
+    def expand_query(
+        self,
+        query: str,
+        intent: str,
+        *,
+        language: Optional[str] = None,
+    ) -> List[str]:
         """Return a bounded list of expanded query strings (max 3) for the given intent."""
         q = _WHITESPACE_RE.sub(" ", str(query or "").strip())
         if not q:
             return []
+
+        if language:
+            q = build_language_aware_query(q, language=language)
 
         expanded: List[str] = [q]
         q_lower = q.lower()
@@ -2120,6 +2481,16 @@ class AdaptiveQueryRouter:
                 expanded.append(q_lower.replace("bollywood", "hindi").strip())
             elif "hindi" in q_lower and "bollywood" not in q_lower:
                 expanded.append(f"{q} bollywood")
+            elif "kollywood" in q_lower and "tamil" not in q_lower:
+                expanded.append(q_lower.replace("kollywood", "tamil").strip())
+            elif "tamil" in q_lower and "kollywood" not in q_lower:
+                expanded.append(f"{q} tamil indie")
+            elif "mollywood" in q_lower and "malayalam" not in q_lower:
+                expanded.append(q_lower.replace("mollywood", "malayalam").strip())
+            elif "tollywood" in q_lower and "telugu" not in q_lower:
+                expanded.append(q_lower.replace("tollywood", "telugu").strip())
+            elif "sandalwood" in q_lower and "kannada" not in q_lower:
+                expanded.append(q_lower.replace("sandalwood", "kannada").strip())
             else:
                 expanded.append(f"{q} indie")
         elif intent == "mood":
@@ -2145,11 +2516,15 @@ class AdaptiveQueryRouter:
         return result
 
     def _select_providers(self, intent: str) -> List[str]:
-        """Select ordered provider IDs based on query intent."""
+        """
+        Select ordered provider IDs with YouTube Music (`ytmusic_discovery`)
+        as the clear primary discovery source, followed by explicitly configured
+        secondary/fallback providers (`youtube_data_v3`, `local_catalog`, `jamendo`).
+        """
         if intent in {"independent", "instrumental", "mood"}:
-            preferred = ["local_catalog", "jamendo", "ytmusic_discovery"]
+            preferred = [PRIMARY_DISCOVERY_PROVIDER, "jamendo", "local_catalog", "youtube_data_v3"]
         else:
-            preferred = ["local_catalog", "ytmusic_discovery", "jamendo"]
+            preferred = [PRIMARY_DISCOVERY_PROVIDER, "youtube_data_v3", "local_catalog", "jamendo"]
 
         selected: List[str] = []
         for pid in preferred:
@@ -2173,6 +2548,8 @@ class AdaptiveQueryRouter:
         fetch_limit: int,
         offset: int,
         verify_embed: bool,
+        language: Optional[str] = None,
+        strict_video_id: bool = False,
     ) -> List[ProviderTrack]:
         provider = self.registry.get_provider(pid)
         if provider is None:
@@ -2188,6 +2565,15 @@ class AdaptiveQueryRouter:
                 kwargs: Dict[str, Any] = {}
                 if pid == "ytmusic_discovery":
                     kwargs["verify_embed"] = verify_embed
+                    if language:
+                        kwargs["language"] = language
+                    if strict_video_id:
+                        kwargs["strict_video_id"] = True
+                elif pid == "youtube_data_v3":
+                    if language:
+                        kwargs["language"] = language
+                    if strict_video_id:
+                        kwargs["strict_video_id"] = True
                 elif pid == "jamendo":
                     kwargs["offset"] = offset
                 tracks = provider.search(primary_q, limit=fetch_limit, **kwargs)
@@ -2215,14 +2601,19 @@ class AdaptiveQueryRouter:
         offset: int = 0,
         vocal_filter: Optional[str] = None,
         version_filter: Optional[str] = None,
+        language: Optional[str] = None,
+        allow_multilingual: bool = False,
+        strict_video_id: bool = False,
         verify_embed: bool = False,
         timeout_sec: float = 6.0,
     ) -> List[ProviderTrack]:
         """
-        Route a public catalog search across selected providers in parallel.
+        Route a public catalog search across selected providers in parallel,
+        with YouTube Music (`ytmusic_discovery`) as the primary discovery source.
 
         Enforces per-provider timeout isolation, circuit-breaker skipping, bounded
-        public TTL caching, and version-aware cross-provider deduplication.
+        public TTL caching, language-aware filtering, relevance scoring, and
+        version-aware cross-provider deduplication.
         """
         q = _WHITESPACE_RE.sub(" ", str(query or "").strip())
         if not q or limit <= 0:
@@ -2230,11 +2621,23 @@ class AdaptiveQueryRouter:
 
         safe_offset = max(0, int(offset))
         safe_limit = max(1, int(limit))
-        intent = self.classify_query_intent(q)
+        norm_lang = normalize_language_label(language)
+        intent = self.classify_query_intent(f"{norm_lang} {q}" if norm_lang else q)
         vocal_key = str(vocal_filter).strip().lower() if vocal_filter else None
         version_key = str(version_filter).strip().lower() if version_filter else None
 
-        cache_key = (q.lower(), intent, safe_limit, safe_offset, vocal_key, version_key, bool(verify_embed))
+        cache_key = (
+            q.lower(),
+            intent,
+            safe_limit,
+            safe_offset,
+            vocal_key,
+            version_key,
+            (norm_lang or "").lower(),
+            bool(allow_multilingual),
+            bool(strict_video_id),
+            bool(verify_embed),
+        )
         if self._cache_ttl_sec > 0:
             now = time.monotonic()
             with self._cache_lock:
@@ -2246,7 +2649,7 @@ class AdaptiveQueryRouter:
                         return list(cached_tracks)
                     self._cache.pop(cache_key, None)
 
-        queries = self.expand_query(q, intent)
+        queries = self.expand_query(q, intent, language=norm_lang)
         selected_pids = self._select_providers(intent)
         allowed_pids = [pid for pid in selected_pids if self.health_tracker.allow_request(pid)]
 
@@ -2267,6 +2670,8 @@ class AdaptiveQueryRouter:
                     fetch_limit=fetch_limit,
                     offset=safe_offset,
                     verify_embed=verify_embed,
+                    language=norm_lang,
+                    strict_video_id=strict_video_id,
                 ): pid
                 for pid in allowed_pids
             }
@@ -2297,6 +2702,28 @@ class AdaptiveQueryRouter:
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
+        candidates = [enrich_track_language(t, requested_language=norm_lang) for t in candidates]
+
+        if strict_video_id:
+            candidates = [
+                t for t in candidates
+                if t.provider_id not in {"ytmusic_discovery", "youtube_data_v3"}
+                or is_valid_youtube_video_id(t.external_id)
+            ]
+
+        if norm_lang and not allow_multilingual and norm_lang != "Instrumental":
+            candidates = [
+                t for t in candidates
+                if not is_language_mismatch(
+                    norm_lang,
+                    t.language,
+                    title=t.track_name,
+                    artist=t.artist_name,
+                    album=t.album,
+                    allow_multilingual=False,
+                )
+            ]
+
         if vocal_key:
             candidates = [t for t in candidates if t.vocal_status == vocal_key]
         if version_key:
@@ -2304,6 +2731,13 @@ class AdaptiveQueryRouter:
 
         candidates.sort(key=ProviderRegistry._track_priority, reverse=True)
         deduped = ProviderRegistry._deduplicate_tracks(candidates)
+        deduped.sort(
+            key=lambda t: (
+                score_track_relevance(t, q, language=norm_lang, allow_multilingual=allow_multilingual),
+                ProviderRegistry._track_priority(t),
+            ),
+            reverse=True,
+        )
         page = deduped[safe_offset : safe_offset + safe_limit]
 
         if self._cache_ttl_sec > 0:
