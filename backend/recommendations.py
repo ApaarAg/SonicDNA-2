@@ -595,7 +595,7 @@ def _matches_language_constraint(
     if is_inst:
         if not allow_instrumental:
             return False, "instrumental_excluded"
-        if track_lang and track_lang != norm_target:
+        if track_lang and track_lang != "instrumental" and track_lang != norm_target:
             return False, "language_mismatch"
         return True, "instrumental_allowed"
 

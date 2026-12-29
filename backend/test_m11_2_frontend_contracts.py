@@ -47,10 +47,8 @@ def test_no_demo_showcase_mentions():
     login_html = _read(LOGIN_HTML)
     assert "Demo showcase" not in index_html
     assert "Demo showcase" not in login_html
-    assert (
-        "Connect Spotify for optional playlist export & preview showcase only. Your Sonic DNA comes strictly from your listening calibration."
-        in index_html
-    )
+    # M11.8: Spotify login/OAuth showcase copy completely removed
+    assert "Connect Spotify for optional playlist export" not in index_html
 
 
 def test_nl_discovery_source_ensemble_toggle_and_capabilities():

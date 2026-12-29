@@ -63,18 +63,12 @@ def test_demo_and_guest_removed_from_login_and_index():
         assert token not in login_html, f"Forbidden token {token!r} still present in login.html"
         assert token not in index_html, f"Forbidden token {token!r} still present in index.html"
 
-    # Honest Spotify server-unconfigured message & OAuth error banner handling in login.html
-    assert (
-        "Spotify sign-in is unavailable until server OAuth keys are configured. Sign in or create a SonicDNA account above."
-        in login_html
-    )
-    assert "urlParams.get('spotify')" in login_html
-    assert "urlParams.get('reason')" in login_html
+    # M11.8: Spotify login/OAuth completely removed from login.html and index.html
+    assert "Spotify sign-in" not in login_html
+    assert "urlParams.get('spotify')" not in login_html
+    assert 'id="btn-spotify-bypass"' not in index_html
+    assert "Continue without Spotify" not in index_html
     assert 'id="auth-alert"' in login_html
-
-    # Independent listening calibration bypass kept; no silent guest session on boot
-    assert 'id="btn-spotify-bypass"' in index_html
-    assert "Continue without Spotify" in index_html
     assert 'id="header-user-name"' in index_html
     assert ">Not Signed In<" in index_html
 

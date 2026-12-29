@@ -308,10 +308,6 @@ def is_language_mismatch(
     if not det_norm or det_norm == "Instrumental" or det_conf < 0.65:
         return False
 
-    # Never let a generic provider default like "en"/"English" cause false drops when metadata has no script/keyword signal
-    if det_norm == "English" and det_info.get("source") == "explicit_metadata" and req_norm != "English":
-        return False
-
     return det_norm.lower() != req_norm.lower()
 
 

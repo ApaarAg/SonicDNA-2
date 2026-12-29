@@ -509,6 +509,8 @@ def _fetch_external_discovery_tracks(
             if callable(search_fn):
                 collected: List[Any] = []
                 per_q_limit = max(4, limit // max(1, len(queries))) if len(queries) > 1 else limit
+                norm_lang = str(language or "").strip().lower()
+                is_specific_non_inst_lang = bool(norm_lang and norm_lang not in {"instrumental", "any", "all"})
                 for q_item in queries:
                     try:
                         ext_res = search_fn(
@@ -532,6 +534,8 @@ def _fetch_external_discovery_tracks(
                         except TypeError:
                             ext_res = search_fn(q_item, limit=per_q_limit)
                     collected.extend(_extract_provider_tracks_from_result(ext_res))
+                    if collected and (len(collected) >= limit or not is_specific_non_inst_lang):
+                        break
                 if collected:
                     return collected
         except Exception:
@@ -789,6 +793,9 @@ def run_nl_discovery(
             req_lang_low = str(eff_language).strip().lower()
             if req_lang_low != "instrumental":
                 mismatch_fn = getattr(music_providers, "is_language_mismatch", None)
+                detect_fn = getattr(music_providers, "detect_track_language", None)
+                norm_fn = getattr(music_providers, "normalize_language_label", None)
+                req_norm_lbl = (norm_fn(eff_language) if callable(norm_fn) else None) or eff_language
                 if callable(mismatch_fn):
                     filtered_ext: List[Any] = []
                     for t in raw_ext_tracks:
@@ -805,6 +812,17 @@ def run_nl_discovery(
                             allow_multilingual=False,
                         ):
                             continue
+                        # Strict language mode: do not let unverified "unspecified"/"unknown"/empty tracks leak in
+                        t_lang_low = str(t_lang or "").strip().lower()
+                        if t_lang_low in {"", "unspecified", "unknown", "none"}:
+                            det = (
+                                detect_fn(str(t_title), artist=str(t_artist), album=str(t_album), explicit_language=str(t_lang))
+                                if callable(detect_fn)
+                                else {}
+                            )
+                            det_lang = str((det or {}).get("language") or "").strip().lower()
+                            if det_lang != str(req_norm_lbl).strip().lower():
+                                continue
                         filtered_ext.append(t)
                     raw_ext_tracks = filtered_ext
                 else:
@@ -882,6 +900,40 @@ def run_nl_discovery(
             song_type_preference=eff_song_type_pref,
             allow_beats_and_backing=allow_beats,
         )[:capped_limit]
+
+    if eff_language and not eff_allow_multilingual and str(eff_language).strip().lower() != "instrumental":
+        mismatch_fn = getattr(music_providers, "is_language_mismatch", None) if music_providers is not None else None
+        detect_fn = getattr(music_providers, "detect_track_language", None) if music_providers is not None else None
+        norm_fn = getattr(music_providers, "normalize_language_label", None) if music_providers is not None else None
+        req_norm_lbl = (norm_fn(eff_language) if callable(norm_fn) else None) or str(eff_language)
+        req_norm_low = str(req_norm_lbl).strip().lower()
+        strict_selected: List[Dict[str, Any]] = []
+        for t in selected_tracks:
+            t_lang = str(t.get("language") or "").strip()
+            t_lang_low = t_lang.lower()
+            t_title = str(t.get("track_name") or t.get("title") or "")
+            t_artist = str(t.get("artist_name") or t.get("artist") or "")
+            t_album = str(t.get("album") or "")
+            if callable(mismatch_fn) and mismatch_fn(
+                eff_language,
+                t_lang,
+                title=t_title,
+                artist=t_artist,
+                album=t_album,
+                allow_multilingual=False,
+            ):
+                continue
+            if t_lang_low in {"", "unspecified", "unknown", "none"}:
+                det = (
+                    detect_fn(t_title, artist=t_artist, album=t_album, explicit_language=t_lang)
+                    if callable(detect_fn)
+                    else {}
+                )
+                det_lang = str((det or {}).get("language") or "").strip().lower()
+                if det_lang != req_norm_low:
+                    continue
+            strict_selected.append(t)
+        selected_tracks = strict_selected[:capped_limit]
 
     shortfall_flag = len(selected_tracks) < capped_limit
 

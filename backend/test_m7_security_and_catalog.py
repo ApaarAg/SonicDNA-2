@@ -58,16 +58,16 @@ def test_secondary_routers_block_unauth_and_cross_user_idor():
         res = client.post(admin_path, json={})
         assert res.status_code in (401, 403), f"{admin_path} returned {res.status_code}"
 
-    # Public aggregate endpoints remain accessible
+    # Public aggregate endpoints remain accessible (M11.8: /spotify/capabilities removed -> 404)
     for pub_path in (
         "/social/stats",
         "/leaderboard/stats",
         "/atlas/countries",
         "/atlas/stats",
-        "/spotify/capabilities",
     ):
         res = client.get(pub_path)
         assert res.status_code == 200, f"{pub_path} returned {res.status_code}"
+    assert client.get("/spotify/capabilities").status_code == 404
 
     # Valid owner can read own evolution history
     owner_res = client.get(f"/evolution/history/{uid_a}", headers={"Authorization": f"Bearer {token_a}"})

@@ -7719,8 +7719,8 @@ class IntelligenceAudioAnalyzePayload(BaseModel):
     session_token: Optional[str] = Field(default=None, max_length=512)
 
 
-def _call_with_supported_kwargs(fn: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` passing only the kwargs it accepts, with positional/minimal fallback."""
+def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke `fn` passing positional args and only the kwargs it accepts, with minimal fallback."""
     filtered = {k: v for k, v in kwargs.items() if v is not None}
     try:
         sig = inspect.signature(fn)
@@ -7729,9 +7729,9 @@ def _call_with_supported_kwargs(fn: Any, **kwargs: Any) -> Any:
             for p in sig.parameters.values()
         )
         call_kw = filtered if accepts_var_kw else {k: v for k, v in filtered.items() if k in sig.parameters}
-        return fn(**call_kw)
+        return fn(*args, **call_kw)
     except TypeError:
-        return fn()
+        return fn(*args)
 
 
 def _filter_excluded_tracks(tracks: List[Dict[str, Any]], exclude_ids: Sequence[str], limit: int) -> List[Dict[str, Any]]:

@@ -106,60 +106,29 @@ def test_workflow_1_register_login_reset_logout_and_auth_guards():
 
 def test_workflow_2_and_6_demo_mode_analysis_and_sonic_dna_persistence():
     with TestClient(main.app) as client:
-        # Capabilities report
-        caps = client.get("/spotify/capabilities")
-        assert caps.status_code == 200
-        caps_data = caps.json()
-        assert "oauth_configured" in caps_data
-        assert caps_data["demo_available"] is True
-        preset_ids = {p["id"] for p in caps_data["presets"]}
-        assert "nocturnal_ambient" in preset_ids
-        assert "high_voltage" in preset_ids
+        # M11.8: Spotify OAuth/demo connect routes are removed -> 404
+        assert client.get("/spotify/capabilities").status_code == 404
 
         # Create authenticated user
         sess = client.post("/user/session", json={}).json()
         token = sess["session_token"]
         uid = client.get("/auth/me", params={"session_token": token}).json()["user_id"]
 
-        # Connect demo presets and verify demo_mode & non-live labeling
         for preset in ("nocturnal_ambient", "high_voltage"):
             demo_res = client.post(
                 "/spotify/demo/connect",
                 json={"session_token": token, "preset": preset},
             )
-            assert demo_res.status_code == 200
-            demo_data = demo_res.json()
-            assert demo_data["connected"] is True
-            assert demo_data["connection_mode"] == "demo"
-            assert demo_data["demo_mode"] is True
-            assert demo_data["auth_status"] == "demo_connected"
-            assert len(demo_data["top_tracks"]) > 0
+            assert demo_res.status_code == 404
 
-        # Guardrails for demo users
         save_track = client.post(
             "/spotify/save_track",
             json={"session_token": token, "track_id": "demo-track-1"},
         )
-        assert save_track.status_code == 400
+        assert save_track.status_code == 404
 
-        export_pl = client.post(
-            "/recommendations/playlist",
-            json={
-                "session_token": token,
-                "user_id": uid,
-                "name": "Demo Export Test",
-                "track_uris": ["spotify:track:demo1"],
-            },
-        )
-        assert export_pl.status_code == 200
-        export_data = export_pl.json()
-        assert export_data["success"] is False
-        assert export_data["demo_mode"] is True
-
-        # Disconnect demo mode so quiz snapshot preserves exact archetype_id=0 without Spotify blend
         disc_res = client.post("/spotify/disconnect", json={"session_token": token})
-        assert disc_res.status_code == 200
-        assert disc_res.json()["disconnected"] is True
+        assert disc_res.status_code == 404
 
         # Quiz analysis + save_snapshot with region="japanese" and archetype_id=0
         analyze_res = client.post("/analyze", json={"answers": [3, 4, 3, 4, 3, 4, 3, 4]})

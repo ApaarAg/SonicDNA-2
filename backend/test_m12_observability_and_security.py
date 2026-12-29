@@ -172,11 +172,10 @@ def test_validate_deployment_environment_strict_production_secrets(monkeypatch: 
     assert any("SONICDNA_ADMIN_TOKEN" in e for e in report_bad_admin["errors"])
     monkeypatch.setenv("SONICDNA_ADMIN_TOKEN", "a" * 32)
 
-    # Invalid SPOTIFY_TOKEN_ENCRYPTION_KEY -> error
+    # M11.8: Spotify OAuth removed — SPOTIFY_TOKEN_ENCRYPTION_KEY is no longer required in production
     monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", "not-a-valid-fernet-key")
-    report_bad_fernet = main.validate_deployment_environment()
-    assert any("SPOTIFY_TOKEN_ENCRYPTION_KEY" in e for e in report_bad_fernet["errors"])
-    monkeypatch.setenv("SPOTIFY_TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode("utf-8"))
+    report_no_spotify = main.validate_deployment_environment()
+    assert not any("SPOTIFY_TOKEN_ENCRYPTION_KEY" in e for e in report_no_spotify["errors"])
 
     # Wildcard CORS -> error
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "*")
@@ -184,10 +183,10 @@ def test_validate_deployment_environment_strict_production_secrets(monkeypatch: 
     assert any("CORS_ALLOW_ORIGINS" in e for e in report_bad_cors["errors"])
     monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://app.sonicdna.example.com")
 
-    # SPOTIFY_CLIENT_ID set without SPOTIFY_REDIRECT_URI -> error
+    # M11.8: Spotify OAuth removed — SPOTIFY_CLIENT_ID without SPOTIFY_REDIRECT_URI is no longer an error
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "prod-spotify-client-id")
-    report_missing_redirect = main.validate_deployment_environment()
-    assert any("SPOTIFY_REDIRECT_URI" in e for e in report_missing_redirect["errors"])
+    report_no_redirect = main.validate_deployment_environment()
+    assert not any("SPOTIFY_REDIRECT_URI" in e for e in report_no_redirect["errors"])
 
 
 def test_proxy_hsts_security_headers_and_concurrent_rate_limit(monkeypatch: pytest.MonkeyPatch):
