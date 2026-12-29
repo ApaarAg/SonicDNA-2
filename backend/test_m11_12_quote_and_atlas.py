@@ -169,7 +169,7 @@ class TestM1112AtlasAndPlaybackContracts:
 
         # Workstream 2: Originkit photo-card-globe replaces old SVG worldmap & fake listener claims
         assert "originkit-photo-card-globe-root" in html
-        assert "/frontend/assets/photo-card-globe.js" in html
+        assert "/assets/photo-card-globe.js" in html
         assert 'id="worldmap"' not in html
         assert "WORLD_POLYGONS" not in html
         assert "12,402 listeners crossing tonight" not in html

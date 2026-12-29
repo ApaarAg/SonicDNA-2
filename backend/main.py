@@ -853,6 +853,17 @@ if CLIPS_DIR.exists():
 
 if FRONTEND_DIR.exists():
     app.mount("/frontend", StaticFiles(directory=str(FRONTEND_DIR)), name="frontend")
+    if (FRONTEND_DIR / "assets").exists():
+        app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR / "assets")), name="frontend_assets")
+
+
+@app.get("/runtime-config.js", include_in_schema=False)
+def serve_runtime_config():
+    cfg_path = FRONTEND_DIR / "runtime-config.js"
+    if cfg_path.exists():
+        from fastapi.responses import FileResponse
+        return FileResponse(str(cfg_path), media_type="application/javascript")
+    raise HTTPException(status_code=404, detail="runtime-config.js not found")
 
 if IMAGES_DIR.exists():
     app.mount("/images", StaticFiles(directory=str(IMAGES_DIR)), name="images")

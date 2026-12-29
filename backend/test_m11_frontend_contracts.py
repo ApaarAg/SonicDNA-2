@@ -357,34 +357,37 @@ def test_js_bugs_xss_responsive_account_and_audio_contracts():
 def test_api_url_origin_fallback_behavior_in_both_frontends():
     for path in (INDEX_HTML, LOGIN_HTML):
         html = _read(path)
-        m = re.search(
-            r"(?:window\.SONIC_API_BASE|const API_URL) = (window\.SONIC_API_URL \|\| \(function\s*\(\)\s*\{.*?\}\)\(\));",
-            html,
-            flags=re.S,
-        )
-        assert m is not None, f"Could not locate API_URL initializer in {path.name}"
-        expr = m.group(1)
-        driver = f"""
+        assert 'src="/runtime-config.js"' in html, f"{path.name} must load /runtime-config.js"
+
+    runtime_cfg = (ROOT / "frontend" / "runtime-config.js").read_text(encoding="utf-8")
+    driver = f"""
 const cases = [
-  {{ name: 'override', loc: {{ hostname: 'app.sonicdna.io', protocol: 'https:', port: '', origin: 'https://app.sonicdna.io' }}, override: 'https://api.custom.dev', expected: 'https://api.custom.dev' }},
-  {{ name: 'non_local_https', loc: {{ hostname: 'app.sonicdna.io', protocol: 'https:', port: '', origin: 'https://app.sonicdna.io' }}, override: '', expected: 'https://app.sonicdna.io' }},
-  {{ name: 'non_local_http', loc: {{ hostname: 'sonic.internal', protocol: 'http:', port: '8080', origin: 'http://sonic.internal:8080' }}, override: '', expected: 'http://sonic.internal:8080' }},
-  {{ name: 'same_port_8000', loc: {{ hostname: '127.0.0.1', protocol: 'http:', port: '8000', origin: 'http://127.0.0.1:8000' }}, override: '', expected: 'http://127.0.0.1:8000' }},
-  {{ name: 'local_dev_other_port', loc: {{ hostname: 'localhost', protocol: 'http:', port: '5173', origin: 'http://localhost:5173' }}, override: '', expected: 'http://127.0.0.1:8000' }},
-  {{ name: 'file_proto', loc: {{ hostname: '', protocol: 'file:', port: '', origin: 'null' }}, override: '', expected: 'http://127.0.0.1:8000' }},
+  {{ name: 'override', loc: {{ hostname: 'app.sonicdna.io', protocol: 'https:', port: '', origin: 'https://app.sonicdna.io' }}, override: 'https://api.custom.dev/', meta: '', expected: 'https://api.custom.dev', configured: true }},
+  {{ name: 'meta_override_on_vercel', loc: {{ hostname: 'sonic-dna-2.vercel.app', protocol: 'https:', port: '', origin: 'https://sonic-dna-2.vercel.app' }}, override: '', meta: 'https://api.sonicdna.example', expected: 'https://api.sonicdna.example', configured: true }},
+  {{ name: 'invalid_proto_ignored', loc: {{ hostname: 'sonic-dna-2.vercel.app', protocol: 'https:', port: '', origin: 'https://sonic-dna-2.vercel.app' }}, override: 'javascript:alert(1)', meta: '', expected: '', configured: false }},
+  {{ name: 'vercel_unconfigured_no_silent_origin_fallback', loc: {{ hostname: 'sonic-dna-2.vercel.app', protocol: 'https:', port: '', origin: 'https://sonic-dna-2.vercel.app' }}, override: '', meta: '', expected: '', configured: false }},
+  {{ name: 'vercel_preview_unconfigured', loc: {{ hostname: 'sonic-dna-2-abc123.vercel.app', protocol: 'https:', port: '', origin: 'https://sonic-dna-2-abc123.vercel.app' }}, override: '', meta: '', expected: '', configured: false }},
+  {{ name: 'non_local_https', loc: {{ hostname: 'app.sonicdna.io', protocol: 'https:', port: '', origin: 'https://app.sonicdna.io' }}, override: '', meta: '', expected: 'https://app.sonicdna.io', configured: true }},
+  {{ name: 'non_local_http', loc: {{ hostname: 'sonic.internal', protocol: 'http:', port: '8080', origin: 'http://sonic.internal:8080' }}, override: '', meta: '', expected: 'http://sonic.internal:8080', configured: true }},
+  {{ name: 'same_port_8000', loc: {{ hostname: '127.0.0.1', protocol: 'http:', port: '8000', origin: 'http://127.0.0.1:8000' }}, override: '', meta: '', expected: 'http://127.0.0.1:8000', configured: true }},
+  {{ name: 'local_dev_other_port', loc: {{ hostname: 'localhost', protocol: 'http:', port: '5173', origin: 'http://localhost:5173' }}, override: '', meta: '', expected: 'http://127.0.0.1:8000', configured: true }},
+  {{ name: 'file_proto', loc: {{ hostname: '', protocol: 'file:', port: '', origin: 'null' }}, override: '', meta: '', expected: 'http://127.0.0.1:8000', configured: true }},
 ];
 for (const c of cases) {{
   const window = {{ location: c.loc, SONIC_API_URL: c.override || undefined }};
-  const actual = {expr};
-  if (actual !== c.expected) {{
-    console.error(JSON.stringify({{ case: c.name, expected: c.expected, actual }}));
+  const document = {{ querySelector: () => c.meta ? {{ getAttribute: () => c.meta }} : null }};
+  const console = {{ warn: () => {{}} }};
+  const fn = new Function('window', 'document', 'console', {json.dumps(runtime_cfg)});
+  fn(window, document, console);
+  if (window.SONIC_API_BASE !== c.expected || window.SONIC_CONFIG.configured !== c.configured) {{
+    process.stderr.write(JSON.stringify({{ case: c.name, expected: c.expected, actual: window.SONIC_API_BASE, expectedConfigured: c.configured, actualConfigured: window.SONIC_CONFIG.configured }}) + '\\n');
     process.exit(1);
   }}
 }}
-console.log('OK');
+process.stdout.write('OK');
 """
-        proc = subprocess.run(["node", "-e", driver], capture_output=True, text=True, check=False)
-        assert proc.returncode == 0, f"{path.name} API_URL fallback mismatch: {proc.stderr or proc.stdout}"
+    proc = subprocess.run(["node", "-e", driver], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"runtime-config.js fallback mismatch: {proc.stderr or proc.stdout}"
 
 
 def _extract_js_function(source: str, name: str) -> str:

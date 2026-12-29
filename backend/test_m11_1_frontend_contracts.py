@@ -92,7 +92,7 @@ def test_scene_8_atlas_hover_and_tooltip_clamping():
 
     # Scene 8 now mounts the unmodified Originkit photo-card-globe component instead of the old SVG worldmap
     assert 'id="originkit-photo-card-globe-root"' in index_html
-    assert 'src="/frontend/assets/photo-card-globe.js"' in index_html
+    assert 'src="/assets/photo-card-globe.js"' in index_html
     assert 'id="worldmap"' not in index_html
     assert "WORLD_POLYGONS" not in index_html
 

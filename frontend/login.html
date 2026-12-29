@@ -174,21 +174,12 @@
     </div>
   </div>
 
+  <script src="/runtime-config.js"></script>
   <script>
     (function () {
-      const API_URL = window.SONIC_API_URL || (function () {
-        const host = window.location.hostname;
-        const proto = window.location.protocol;
-        const port = window.location.port;
-        if (port === '8000' || port === '8010') {
-          return window.location.origin;
-        }
-        const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
-        if (isLocal) {
-          return 'http://127.0.0.1:8000';
-        }
-        return (proto === 'http:' || proto === 'https:') ? window.location.origin : 'https://sonicdna-2.onrender.com';
-      })();
+      const API_URL = (window.SONIC_CONFIG && window.SONIC_CONFIG.apiBase !== undefined)
+        ? window.SONIC_CONFIG.apiBase
+        : (window.SONIC_API_URL || '');
 
       const urlParams = new URLSearchParams(window.location.search);
 

@@ -36,14 +36,6 @@ services:
         value: "15"
       - key: GEMINI_MAX_RETRIES
         value: "2"
-      - key: SPOTIFY_TOKEN_ENCRYPTION_KEY
-        sync: false
-      - key: SPOTIFY_CLIENT_ID
-        sync: false
-      - key: SPOTIFY_CLIENT_SECRET
-        sync: false
-      - key: SPOTIFY_REDIRECT_URI
-        sync: false
       - key: FRONTEND_URL
         sync: false
       - key: CORS_ALLOW_ORIGINS

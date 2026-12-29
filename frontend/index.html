@@ -1241,20 +1241,11 @@ One genome."></h2>
     <div class="scene-fade-bottom"></div>
   </section>
 
+  <script src="/runtime-config.js"></script>
   <script>
-    window.SONIC_API_BASE = window.SONIC_API_URL || (function() {
-      const host = window.location.hostname;
-      const proto = window.location.protocol;
-      const port = window.location.port;
-      if (port === '8000' || port === '8010') {
-        return window.location.origin;
-      }
-      const isLocal = !host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.') || proto === 'file:';
-      if (isLocal) {
-        return 'http://127.0.0.1:8000';
-      }
-      return (proto === 'http:' || proto === 'https:') ? window.location.origin : 'https://sonicdna-2.onrender.com';
-    })();
+    if (typeof window.SONIC_API_BASE === 'undefined') {
+      window.SONIC_API_BASE = window.SONIC_API_URL || '';
+    }
 
     window.escapeHtml = function escapeHtml(str) {
       if (str === null || str === undefined) return '';
@@ -12972,6 +12963,6 @@ in the songs."></h2>
 
 })();
 </script>
-  <script type="module" src="/frontend/assets/photo-card-globe.js"></script>
+  <script type="module" src="/assets/photo-card-globe.js"></script>
 </body>
 </html>
