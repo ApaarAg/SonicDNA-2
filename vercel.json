@@ -3,12 +3,24 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
   "outputDirectory": "frontend",
+  "build": {
+    "env": {
+      "SONIC_API_URL": "https://sonicdna-2.onrender.com"
+    }
+  },
   "rewrites": [
     { "source": "/app", "destination": "/index.html" },
     { "source": "/login", "destination": "/login.html" },
     { "source": "/reset-password", "destination": "/login.html" }
   ],
   "headers": [
+    {
+      "source": "/env-config.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, max-age=0, must-revalidate" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
     {
       "source": "/assets/(.*)",
       "headers": [

@@ -136,3 +136,4 @@ $RECYCLE.BIN/
 backend/graphify-out/
 .originkit/
 node_modules/
+frontend/env-config.js

@@ -135,3 +135,66 @@ def test_cors_excludes_wildcard_in_production(monkeypatch):
     assert "*" not in origins
     assert "null" not in origins
     assert "https://sonic-dna-2.vercel.app" in origins
+
+
+def test_env_config_route_and_script_load_order(client: TestClient):
+    res = client.get("/env-config.js")
+    assert res.status_code == 200
+    assert "javascript" in (res.headers.get("content-type") or "").lower()
+
+    for rel in ("index.html", "login.html"):
+        html = (ROOT / "frontend" / rel).read_text(encoding="utf-8")
+        i_env = html.index('src="/env-config.js"')
+        i_rt = html.index('src="/runtime-config.js"')
+        assert i_env < i_rt, f"{rel} must load /env-config.js before /runtime-config.js"
+
+    cfg = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert cfg["build"]["env"]["SONIC_API_URL"] == "https://sonicdna-2.onrender.com"
+
+
+def test_generate_runtime_config_script_env_isolation_and_validation():
+    import subprocess
+    script = ROOT / "scripts" / "generate-runtime-config.mjs"
+    env_config_path = ROOT / "frontend" / "env-config.js"
+    original = env_config_path.read_text(encoding="utf-8") if env_config_path.exists() else None
+
+    try:
+        # 1. Configured URL + unrelated secrets must NEVER leak
+        env = dict(os.environ)
+        env.pop("VERCEL_ENV", None)
+        env.pop("SONIC_API_URL_PREVIEW", None)
+        env.pop("SONIC_API_URL_PRODUCTION", None)
+        env.pop("VITE_API_BASE_URL", None)
+        env["SONIC_API_URL"] = "https://sonicdna-2.onrender.com/"
+        env["GEMINI_API_KEY"] = "SECRET_SHOULD_NOT_LEAK"
+        env["SESSION_TOKEN_SECRET"] = "ANOTHER_SECRET_VALUE"
+        r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        out = env_config_path.read_text(encoding="utf-8")
+        assert '"https://sonicdna-2.onrender.com"' in out
+        assert "SECRET_SHOULD_NOT_LEAK" not in out
+        assert "ANOTHER_SECRET_VALUE" not in out
+
+        # 2. Preview-specific override wins when VERCEL_ENV=preview
+        env["VERCEL_ENV"] = "preview"
+        env["SONIC_API_URL_PREVIEW"] = "https://preview-api.sonicdna.example"
+        r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert '"https://preview-api.sonicdna.example"' in env_config_path.read_text(encoding="utf-8")
+
+        # 3. Missing URL produces empty string (triggers runtime-config diagnostic)
+        env.pop("SONIC_API_URL_PREVIEW", None)
+        env["SONIC_API_URL"] = ""
+        r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert 'var injectedApiUrl = "";' in env_config_path.read_text(encoding="utf-8")
+
+        # 4. Invalid scheme fails build loudly
+        env["SONIC_API_URL"] = "javascript:alert(1)"
+        r = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True)
+        assert r.returncode != 0
+    finally:
+        if original is None:
+            env_config_path.unlink(missing_ok=True)
+        else:
+            env_config_path.write_text(original, encoding="utf-8")

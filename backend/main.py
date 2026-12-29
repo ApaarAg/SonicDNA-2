@@ -857,6 +857,15 @@ if FRONTEND_DIR.exists():
         app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR / "assets")), name="frontend_assets")
 
 
+@app.get("/env-config.js", include_in_schema=False)
+def serve_env_config():
+    from fastapi.responses import FileResponse, Response
+    cfg_path = FRONTEND_DIR / "env-config.js"
+    if cfg_path.exists():
+        return FileResponse(str(cfg_path), media_type="application/javascript")
+    return Response(content="/* no build-time env override */\n", media_type="application/javascript")
+
+
 @app.get("/runtime-config.js", include_in_schema=False)
 def serve_runtime_config():
     cfg_path = FRONTEND_DIR / "runtime-config.js"
