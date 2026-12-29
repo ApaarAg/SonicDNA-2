@@ -10538,12 +10538,25 @@ in the songs."></h2>
     if (modal) modal.classList.remove('hidden');
     setPlaybackState('loading');
 
+    const immediateEmbedUrl = embedUrl || (
+      videoId
+        ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?enablejsapi=1&rel=0&modestbranding=1`
+        : ''
+    );
+    if (iframe && immediateEmbedUrl && !(ytApiPlayer && typeof ytApiPlayer.loadVideoById === 'function')) {
+      iframe.src = immediateEmbedUrl;
+      iframe.classList.remove('hidden');
+    }
+
     if (videoId && host) {
       loadYouTubeIFrameApi().then((YT) => {
         if (!modal || modal.classList.contains('hidden')) return;
-        if (iframe) iframe.classList.add('hidden');
-        host.classList.remove('hidden');
         if (ytApiPlayer && typeof ytApiPlayer.loadVideoById === 'function') {
+          if (iframe) {
+            iframe.src = '';
+            iframe.classList.add('hidden');
+          }
+          host.classList.remove('hidden');
           ytApiPlayer.loadVideoById(videoId);
           return;
         }
@@ -10553,6 +10566,11 @@ in the songs."></h2>
           playerVars: { autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1 },
           events: {
             onReady: (ev) => {
+              if (iframe) {
+                iframe.src = '';
+                iframe.classList.add('hidden');
+              }
+              host.classList.remove('hidden');
               const volSlider = document.getElementById('mini-volume-slider');
               if (volSlider && ev?.target?.setVolume) {
                 try { ev.target.setVolume(Number(volSlider.value) || 85); } catch (_) {}
