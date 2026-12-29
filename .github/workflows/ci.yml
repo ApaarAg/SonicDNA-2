@@ -30,6 +30,12 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install frontend dependencies, typecheck, and build Originkit Atlas bundle
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip

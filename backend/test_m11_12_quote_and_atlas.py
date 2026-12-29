@@ -167,11 +167,14 @@ class TestM1112AtlasAndPlaybackContracts:
         assert "isComposingQuote" in html
         assert "composePersonalizedQuote" in html
 
-        # Workstream 2: accurate world polygons & no fake listener claims on default tickets
-        assert "WORLD_POLYGONS" in html
-        assert "atlasOceanGlow" in html
+        # Workstream 2: Originkit photo-card-globe replaces old SVG worldmap & fake listener claims
+        assert "originkit-photo-card-globe-root" in html
+        assert "/frontend/assets/photo-card-globe.js" in html
+        assert 'id="worldmap"' not in html
+        assert "WORLD_POLYGONS" not in html
         assert "12,402 listeners crossing tonight" not in html
         assert "Slow-burn matches up 38% this week" not in html
+        assert "147 COUNTRIES · LIVE" not in html
         assert "M110,335 Q165,305" not in html  # old 6-oval blob removed
 
         # Workstream 3: idle pre-warm, artwork prefetch, latency telemetry

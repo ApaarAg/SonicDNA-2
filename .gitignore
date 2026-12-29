@@ -134,3 +134,5 @@ $RECYCLE.BIN/
 .agent/
 .system_generated/
 backend/graphify-out/
+.originkit/
+node_modules/
